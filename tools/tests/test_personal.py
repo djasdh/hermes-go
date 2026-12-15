@@ -198,6 +198,20 @@ class PersonalToolTests(unittest.TestCase):
                     self.expect("INVALID_CONFIG", lambda: Backend().call("notify_user", {"text": "x"}))
         self.assertGreaterEqual(backend.COMMAND_TIMEOUT, 600.0)
 
+    def test_nonascii_digit_config_rejected_cleanly(self) -> None:
+        # int() 对非 ASCII 数字（²）与超长数字串（Python 3.11+ 全局位数限制）
+        # 都会抛 ValueError；配置解析必须返回 INVALID_CONFIG/none，
+        # 不能把异常逃逸成 INTERNAL_ERROR/possible。
+        for name in ("HERMES_DEVICE_MAX_REQUEST", "HERMES_DEVICE_MAX_RESPONSE"):
+            for value in ("²", "3" * 5000):
+                with self.subTest(name=name, value=value[:8]):
+                    with mock.patch.dict(os.environ, self.host_env(**{name: value}), clear=False):
+                        error = self.expect(
+                            "INVALID_CONFIG", lambda: Backend().call("notify_user", {"text": "x"})
+                        )
+                        self.assertEqual(error.effect, "none")
+        self.assertFalse(self.log.exists())
+
     def test_timeout_kills_process_group(self) -> None:
         pidfile = self.case_dir / "host.pid"
         env = self.host_env("sleep", HERMES_DEVICE_TIMEOUT="0.2", HOST_PIDFILE=str(pidfile))

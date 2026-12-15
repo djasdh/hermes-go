@@ -226,6 +226,23 @@ class ToolTests(MediaTestCase):
                 err = self.assert_error(code, validate, name, args)
                 self.assert_no_secret(str(err), ARK_KEY, ALI_KEY)
 
+    def test_nonascii_digit_config_rejected_cleanly(self):
+        # int() 对非 ASCII 数字（²）与超长数字串（Python 3.11+ 全局位数限制）
+        # 都会抛 ValueError；配置解析必须返回 UNAVAILABLE/none，不能让异常逃逸。
+        with tempfile.TemporaryDirectory() as tmp:
+            for value in ("²", "3" * 5000):
+                with self.subTest(value=value[:8]):
+                    env = make_env(
+                        download_dir=tmp, **{"HERMES_MEDIA_MAX_DOWNLOAD_BYTES": value}
+                    )
+                    media, _ = self.make_media(FakeTransport(), env=env)
+                    self.assert_error(
+                        "UNAVAILABLE",
+                        media.call,
+                        "get_media_result",
+                        {"provider": "ark", "task_id": ARK_TASK, "download": True},
+                    )
+
     def test_no_arg_constructor_fails_closed(self):
         with mock.patch.dict(os.environ, {}, clear=True):
             err = self.assert_error(
@@ -551,6 +568,95 @@ class DownloadTests(MediaTestCase):
             with open(path, "rb") as handle:
                 self.assertEqual(handle.read(), VIDEO_BYTES)
             self.assertEqual(len(transport.calls), 1)
+
+    def test_nonascii_content_length_rejected_as_provider_error(self):
+        # content-length 含非 ASCII 数字或超长数字串时，int() 会抛 ValueError
+        # （Python 3.11+ 全局位数限制）；必须报 PROVIDER_ERROR/none，
+        # 不能逃逸成 INTERNAL_ERROR/possible。
+        for declared in ("²", "3" * 5000):
+            with self.subTest(declared=declared[:8]):
+                with tempfile.TemporaryDirectory() as tmp:
+
+                    def download(method, url, *, headers, body, timeout_ms, max_bytes, sink):
+                        sink(VIDEO_BYTES)
+                        return HttpResponse(
+                            200,
+                            {"content-type": "video/mp4", "content-length": declared},
+                            b"",
+                        )
+
+                    transport = FakeTransport(json_response(ark()), download)
+                    media, _ = self.make_media(transport, env=make_env(download_dir=tmp))
+                    self.assert_error(
+                        "PROVIDER_ERROR",
+                        media.call,
+                        "get_media_result",
+                        {"provider": "ark", "task_id": ARK_TASK, "download": True},
+                    )
+                    self.assertEqual(os.listdir(tmp), [])
+
+    def test_query_transport_rejects_bad_content_length(self):
+        # _HttpsTransport 解析供应商 content-length 时同样不能让 int() 的
+        # ValueError（非 ASCII 数字或超长数字）逃逸。
+        class FakeResponse:
+            def __init__(self, declared: str):
+                self.declared = declared
+                self.status = 200
+
+            def getheaders(self):
+                return [("Content-Type", "application/json"), ("Content-Length", self.declared)]
+
+            def read(self, _size=65536):
+                return b""
+
+        class FakeConnection:
+            def __init__(self, *args, **kwargs):
+                self.declared = kwargs["_declared"]
+
+            def request(self, *args, **kwargs):
+                pass
+
+            def getresponse(self):
+                return FakeResponse(self.declared)
+
+            def close(self):
+                pass
+
+        url = "https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks/x"
+        import hermes_mcp.media as media_module
+
+        infos = [
+            (
+                media_module.socket.AF_INET,
+                media_module.socket.SOCK_STREAM,
+                6,
+                "",
+                ("93.184.216.34", 443),
+            )
+        ]
+        for declared in ("²", "3" * 5000):
+            with self.subTest(declared=declared[:8]):
+                connection = mock.patch.object(
+                    media_module,
+                    "_PinnedHTTPSConnection",
+                    lambda *args, **kwargs: FakeConnection(_declared=declared),
+                )
+                with connection, mock.patch.object(
+                    media_module.socket, "getaddrinfo", return_value=infos
+                ):
+                    transport = media_module._HttpsTransport()
+                    with self.assertRaises(ToolError) as ctx:
+                        transport(
+                            "GET",
+                            url,
+                            headers={},
+                            body=None,
+                            timeout_ms=1000,
+                            max_bytes=1024,
+                            sink=None,
+                        )
+                    self.assertEqual(ctx.exception.code, "PROVIDER_ERROR")
+                    self.assertEqual(ctx.exception.effect, "none")
 
     def test_download_accepts_generic_binary_type_with_multi_chunk_ftyp(self):
         with tempfile.TemporaryDirectory() as tmp:

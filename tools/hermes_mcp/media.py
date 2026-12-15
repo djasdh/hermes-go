@@ -220,9 +220,13 @@ class _HostConfig:
         raw = self._env.get("HERMES_MEDIA_MAX_DOWNLOAD_BYTES")
         if raw is None or raw == "":
             return _MAX_DOWNLOAD_BYTES
-        if not raw.isdigit():
+        if not raw.isascii() or not raw.isdigit():
             _fail("UNAVAILABLE", "HERMES_MEDIA_MAX_DOWNLOAD_BYTES 无效。")
-        value = int(raw)
+        try:
+            value = int(raw)
+        except ValueError:
+            # 超长数字串会触发 Python 3.11+ 的全局位数限制，就地拒绝。
+            _fail("UNAVAILABLE", "HERMES_MEDIA_MAX_DOWNLOAD_BYTES 无效。")
         if not 1 <= value <= _MAX_DOWNLOAD_BYTES:
             _fail("UNAVAILABLE", "HERMES_MEDIA_MAX_DOWNLOAD_BYTES 超出允许范围。")
         return value
@@ -456,9 +460,13 @@ class _HttpsTransport:
             declared = response_headers.get("content-length")
             declared_length: int | None = None
             if declared is not None:
-                if not declared.strip().isdigit():
+                length_text = declared.strip()
+                if not length_text.isascii() or not length_text.isdigit():
                     _fail("PROVIDER_ERROR", "供应商响应长度无效。")
-                declared_length = int(declared.strip())
+                try:
+                    declared_length = int(length_text)
+                except ValueError:
+                    _fail("PROVIDER_ERROR", "供应商响应长度无效。")
                 if declared_length > max_bytes:
                     _fail("TOO_LARGE", "供应商响应超过大小上限。")
             if sink is not None and response.status != 200:
@@ -913,11 +921,15 @@ class Media:
             declared = response.headers.get("content-length")
             if declared is not None:
                 stripped = declared.strip()
-                if not stripped.isdigit():
+                if not stripped.isascii() or not stripped.isdigit():
                     _fail("PROVIDER_ERROR", "视频下载响应长度无效。")
-                if int(stripped) > max_bytes:
+                try:
+                    declared_length = int(stripped)
+                except ValueError:
+                    _fail("PROVIDER_ERROR", "视频下载响应长度无效。")
+                if declared_length > max_bytes:
                     _fail("TOO_LARGE", "下载视频超过大小上限。")
-                if int(stripped) != written:
+                if declared_length != written:
                     _fail("PROVIDER_ERROR", "视频下载内容长度与声明不一致。")
             if written == 0:
                 _fail("PROVIDER_ERROR", "下载的视频内容为空。")

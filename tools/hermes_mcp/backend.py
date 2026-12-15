@@ -79,9 +79,17 @@ def _limit(name: str, default: int, maximum: int) -> int:
     raw = os.environ.get(name)
     if raw is None or not raw.strip():
         return default
-    if not raw.isdigit() or not 0 < int(raw) <= maximum:
+    if not raw.isascii() or not raw.isdigit():
         raise _config_error(f"{name} 超出范围")
-    return int(raw)
+    try:
+        value = int(raw)
+    except ValueError:
+        # Python 3.11+ 对超长数字串抛 ValueError（全局整数字符串位数限制）；
+        # 就地拒绝，不放宽全局限制，也不让异常逃逸成 INTERNAL_ERROR。
+        raise _config_error(f"{name} 超出范围") from None
+    if not 0 < value <= maximum:
+        raise _config_error(f"{name} 超出范围")
+    return value
 
 
 def _kill(process: subprocess.Popen[bytes]) -> None:
