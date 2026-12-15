@@ -10,7 +10,7 @@ import '../theme/surfaces.dart';
 import 'ui_trace.dart';
 
 /// 边缘渐进模糊原语：
-/// - **Impeller 路径（Android / iOS 真机）**：使用单 Pass 逐像素变量模糊片段着色器
+/// - **Impeller 路径（Android 真机）**：使用单 Pass 逐像素变量模糊片段着色器
 ///   （`shaders/fx/progressive_blur.frag` + `ui.ImageFilter.shader`）直接采样背景，
 ///   在清晰外边缘处模糊半径数学上连续收敛至 `0.0`，彻底消除阶梯横线与硬边界。
 /// - **Skia / 测试回退路径**：使用 7 层 `t^2.2` 缓入阶梯裁剪 [BackdropFilter]（最外层
@@ -18,7 +18,7 @@ import 'ui_trace.dart';
 ///
 /// 性能与降级约定：
 /// - 滚动淡入通过 [intensity]（0..1）直接缩放模糊半径，不使用外层 `Opacity`；
-/// - 当 [enabled] 为 false、等效 σ ≤ 0.08、主题模糊关闭（`!DshSurfaces.of(context).blurEnabled`）、
+/// - 当 [enabled] 为 false、等效 σ ≤ 0.08、主题模糊关闭（`!AppSurfaces.of(context).blurEnabled`）、
 ///   系统高对比度、`uiTraceNoBlur`、`AppMotion.reduced(context)` 或 `!AppMotion.progressiveBlur(context)` 时，
 ///   不创建任何模糊层，直接透传 [child]（无 [child] 时返回空盒）。
 class ProgressiveBlur extends StatelessWidget {
@@ -95,7 +95,7 @@ class ProgressiveBlur extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final blurEnabled = Theme.of(context).extension<DshSurfaces>()?.blurEnabled ?? true;
+    final blurEnabled = Theme.of(context).extension<AppSurfaces>()?.blurEnabled ?? true;
     final highContrast = MediaQuery.maybeHighContrastOf(context) ?? false;
     final clampedIntensity = intensity.clamp(0.0, 1.0);
     final effectiveSigma = maxSigma * clampedIntensity;

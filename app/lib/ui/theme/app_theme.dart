@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'accent.dart';
-import 'app_icons.dart';
 import 'ink_glow.dart';
 import 'page_transitions.dart';
 import 'palette.dart';
@@ -35,9 +34,9 @@ ThemeData buildLightTheme({
   bool instantPages = false,
   bool fluid = false,
 }) => _build(
-  DshPalette.lightScheme(accent),
-  DshColors.forAccent(Brightness.light, accent),
-  DshSurfaces.light(accent, blurEnabled: glassBlur),
+  AppPalette.lightScheme(accent),
+  AppColors.forAccent(Brightness.light, accent),
+  AppSurfaces.light(accent, blurEnabled: glassBlur),
   accent,
   glyphLocale,
   instantPages,
@@ -52,9 +51,9 @@ ThemeData buildDarkTheme({
   bool instantPages = false,
   bool fluid = false,
 }) => _build(
-  DshPalette.darkScheme(accent),
-  DshColors.forAccent(Brightness.dark, accent),
-  DshSurfaces.dark(accent, blurEnabled: glassBlur),
+  AppPalette.darkScheme(accent),
+  AppColors.forAccent(Brightness.dark, accent),
+  AppSurfaces.dark(accent, blurEnabled: glassBlur),
   accent,
   glyphLocale,
   instantPages,
@@ -90,8 +89,8 @@ SystemUiOverlayStyle hermesSystemOverlay(Brightness brightness) {
 /// 3. **连续圆角。** 全部走 `AppShape` 的五档 + 胶囊,不手写半径。
 ThemeData _build(
   ColorScheme scheme,
-  DshColors colors,
-  DshSurfaces surfaces,
+  AppColors colors,
+  AppSurfaces surfaces,
   AppAccent accent,
   Locale? glyphLocale,
   bool instantPages,
@@ -115,7 +114,7 @@ ThemeData _build(
   final onKnob = knobBlends ? scheme.onPrimary : lightKnob;
   final checkOn = knobBlends ? scheme.primary : (isDark ? scheme.inversePrimary : scheme.primary);
   final baseTextTheme = AppType.withGlyphLocale(
-    AppType.tracked(AppType.textTheme),
+    AppType.textTheme,
     glyphLocale,
   ).apply(bodyColor: scheme.onSurface, displayColor: scheme.onSurface);
   final textTheme = baseTextTheme;
@@ -470,7 +469,7 @@ ThemeData _build(
       // 勾用主色的深一档(深色主题的 primary 太浅,在浅色圆钮上看不清)。
       thumbIcon: WidgetStateProperty.resolveWith(
         (states) => Icon(
-          AppIcons.selected,
+          Icons.check,
           size: 14,
           color: states.contains(WidgetState.selected)
               ? checkOn.withValues(alpha: states.contains(WidgetState.disabled) ? 0.5 : 1)

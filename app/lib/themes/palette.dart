@@ -31,7 +31,7 @@ import 'surfaces.dart';
 /// 这里的中性色常量是默认配色(雾蓝)的。用户换了配色,页面、玻璃、文字
 /// 走 [NeutralTones](同明度、换色调),界面代码一律从主题取色,不直接用
 /// 这些常量;暮紫 tertiary 和错误色是语义色,不随配色转。
-abstract final class DshPalette {
+abstract final class AppPalette {
   // ══ 浅色:晨雾 ══════════════════════════════════════════
   /// 页面渐变顶 · 晨雾蓝。
   static const mistTop = Color(0xFFEBF1FE);
@@ -108,7 +108,7 @@ abstract final class DshPalette {
   static const duskContainerDark = Color(0xFF3E3451);
   static const onDuskContainerDark = Color(0xFFE4DDF3);
 
-  // ══ 错误(低饱和砖玫红,与 DshColors 的 danger 同值) ═══
+  // ══ 错误(低饱和砖玫红,与 AppColors 的 danger 同值) ═══
   static const danger = Color(0xFFA54743);
   static const onDanger = Color(0xFFFDF9F8);
   static const dangerContainer = Color(0xFFFFE2E0);
@@ -215,7 +215,7 @@ abstract final class DshPalette {
 /// 一套配色下的全部中性色:页面渐变、面色阶梯、各级文字、细线、阴影、
 /// 代码井、终端。
 ///
-/// [defaults] 就是 [DshPalette] 里那些常量;别的配色由 [of] 把它整条转到
+/// [defaults] 就是 [AppPalette] 里那些常量;别的配色由 [of] 把它整条转到
 /// `AppAccent.tintHue` 上,彩度乘 `AppAccent.tintChroma`,**明度一点不动**
 /// —— 所以文字对比度、玻璃层次在每套配色里都一样(测试逐条验)。
 @immutable
@@ -296,50 +296,50 @@ class NeutralTones {
   /// 雾蓝中性色所在的色相。
   static const baseHue = 266.0;
 
-  /// 雾蓝的中性色(就是 [DshPalette] 的常量)。
+  /// 雾蓝的中性色(就是 [AppPalette] 的常量)。
   static const defaults = NeutralTones(
-    mistTop: DshPalette.mistTop,
-    mistBottom: DshPalette.mistBottom,
-    mist: DshPalette.mist,
-    mistLowest: DshPalette.mistLowest,
-    mistLow: DshPalette.mistLow,
-    mistContainer: DshPalette.mistContainer,
-    mistHigh: DshPalette.mistHigh,
-    mistHighest: DshPalette.mistHighest,
-    ink: DshPalette.ink,
-    inkMuted: DshPalette.inkMuted,
-    inkFaint: DshPalette.inkFaint,
-    inkGhost: DshPalette.inkGhost,
-    outlineLight: DshPalette.outlineLight,
-    ruleLight: DshPalette.ruleLight,
-    shadowInk: DshPalette.shadowInk,
-    slate: DshPalette.slate,
-    slateContainer: DshPalette.slateContainer,
+    mistTop: AppPalette.mistTop,
+    mistBottom: AppPalette.mistBottom,
+    mist: AppPalette.mist,
+    mistLowest: AppPalette.mistLowest,
+    mistLow: AppPalette.mistLow,
+    mistContainer: AppPalette.mistContainer,
+    mistHigh: AppPalette.mistHigh,
+    mistHighest: AppPalette.mistHighest,
+    ink: AppPalette.ink,
+    inkMuted: AppPalette.inkMuted,
+    inkFaint: AppPalette.inkFaint,
+    inkGhost: AppPalette.inkGhost,
+    outlineLight: AppPalette.outlineLight,
+    ruleLight: AppPalette.ruleLight,
+    shadowInk: AppPalette.shadowInk,
+    slate: AppPalette.slate,
+    slateContainer: AppPalette.slateContainer,
     inverseSurface: Color(0xFF252A35),
     onInverseSurface: Color(0xFFECEEF4),
-    scrim: DshPalette.scrim,
+    scrim: AppPalette.scrim,
     codeWell: Color(0xFFEDF0F6),
     codeWellHeader: Color(0xFFE7EBF3),
     codeWellBorder: Color(0xFFDBDEE5),
     lineNumber: Color(0xFF7D8088),
     comment: Color(0xFF636975),
-    nightTop: DshPalette.nightTop,
-    nightBottom: DshPalette.nightBottom,
-    night: DshPalette.night,
-    nightLowest: DshPalette.nightLowest,
-    nightLow: DshPalette.nightLow,
-    nightContainer: DshPalette.nightContainer,
-    nightHigh: DshPalette.nightHigh,
-    nightHighest: DshPalette.nightHighest,
-    paper: DshPalette.paper,
-    paperMuted: DshPalette.paperMuted,
-    paperFaint: DshPalette.paperFaint,
-    paperGhost: DshPalette.paperGhost,
-    outlineDark: DshPalette.outlineDark,
-    ruleDark: DshPalette.ruleDark,
-    shadowNight: DshPalette.shadowNight,
-    slateLift: DshPalette.slateLift,
-    onSlateLift: DshPalette.onSlateLift,
+    nightTop: AppPalette.nightTop,
+    nightBottom: AppPalette.nightBottom,
+    night: AppPalette.night,
+    nightLowest: AppPalette.nightLowest,
+    nightLow: AppPalette.nightLow,
+    nightContainer: AppPalette.nightContainer,
+    nightHigh: AppPalette.nightHigh,
+    nightHighest: AppPalette.nightHighest,
+    paper: AppPalette.paper,
+    paperMuted: AppPalette.paperMuted,
+    paperFaint: AppPalette.paperFaint,
+    paperGhost: AppPalette.paperGhost,
+    outlineDark: AppPalette.outlineDark,
+    ruleDark: AppPalette.ruleDark,
+    shadowNight: AppPalette.shadowNight,
+    slateLift: AppPalette.slateLift,
+    onSlateLift: AppPalette.onSlateLift,
     smoke: Color(0xFF292E39),
     sheetDark: Color(0xFF232832),
     codeWellDark: Color(0xFF14171E),
@@ -357,7 +357,7 @@ class NeutralTones {
 
   /// 当前主题那套配色的中性色。
   static NeutralTones current(BuildContext context) =>
-      forAccent(Theme.of(context).extension<DshSurfaces>()?.accent ?? AppAccent.mist);
+      forAccent(Theme.of(context).extension<AppSurfaces>()?.accent ?? AppAccent.mist);
 
   /// 把一个按雾蓝调出来的中性色换到 [accent] 的色调上(零散的灰,比如图表
   /// 里的「其他」)。

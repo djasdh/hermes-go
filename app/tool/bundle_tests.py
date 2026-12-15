@@ -78,12 +78,6 @@ def work(path):
     """How long the file takes, near enough to spread files evenly: on CI the time
     follows widget tests, plain test() cases (some suites run hundreds of cases via
     test() without testWidgets()), and goldens count double."""
-    # Outlier suites that CI runs in their own --total-shards jobs instead of general shards.
-    if path.as_posix() in (
-        'test/companion/companion_page_test.dart',
-        'test/companion/companion_agent_visit_test.dart',
-    ):
-        return 1000
     body = text(path)
     return (
         1

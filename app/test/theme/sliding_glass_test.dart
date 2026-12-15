@@ -102,7 +102,7 @@ void main() {
       final counts = _Counts();
       await _mount(tester, motion, theme: theme, child: _Counted(counts));
       final filter = _filter(tester);
-      final style = theme.extension<DshSurfaces>()!.sheet;
+      final style = theme.extension<AppSurfaces>()!.sheet;
       final builds = counts.builds;
       expect(filter.enabled, isTrue);
       expect(_fill(tester), style.fill);
@@ -230,7 +230,7 @@ void main() {
         highContrast: highContrast,
         theme: highContrast
             ? theme
-            : theme.copyWith(extensions: [theme.extension<DshSurfaces>()!.copyWith(blurEnabled: false)]),
+            : theme.copyWith(extensions: [theme.extension<AppSurfaces>()!.copyWith(blurEnabled: false)]),
       );
       expect(find.byType(BackdropFilter), findsNothing);
       motion.value = 0.5;

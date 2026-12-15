@@ -4,8 +4,9 @@
 // (MissingPluginException → "未就绪") or failing (PlatformException → a reason).
 
 import 'dart:async';
-import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter/services.dart';
+
+import '../l10n/l10n.dart';
 
 // ── Wire helpers ─────────────────────────────────────────────────────────────
 
@@ -27,7 +28,7 @@ List<String> _strings(Object? v) => v is List
     : const [];
 
 /// Shown when the native module isn't in this build (or hasn't registered yet).
-String get phoneNotReadyReason => '手机操控服务尚未就绪';
+String get phoneNotReadyReason => appL10n.statePhoneNotReady;
 
 // ── Status ───────────────────────────────────────────────────────────────────
 
@@ -946,8 +947,7 @@ enum AppRule {
 
 /// Labels for well-known packages, used when the native side sends none:
 /// the apps' own names in the app language.
-Map<String, String> get knownAppLabels =>
-    PlatformDispatcher.instance.locale.languageCode == 'en' ? _knownAppLabelsEn : _knownAppLabelsZh;
+Map<String, String> get knownAppLabels => AppLocale.isEnglish ? _knownAppLabelsEn : _knownAppLabelsZh;
 
 // l10n:keep-begin the apps' Chinese names (what Chinese systems show)
 const _knownAppLabelsZh = <String, String>{

@@ -47,6 +47,13 @@ used under the MIT License with the author's permission.
 
 后台操控的 `phone/background/PrivilegedDisplayEntry.kt` 包含来自 [DSHA](https://github.com/DSH-APP/DSHA) 的 `app_process` 入口。
 
+## 界面与通用组件
+
+- `app/lib/ui/fx/`、`app/shaders/fx/` 包含来自 [Libraries.dev](https://github.com/Jakubantalik/Libraries.dev) 的移植（MIT，提交 `387b049`）。其中 `metal_liquid.frag` 包含 [Paper Shaders](https://github.com/paper-design/shaders) 0.0.80 的 liquidMetal 移植（Copyright (c) Paper Design, Inc.，Apache-2.0），NOTICE 随应用登记。
+- `app/lib/diagnostics/secret_mask.dart` 的凭据识别源于 DeepSeek（MIT），修改了扫描方式。
+- 无障碍浮层收起图标使用 [Phosphor Icons](https://phosphoricons.com) 的路径（MIT）。
+- JetBrains Mono（Copyright 2020 The JetBrains Mono Project Authors）按 SIL OFL 1.1 分发，全文见 `app/assets/fonts/OFL.txt`。
+
 ## Android 原生依赖
 
 以下库作为 Gradle 依赖打包进 APK，未复制进源码。
@@ -67,6 +74,9 @@ used under the MIT License with the author's permission.
 
 ```text
 Copyright (c) 2026 CikeSeven                                   (PiPilot)
+Copyright (c) 2026 Jakub Antalik                               (Libraries.dev)
+Copyright (c) 2026 DeepSeek                                    (secret_mask.dart)
+Copyright (c) 2023 Phosphor Icons                              (Phosphor Icons)
 Copyright (c) 2026 CikeSeven                                   (Phase)
 Copyright (c) 2026 qiannianhuanxiang                           (DSHA)
 Copyright (c) 2021 RikkaW                                      (Shizuku-API)
@@ -96,7 +106,7 @@ SOFTWARE.
 
 ### Apache License 2.0
 
-适用于 libadb-android、Conscrypt。
+适用于 libadb-android、Conscrypt、Paper Shaders。
 
 ```text
                                  Apache License
@@ -335,7 +345,7 @@ DEALINGS IN THE SOFTWARE.
 ```
 
 
-spake2-android 的 LGPL-3.0 及 GPL-3.0 全文随应用分发，见 `app/lib/phone/phone_licenses.dart`。
+spake2-android 的 LGPL-3.0 及 GPL-3.0 全文随应用分发，见 `app/lib/licenses.dart`。
 
 ## Google ML Kit Text Recognition (Chinese)
 

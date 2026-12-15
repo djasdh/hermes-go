@@ -1,9 +1,20 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 /// 仅登记由宿主原生代码引入、Flutter 无法自动收集的声明。
-void registerPhoneLicenses() {
+void registerAppLicenses() {
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks(['JetBrains Mono'], await rootBundle.loadString('assets/fonts/OFL.txt'));
+  });
   LicenseRegistry.addLicense(
     () => Stream<LicenseEntry>.fromIterable(const [
+      LicenseEntryWithLineBreaks([
+        'Hermes Go',
+      ], '基于 ccch1mneyyy 的 https://github.com/ccch1mneyyy/dsh-go 修改，遵循 AGPL-3.0。'),
+      LicenseEntryWithLineBreaks(['Libraries.dev'], 'MIT License\n\nCopyright (c) 2026 Jakub Antalik\n\n$_mitTerms'),
+      LicenseEntryWithLineBreaks(['Paper Shaders'], _paperShadersNotice + _apache2),
+      LicenseEntryWithLineBreaks(['Phosphor Icons'], 'MIT License\n\nCopyright (c) 2023 Phosphor Icons\n\n$_mitTerms'),
+      LicenseEntryWithLineBreaks(['DeepSeek'], 'MIT License\n\nCopyright (c) 2026 DeepSeek\n\n$_mitTerms'),
       LicenseEntryWithLineBreaks(['Phase'], _phaseNotice),
       LicenseEntryWithLineBreaks(['DSHA'], 'MIT License\n\nCopyright (c) 2026 qiannianhuanxiang\n\n$_mitTerms'),
       LicenseEntryWithLineBreaks(['PiPilot'], 'MIT License\n\nCopyright (c) 2026 CikeSeven\n\n$_mitTerms'),
@@ -16,6 +27,20 @@ void registerPhoneLicenses() {
     ]),
   );
 }
+
+const _paperShadersNotice = '''
+This product includes software developed by Paper Design, Inc.
+
+  Paper Shaders (https://github.com/paper-design/shaders)
+  Copyright (c) Paper Design, Inc.
+  Licensed under the Apache License, Version 2.0
+  http://www.apache.org/licenses/LICENSE-2.0
+
+The liquid-metal material in app/shaders/fx/metal_liquid.frag is the
+`liquidMetal` fragment stage of @paper-design/shaders 0.0.80, as used by
+Libraries.dev metal-fx, translated to Flutter GLSL.
+
+''';
 
 const _mitTerms = '''
 Permission is hereby granted, free of charge, to any person obtaining a copy

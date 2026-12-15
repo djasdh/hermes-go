@@ -1,4 +1,7 @@
+import 'package:flutter/services.dart' show BinaryMessenger;
 import 'package:flutter/widgets.dart';
+
+import '../../clipboard/clipboard_text_messenger.dart';
 
 /// 动画时钟防跳帧。
 ///
@@ -42,6 +45,9 @@ class FrameClock {
 
 /// 把 [FrameClock] 接进帧调度。要在其他任何 binding 之前创建,而且只能建一次。
 class SteadyFrameBinding extends WidgetsFlutterBinding {
+  @override
+  BinaryMessenger createBinaryMessenger() => ClipboardTextMessenger(super.createBinaryMessenger());
+
   @override
   void handleBeginFrame(Duration? rawTimeStamp) {
     super.handleBeginFrame(rawTimeStamp == null ? null : FrameClock.instance.adjust(rawTimeStamp));

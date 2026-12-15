@@ -113,10 +113,10 @@ class GlassStyle {
 
 /// 页面材质扩展:背景渐变、光晕、用户气泡、四种玻璃。
 ///
-/// 与 `DshColors` 不同,这里**随 accent 变**(光晕与气泡带主色调),
+/// 与 `AppColors` 不同,这里**随 accent 变**(光晕与气泡带主色调),
 /// 也随"是否允许模糊"变。
-class DshSurfaces extends ThemeExtension<DshSurfaces> {
-  const DshSurfaces({
+class AppSurfaces extends ThemeExtension<AppSurfaces> {
+  const AppSurfaces({
     required this.backdropTop,
     required this.backdropBottom,
     required this.glowPrimary,
@@ -172,13 +172,13 @@ class DshSurfaces extends ThemeExtension<DshSurfaces> {
   /// 切换为低透明微雾底，避免未保护极端明暗壁纸上文字对比度不足。
   final bool wallpaperGuarded;
 
-  static DshSurfaces of(BuildContext context) => Theme.of(context).extension<DshSurfaces>()!;
+  static AppSurfaces of(BuildContext context) => Theme.of(context).extension<AppSurfaces>()!;
 
-  static DshSurfaces? maybeOf(BuildContext context) => Theme.of(context).extension<DshSurfaces>();
+  static AppSurfaces? maybeOf(BuildContext context) => Theme.of(context).extension<AppSurfaces>();
 
   /// 壁纸背景上的柔化材质:保持前景对比度达标,同时让壁纸色温自然透出。
   /// 主题包显式覆写了 `cardFill` 时保留其卡片材质,仅置位 [hasWallpaper]。
-  DshSurfaces forWallpaper(Brightness brightness, {bool preserveCardFill = false, bool guarded = true}) {
+  AppSurfaces forWallpaper(Brightness brightness, {bool preserveCardFill = false, bool guarded = true}) {
     if (preserveCardFill) return copyWith(hasWallpaper: true, wallpaperGuarded: guarded);
     const white = Color(0xFFFFFFFF);
     if (brightness == Brightness.dark) {
@@ -220,11 +220,11 @@ class DshSurfaces extends ThemeExtension<DshSurfaces> {
 
   /// 浅色:晨雾渐变 + 白玻璃。渐变、阴影、实色兜底跟配色的中性色走;
   /// 玻璃本身是白的,高光也是白的 —— 换了配色,玻璃还是玻璃。
-  factory DshSurfaces.light(AppAccent accent, {bool blurEnabled = true, bool hasWallpaper = false}) {
+  factory AppSurfaces.light(AppAccent accent, {bool blurEnabled = true, bool hasWallpaper = false}) {
     final n = NeutralTones.forAccent(accent);
     final ink = n.shadowInk;
     const white = Color(0xFFFFFFFF);
-    return DshSurfaces(
+    return AppSurfaces(
       backdropTop: n.mistTop,
       backdropBottom: n.mistBottom,
       glowPrimary: accent.glow.withValues(alpha: 0.42),
@@ -272,13 +272,13 @@ class DshSurfaces extends ThemeExtension<DshSurfaces> {
   }
 
   /// 深色:深海石板渐变 + 烟灰玻璃(石板与烟灰跟配色的中性色走)。
-  factory DshSurfaces.dark(AppAccent accent, {bool blurEnabled = true, bool hasWallpaper = false}) {
+  factory AppSurfaces.dark(AppAccent accent, {bool blurEnabled = true, bool hasWallpaper = false}) {
     final n = NeutralTones.forAccent(accent);
     const white = Color(0xFFFFFFFF);
     const black = Color(0xFF000000);
     // 雾蓝里是 OKLCH(0.30, 0.022, 266):比页面高一档的石板灰。
     final smoke = n.smoke;
-    return DshSurfaces(
+    return AppSurfaces(
       backdropTop: n.nightTop,
       backdropBottom: n.nightBottom,
       glowPrimary: accent.glowDark.withValues(alpha: 0.28),
@@ -326,7 +326,7 @@ class DshSurfaces extends ThemeExtension<DshSurfaces> {
   }
 
   @override
-  DshSurfaces copyWith({
+  AppSurfaces copyWith({
     Color? backdropTop,
     Color? backdropBottom,
     Color? glowPrimary,
@@ -343,7 +343,7 @@ class DshSurfaces extends ThemeExtension<DshSurfaces> {
     bool? hasWallpaper,
     bool? wallpaperGuarded,
   }) {
-    return DshSurfaces(
+    return AppSurfaces(
       backdropTop: backdropTop ?? this.backdropTop,
       backdropBottom: backdropBottom ?? this.backdropBottom,
       glowPrimary: glowPrimary ?? this.glowPrimary,
@@ -363,10 +363,10 @@ class DshSurfaces extends ThemeExtension<DshSurfaces> {
   }
 
   @override
-  DshSurfaces lerp(DshSurfaces? other, double t) {
-    if (other is! DshSurfaces) return this;
+  AppSurfaces lerp(AppSurfaces? other, double t) {
+    if (other is! AppSurfaces) return this;
     Color mix(Color a, Color b) => Color.lerp(a, b, t)!;
-    return DshSurfaces(
+    return AppSurfaces(
       backdropTop: mix(backdropTop, other.backdropTop),
       backdropBottom: mix(backdropBottom, other.backdropBottom),
       glowPrimary: mix(glowPrimary, other.glowPrimary),
@@ -387,7 +387,7 @@ class DshSurfaces extends ThemeExtension<DshSurfaces> {
 
   @override
   bool operator ==(Object other) =>
-      other is DshSurfaces &&
+      other is AppSurfaces &&
       other.backdropTop == backdropTop &&
       other.backdropBottom == backdropBottom &&
       other.glowPrimary == glowPrimary &&

@@ -11,7 +11,6 @@ import 'package:flutter/services.dart' show PredictiveBackEvent;
 import 'motion.dart';
 import 'palette.dart';
 import 'shapes.dart';
-import 'sheet_recede.dart';
 import 'surfaces.dart';
 
 /// Secondary pages push in from the right, iOS style: the new page slides over
@@ -69,15 +68,13 @@ class AppPageTransitionsBuilder extends PageTransitionsBuilder {
     final origin = CardOrigin._claim(route);
     return _BackGesture(
       route: route,
-      child: SheetRecedePage(
-        child: _Recede(
-          animation: secondaryAnimation,
-          linear: linear,
-          route: route,
-          child: origin == null
-              ? _PushIn(animation: animation, linear: linear, child: child)
-              : _CardMorph(animation: animation, linear: linear, origin: origin, child: child),
-        ),
+      child: _Recede(
+        animation: secondaryAnimation,
+        linear: linear,
+        route: route,
+        child: origin == null
+            ? _PushIn(animation: animation, linear: linear, child: child)
+            : _CardMorph(animation: animation, linear: linear, origin: origin, child: child),
       ),
     );
   }
@@ -198,7 +195,7 @@ class _CardMorphState extends State<_CardMorph> {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final dim = dark ? 0.32 : 0.10;
-    final surfaces = Theme.of(context).extension<DshSurfaces>();
+    final surfaces = Theme.of(context).extension<AppSurfaces>();
     final veil = dark || surfaces == null ? Colors.black : NeutralTones.forAccent(surfaces.accent).scrim;
     final origin = widget.origin;
     return LayoutBuilder(
@@ -296,7 +293,7 @@ class _PushInState extends State<_PushIn> {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final surfaces = Theme.of(context).extension<DshSurfaces>();
+    final surfaces = Theme.of(context).extension<AppSurfaces>();
     final edgeInk = dark || surfaces == null ? Colors.black : NeutralTones.forAccent(surfaces.accent).shadowInk;
     final position = Tween<Offset>(begin: const Offset(1, 0), end: Offset.zero).animate(_curved);
     return SlideTransition(
@@ -409,7 +406,7 @@ class _RecedeState extends State<_Recede> {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final surfaces = Theme.of(context).extension<DshSurfaces>();
+    final surfaces = Theme.of(context).extension<AppSurfaces>();
     final veil = dark || surfaces == null ? Colors.black : NeutralTones.forAccent(surfaces.accent).scrim;
     final Animation<double> motion = CardOrigin._covered(widget.route) ? kAlwaysDismissedAnimation : _curved;
     return SlideTransition(

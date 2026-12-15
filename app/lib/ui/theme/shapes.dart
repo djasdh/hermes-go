@@ -79,7 +79,7 @@ abstract final class AppSpace {
   static const betweenTurns = 24.0;
 
   /// 正文最大阅读宽度(平板 / 横屏 / 折叠屏展开时居中)。与常用的
-  /// `--dsh-chat-content-width: 748px` 同档。
+  /// 748px 同档。
   static const readingWidth = 720.0;
 
   /// 浮在阅读列上的控件(输入条、待办 / 目标条、斜杠面板、空状态的建议)

@@ -178,18 +178,18 @@ void main() {
       ),
     );
     final route = DistortionWaveRoute<void>(
-      builder: (_) => screen('companion', Colors.indigo),
+      builder: (_) => screen('detail', Colors.indigo),
       source: const Rect.fromLTWH(20, 500, 760, 58),
-      settings: const RouteSettings(name: 'mode:companion'),
+      settings: const RouteSettings(name: 'mode:detail'),
     );
     navigator.push(route);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     // Still gathering: the new page isn't on screen yet, and takes no touches.
-    expect(find.text('companion').hitTestable(), findsNothing);
+    expect(find.text('detail').hitTestable(), findsNothing);
     await tester.pump(seconds(1.4));
     // The front has crossed: the page takes touches while its edges clear.
-    expect(find.text('companion').hitTestable(), findsOneWidget);
+    expect(find.text('detail').hitTestable(), findsOneWidget);
     expect(route.animation!.isCompleted, isFalse);
     await tester.pumpAndSettle();
     expect(find.text('home'), findsNothing);
@@ -200,7 +200,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('home'), findsOneWidget);
     await tester.pumpAndSettle();
-    expect(find.text('companion'), findsNothing);
+    expect(find.text('detail'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -219,13 +219,13 @@ void main() {
         ),
       ),
     );
-    final route = DistortionWaveRoute<void>(builder: (_) => screen('tavern', Colors.brown));
+    final route = DistortionWaveRoute<void>(builder: (_) => screen('form', Colors.brown));
     navigator.push(route);
     await tester.pump();
     expect(route.transitionDuration, const Duration(milliseconds: 300));
     await tester.pump(const Duration(milliseconds: 320));
     expect(route.animation!.isCompleted, isTrue);
-    expect(find.text('tavern').hitTestable(), findsOneWidget);
+    expect(find.text('form').hitTestable(), findsOneWidget);
   });
 
   testWidgets('reduced motion turned on while the page is up makes the way back a crossfade', (tester) async {
@@ -249,7 +249,7 @@ void main() {
         ),
       ),
     );
-    final route = DistortionWaveRoute<void>(builder: (_) => screen('tavern', Colors.brown));
+    final route = DistortionWaveRoute<void>(builder: (_) => screen('form', Colors.brown));
     navigator.push(route);
     await tester.pumpAndSettle();
     expect(route.transitionDuration, seconds(DistortionWaveStyle.vertical.duration));
@@ -260,7 +260,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 320));
     expect(route.animation!.isDismissed, isTrue);
-    expect(find.text('tavern'), findsNothing);
+    expect(find.text('form'), findsNothing);
   });
 
   testWidgets('the outgoing side keeps its mask until the front has crossed, swell or not', (tester) async {

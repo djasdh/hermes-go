@@ -6,6 +6,8 @@
 
 使用 Flutter 3.44.8（Dart 3.12.2）、JDK 17、Android SDK 36 和 Python 3。Linux 可用 `tooling/setup-toolchain.sh` 在用户目录安装工具链，再执行 `source tooling/env.sh`。已有工具链时直接使用 `PATH` 中的命令。
 
+Widget 测试加载真实字体。准备 `NotoSansCJK-{Light,Regular,Bold}.ttc`，设置 `HERMES_TEST_FONT_DIR` 指向所在目录（默认 `/usr/share/fonts/noto-cjk`）。Ubuntu 使用 `fonts-noto-cjk` 和 `fonts-noto-cjk-extra`，目录为 `/usr/share/fonts/opentype/noto`。
+
 在仓库根目录执行：
 
 ```sh

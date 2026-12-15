@@ -17,7 +17,7 @@ const sansFamily = 'Roboto';
 
 bool _loaded = false;
 
-/// Loads the app icons (HermesIcons), Material Icons, JetBrains Mono, and
+/// Loads Material Icons, JetBrains Mono, and
 /// Noto Sans CJK. Strict: a missing font fails the run rather than quietly
 /// drawing the test engine's boxes.
 Future<void> loadTestFonts() async {
@@ -40,7 +40,6 @@ Future<void> loadTestFonts() async {
   }
 
   await face('$material/MaterialIcons-Regular.otf', const ['MaterialIcons']);
-  await face('assets/fonts/HermesIcons.ttf', const ['HermesIcons']);
   for (final style in ['Regular', 'Medium', 'Bold', 'Italic']) {
     await face('assets/fonts/JetBrainsMono-$style.ttf', const ['JetBrainsMono']);
   }

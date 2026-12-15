@@ -7,33 +7,6 @@ import 'package:flutter/material.dart';
 import 'accent.dart';
 import 'palette.dart';
 
-/// 工具调用的视觉类别。
-enum ToolTone {
-  /// bash / pwsh / job_*:终端。
-  terminal,
-
-  /// read / read_image / present:读取。
-  read,
-
-  /// write / edit / str_replace_editor:改动文件。
-  edit,
-
-  /// grep / glob:搜索。
-  search,
-
-  /// web_fetch / web_search:联网。
-  web,
-
-  /// subagent / workflow / skill / send_message:另一个智能体在干活。
-  agent,
-
-  /// todo_write / *_goal / ask_user_question:计划与协作。
-  plan,
-
-  /// MCP 工具、插件工具、未知工具。
-  neutral,
-}
-
 /// 语义色扩展:与强调色**无关**的固定色。
 ///
 /// 只有中性的几格(文字层级、代码井)随配色换色调,见 [forAccent]。
@@ -42,8 +15,8 @@ enum ToolTone {
 /// - 所有 mono / 代码 / diff / ANSI 必须铺在 [codeWellBg] 上,**不能**直接
 ///   放在玻璃或页面渐变上 —— 只有固定的井底才能保证这些固定前景色的对比度。
 /// - 文字类前景对其底色 ≥ 4.5(容器上的 on-色 ≥ 7)。
-class DshColors extends ThemeExtension<DshColors> {
-  const DshColors({
+class AppColors extends ThemeExtension<AppColors> {
+  const AppColors({
     required this.textTertiary,
     required this.textDisabled,
     required this.success,
@@ -74,8 +47,6 @@ class DshColors extends ThemeExtension<DshColors> {
     required this.ansi,
     required this.identity,
     required this.onIdentity,
-    required this.toolContainers,
-    required this.onToolContainers,
   });
 
   /// 三级文字(时间戳、摘要、占位符)。仍 ≥ 4.5,可承载信息。
@@ -126,18 +97,14 @@ class DshColors extends ThemeExtension<DshColors> {
   final List<Color> identity;
   final List<Color> onIdentity;
 
-  /// 工具类别色,按 [ToolTone.index] 取。
-  final List<Color> toolContainers;
-  final List<Color> onToolContainers;
-
-  static DshColors of(BuildContext context) => Theme.of(context).extension<DshColors>()!;
+  static AppColors of(BuildContext context) => Theme.of(context).extension<AppColors>()!;
 
   /// [accent] 配色下的一套:语义色、ANSI、身份色、工具色原样不动(色相本身
   /// 就是语义);中性的那几格 —— 三级 / 禁用文字、代码井、行号、diff 标题 ——
   /// 换成这套配色的中性色。雾蓝直接返回 [light] / [dark]。
-  static DshColors forAccent(Brightness brightness, AppAccent accent) {
+  static AppColors forAccent(Brightness brightness, AppAccent accent) {
     final dark = brightness == Brightness.dark;
-    final base = dark ? DshColors.dark : DshColors.light;
+    final base = dark ? AppColors.dark : AppColors.light;
     final n = NeutralTones.forAccent(accent);
     if (identical(n, NeutralTones.defaults)) return base;
     return dark
@@ -163,9 +130,6 @@ class DshColors extends ThemeExtension<DshColors> {
           );
   }
 
-  /// 工具类别的 (容器, on-容器)。
-  (Color, Color) tool(ToolTone tone) => (toolContainers[tone.index], onToolContainers[tone.index]);
-
   /// 由稳定字符串(会话 id、工作目录)映射到 identity 下标。
   ///
   /// 不用 `String.hashCode`:Dart 不保证它跨进程稳定,重启后颜色会整体重排。
@@ -179,7 +143,7 @@ class DshColors extends ThemeExtension<DshColors> {
     return hash % slots;
   }
 
-  static const light = DshColors(
+  static const light = AppColors(
     textTertiary: Color(0xFF646974),
     textDisabled: Color(0xFFA1A5AC),
     // 状态色一律低饱和:鲜绿 / 鲜红一出现,界面立刻变成"运维面板"。
@@ -247,30 +211,9 @@ class DshColors extends ThemeExtension<DshColors> {
       Color(0xFF00483D),
       Color(0xFF004552),
     ],
-    // 顺序 = ToolTone:terminal, read, edit, search, web, agent, plan, neutral
-    toolContainers: [
-      Color(0xFFE6EAF2),
-      Color(0xFFDAECFF),
-      Color(0xFFFAE6CD),
-      Color(0xFFEDE5FE),
-      Color(0xFFD7F1E2),
-      Color(0xFFF9E2F0),
-      Color(0xFFD0F1F0),
-      Color(0xFFE7E9EF),
-    ],
-    onToolContainers: [
-      Color(0xFF343D51),
-      Color(0xFF173F65),
-      Color(0xFF543600),
-      Color(0xFF443261),
-      Color(0xFF034A2E),
-      Color(0xFF582B4A),
-      Color(0xFF004747),
-      Color(0xFF363D4C),
-    ],
   );
 
-  static const dark = DshColors(
+  static const dark = AppColors(
     textTertiary: Color(0xFF9A9EA9),
     textDisabled: Color(0xFF656971),
     success: Color(0xFF8BCCA6),
@@ -337,30 +280,10 @@ class DshColors extends ThemeExtension<DshColors> {
       Color(0xFFBCE5DB),
       Color(0xFFBAE3ED),
     ],
-    toolContainers: [
-      Color(0xFF303540),
-      Color(0xFF21374E),
-      Color(0xFF443116),
-      Color(0xFF39304B),
-      Color(0xFF1D3D2D),
-      Color(0xFF452C3D),
-      Color(0xFF0F3D3D),
-      Color(0xFF32353D),
-    ],
-    onToolContainers: [
-      Color(0xFFD1D8E5),
-      Color(0xFFC0DBF8),
-      Color(0xFFEBD3B4),
-      Color(0xFFDCD1F3),
-      Color(0xFFBDE2CD),
-      Color(0xFFEDCCE1),
-      Color(0xFFB3E2E1),
-      Color(0xFFD3D7E1),
-    ],
   );
 
   @override
-  DshColors copyWith({
+  AppColors copyWith({
     Color? textTertiary,
     Color? textDisabled,
     Color? success,
@@ -391,10 +314,8 @@ class DshColors extends ThemeExtension<DshColors> {
     List<Color>? ansi,
     List<Color>? identity,
     List<Color>? onIdentity,
-    List<Color>? toolContainers,
-    List<Color>? onToolContainers,
   }) {
-    return DshColors(
+    return AppColors(
       textTertiary: textTertiary ?? this.textTertiary,
       textDisabled: textDisabled ?? this.textDisabled,
       success: success ?? this.success,
@@ -425,17 +346,15 @@ class DshColors extends ThemeExtension<DshColors> {
       ansi: ansi ?? this.ansi,
       identity: identity ?? this.identity,
       onIdentity: onIdentity ?? this.onIdentity,
-      toolContainers: toolContainers ?? this.toolContainers,
-      onToolContainers: onToolContainers ?? this.onToolContainers,
     );
   }
 
   @override
-  DshColors lerp(DshColors? other, double t) {
-    if (other is! DshColors) return this;
+  AppColors lerp(AppColors? other, double t) {
+    if (other is! AppColors) return this;
     Color mix(Color a, Color b) => Color.lerp(a, b, t)!;
     List<Color> mixAll(List<Color> a, List<Color> b) => [for (var i = 0; i < a.length; i++) mix(a[i], b[i])];
-    return DshColors(
+    return AppColors(
       textTertiary: mix(textTertiary, other.textTertiary),
       textDisabled: mix(textDisabled, other.textDisabled),
       success: mix(success, other.success),
@@ -466,8 +385,6 @@ class DshColors extends ThemeExtension<DshColors> {
       ansi: mixAll(ansi, other.ansi),
       identity: mixAll(identity, other.identity),
       onIdentity: mixAll(onIdentity, other.onIdentity),
-      toolContainers: mixAll(toolContainers, other.toolContainers),
-      onToolContainers: mixAll(onToolContainers, other.onToolContainers),
     );
   }
 }

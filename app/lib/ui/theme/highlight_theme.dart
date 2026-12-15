@@ -32,7 +32,7 @@ import 'palette.dart';
 ///
 /// A theme pack's [syntax] colours replace the role colours they name; each
 /// scope keeps its own italics, weight and underline.
-Map<String, TextStyle> dshHighlightTheme(
+Map<String, TextStyle> codeHighlightTheme(
   Brightness brightness, [
   AppAccent accent = AppAccent.mist,
   ThemeSyntaxColors? syntax,

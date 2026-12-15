@@ -15,16 +15,13 @@ dependencies:
   clock: ^1.1.2
   flutter_riverpod: ^3.4.3
   shared_preferences: ^2.5.6
-  shared_preferences_platform_interface: ^2.4.2
   flutter_secure_storage: ^11.2.0
-  path_provider: ^2.1.6
-  crypto: ^3.0.7
-  http: ^1.6.0
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  shared_preferences_platform_interface: ^2.4.2
 
 flutter:
   generate: true
@@ -37,10 +34,9 @@ flutter:
     - shaders/fx/distortion_wave_band.frag
     - shaders/fx/progressive_blur.frag
 
+  assets:
+    - assets/fonts/OFL.txt
   fonts:
-    - family: HermesIcons
-      fonts:
-        - asset: assets/fonts/HermesIcons.ttf
     - family: JetBrainsMono
       fonts:
         - asset: assets/fonts/JetBrainsMono-Regular.ttf

@@ -30,17 +30,17 @@ void main() {
     final light = buildLightTheme();
     final dark = buildDarkTheme();
     expect(light.colorScheme.primary, const Color(0xFF4B67B4));
-    expect(light.colorScheme.surface, DshPalette.mist);
-    expect(light.colorScheme.onSurface, DshPalette.ink);
-    expect(dark.colorScheme.surface, DshPalette.night);
-    expect(identical(light.extension<DshColors>(), DshColors.light), isTrue);
-    expect(identical(dark.extension<DshColors>(), DshColors.dark), isTrue);
-    final s = light.extension<DshSurfaces>()!;
-    expect(s.backdropTop, DshPalette.mistTop);
+    expect(light.colorScheme.surface, AppPalette.mist);
+    expect(light.colorScheme.onSurface, AppPalette.ink);
+    expect(dark.colorScheme.surface, AppPalette.night);
+    expect(identical(light.extension<AppColors>(), AppColors.light), isTrue);
+    expect(identical(dark.extension<AppColors>(), AppColors.dark), isTrue);
+    final s = light.extension<AppSurfaces>()!;
+    expect(s.backdropTop, AppPalette.mistTop);
     expect(s.glowSecondary, const Color(0xFFD5CBEB).withValues(alpha: 0.38));
     expect(s.accent, AppAccent.mist);
     expect(identical(NeutralTones.forAccent(AppAccent.mist), NeutralTones.defaults), isTrue);
-    expect(dshHighlightTheme(Brightness.light)['root']!.color, const Color(0xFF1E232E));
+    expect(codeHighlightTheme(Brightness.light)['root']!.color, const Color(0xFF1E232E));
   });
 
   test('the derivation reproduces mist from its seed (one recipe for every hue)', () {
@@ -76,8 +76,8 @@ void main() {
       test('$name · ${brightness.name}: accent, text and glass contrast', () {
         final theme = dark ? buildDarkTheme(accent: accent) : buildLightTheme(accent: accent);
         final scheme = theme.colorScheme;
-        final s = theme.extension<DshSurfaces>()!;
-        final c = theme.extension<DshColors>()!;
+        final s = theme.extension<AppSurfaces>()!;
+        final c = theme.extension<AppColors>()!;
         final card = Color.alphaBlend(s.card.fill, s.backdropTop);
         final grounds = [s.backdropTop, s.backdropBottom, card, scheme.surface, scheme.surfaceContainerHighest];
 
@@ -138,7 +138,7 @@ void main() {
     final kept = AppAccent.guard(
       ok,
       brightness: Brightness.light,
-      surface: DshPalette.mistHighest,
+      surface: AppPalette.mistHighest,
       onAccent: const Color(0xFFFFFFFF),
     );
     expect(kept, ok.toColor());
@@ -147,7 +147,7 @@ void main() {
     final fixed = AppAccent.guard(
       pale,
       brightness: Brightness.light,
-      surface: DshPalette.mistHighest,
+      surface: AppPalette.mistHighest,
       onAccent: const Color(0xFFFFFFFF),
     );
     final ratio = contrastRatio(const Color(0xFFFFFFFF), fixed);

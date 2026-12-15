@@ -12,15 +12,15 @@ void main() {
   group('launch token (as the native log masks it)', () {
     test('query, fragment and bare forms', () {
       expect(
-        redactDiagnostics('dsh web: http://127.0.0.1:3080/?token=Zx9.k_~-%2Fq'),
-        'dsh web: http://127.0.0.1:3080/?token=•••',
+        redactDiagnostics('hermes: http://127.0.0.1:3080/?token=Zx9.k_~-%2Fq'),
+        'hermes: http://127.0.0.1:3080/?token=•••',
       );
       expect(redactDiagnostics('open http://127.0.0.1:3080/#token=abc123'), 'open http://127.0.0.1:3080/#token=•••');
-      expect(redactDiagnostics('[dsh-app] launching dsh web token=abc'), '[dsh-app] launching dsh web token=•••');
+      expect(redactDiagnostics('[hermes-go] launching hermes token=abc'), '[hermes-go] launching hermes token=•••');
     });
 
     test('an already masked line stays as it is', () {
-      const line = 'dsh web: http://127.0.0.1:3080/?token=•••';
+      const line = 'hermes: http://127.0.0.1:3080/?token=•••';
       expect(redactDiagnostics(line), line);
     });
   });
@@ -72,7 +72,7 @@ void main() {
 
     test('passwords, cookies and authorization of any length', () {
       expect(redactDiagnostics('password=hunter2'), 'password=•••');
-      expect(redactDiagnostics('Cookie: dsh_session=s%3Aabc.def; Path=/'), 'Cookie: •••');
+      expect(redactDiagnostics('Cookie: hermes_session=s%3Aabc.def; Path=/'), 'Cookie: •••');
       expect(redactDiagnostics('Authorization: Bearer abcdef123456'), 'Authorization: Bearer •••');
       expect(redactDiagnostics('authorization: Basic dXNlcjpwYXNz'), 'authorization: Basic •••');
     });
@@ -112,14 +112,14 @@ void main() {
         'hasApiKey': true,
         'strikes': 2,
         'error': 'login failed for token=abc',
-        'recent': ['dsh-x', 'url https://u:pw12345@h/'],
+        'recent': ['hermes-x', 'url https://u:pw12345@h/'],
         'nested': {'note': null},
       }),
       {
         'hasApiKey': true,
         'strikes': 2,
         'error': 'login failed for token=•••',
-        'recent': ['dsh-x', 'url https://u:•••@h/'],
+        'recent': ['hermes-x', 'url https://u:•••@h/'],
         'nested': {'note': null},
       },
     );

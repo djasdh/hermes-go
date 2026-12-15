@@ -5,11 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'app.dart';
+import 'licenses.dart';
 import 'state/locale_state.dart';
 import 'ui/theme/theme.dart';
 
 Future<void> main() async {
   SteadyFrameBinding();
+  registerAppLicenses();
   await AppLanguageController.load();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(hermesSystemOverlay(PlatformDispatcher.instance.platformBrightness));
