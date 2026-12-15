@@ -1,0 +1,190 @@
+{
+  "commit": "caafe5389ae585ef77387a962aee05b1bcf17029",
+  "sources": {
+    "app/session/hooks/use-message-stream/segment-identity": "eb8e0fa27d435833b384df9954ad8a8e171cfa0f0c35f99cc8d465c1ab2c22f7",
+    "lib/speech-text": "8b2af85948ef41e69b072f2690b487229cc9bc0973c4ff67ffa4ae3a1a7103bf",
+    "lib/voice-stop-word": "c49c877ab57f9bd8ec1c45f337450952d074cf3cdae056660de8b21970fc0786",
+    "lib/voice-live": "0a3d604590438b073242d885dc29967307edaec07ac7549d705b11eb81c277fd",
+    "app/chat/composer/hooks/use-voice-live-conversation": "362a0c1ae740ca644ed410f5b2e75f59c8ec09535c97ff5bd478fd2377ea32af"
+  },
+  "cases": [
+    {
+      "name": "重叠增量只取未应用尾部",
+      "ops": [
+        {
+          "kind": "delta",
+          "turn_id": "t",
+          "segment": 0,
+          "offset": 0,
+          "text": "Hello. "
+        },
+        {
+          "kind": "delta",
+          "turn_id": "t",
+          "segment": 0,
+          "offset": 4,
+          "text": "lo World. "
+        }
+      ],
+      "admitted": [
+        "Hello. ",
+        "World. "
+      ],
+      "seals": [],
+      "finalText": "Hello. \n\nWorld. ",
+      "commentary": [
+        "Hello.",
+        "World."
+      ]
+    },
+    {
+      "name": "重发增量被去重",
+      "ops": [
+        {
+          "kind": "delta",
+          "turn_id": "t",
+          "segment": 0,
+          "offset": 0,
+          "text": "One. Two. "
+        },
+        {
+          "kind": "delta",
+          "turn_id": "t",
+          "segment": 0,
+          "offset": 0,
+          "text": "One. Two. "
+        }
+      ],
+      "admitted": [
+        "One. Two. ",
+        ""
+      ],
+      "seals": [],
+      "finalText": "One. Two. \n\n",
+      "commentary": [
+        "One.",
+        "Two."
+      ]
+    },
+    {
+      "name": "间隔增量整段应用",
+      "ops": [
+        {
+          "kind": "delta",
+          "turn_id": "t",
+          "segment": 0,
+          "offset": 0,
+          "text": "Alpha. "
+        },
+        {
+          "kind": "delta",
+          "turn_id": "t",
+          "segment": 0,
+          "offset": 20,
+          "text": "Beta. "
+        }
+      ],
+      "admitted": [
+        "Alpha. ",
+        "Beta. "
+      ],
+      "seals": [],
+      "finalText": "Alpha. \n\nBeta. ",
+      "commentary": [
+        "Alpha.",
+        "Beta."
+      ]
+    },
+    {
+      "name": "新 segment 开启新气泡",
+      "ops": [
+        {
+          "kind": "delta",
+          "turn_id": "t",
+          "segment": 0,
+          "offset": 0,
+          "text": "First. "
+        },
+        {
+          "kind": "delta",
+          "turn_id": "t",
+          "segment": 1,
+          "offset": 0,
+          "text": "Second. "
+        }
+      ],
+      "admitted": [
+        "First. ",
+        "Second. "
+      ],
+      "seals": [],
+      "finalText": "First. \n\nSecond. ",
+      "commentary": [
+        "First.",
+        "Second."
+      ]
+    },
+    {
+      "name": "seal 先进后重放被丢弃",
+      "ops": [
+        {
+          "kind": "delta",
+          "turn_id": "t",
+          "segment": 0,
+          "offset": 0,
+          "text": "First. "
+        },
+        {
+          "kind": "interim",
+          "turn_id": "t",
+          "segment": 0,
+          "text": "Interim. ",
+          "already_streamed": false
+        },
+        {
+          "kind": "interim",
+          "turn_id": "t",
+          "segment": 0,
+          "text": "Interim. ",
+          "already_streamed": false
+        }
+      ],
+      "admitted": [
+        "First. ",
+        "Interim. "
+      ],
+      "seals": [
+        true,
+        false
+      ],
+      "finalText": "First. \n\nInterim. ",
+      "commentary": [
+        "First.",
+        "Interim."
+      ]
+    },
+    {
+      "name": "无戳增量直接透传",
+      "ops": [
+        {
+          "kind": "delta",
+          "text": "Plain. "
+        },
+        {
+          "kind": "delta",
+          "text": "Again. "
+        }
+      ],
+      "admitted": [
+        "Plain. ",
+        "Again. "
+      ],
+      "seals": [],
+      "finalText": "Plain. \n\nAgain. ",
+      "commentary": [
+        "Plain.",
+        "Again."
+      ]
+    }
+  ]
+}
