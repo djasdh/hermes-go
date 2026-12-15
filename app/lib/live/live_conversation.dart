@@ -305,15 +305,24 @@ class LiveConversation {
     if (currentEpoch == null || currentGeneration == null) {
       return true; // 回执无印记：保持未带 authority 的后端原有行为。
     }
+    const lifecycleTypes = <String>{'session.info', 'message.start', 'message.complete', 'message.error'};
     final stamp = _authorityStampOf(event) ??
         (type == 'session.info' ? _authorityStampOf(payload) : null);
     if (stamp == null) {
-      return true;
+      // 对齐 acceptUnstampedLifecycle：带 epoch 却无 generation 的纯 admission 帧
+      // 不是生命周期帧；generation 倒退的 idle 快照不能结束当前轮。
+      if (event.containsKey('authority_epoch') && event['admission_id'] is String) {
+        return false;
+      }
+      return lifecycleTypes.contains(type) &&
+          type == 'session.info' &&
+          payload['running'] != true &&
+          payloadGeneration != null &&
+          payloadGeneration >= currentGeneration;
     }
     if (turn.retiredAuthorityEpochs.contains(stamp.epoch)) {
       return false;
     }
-    const lifecycleTypes = <String>{'session.info', 'message.start', 'message.complete', 'message.error'};
     if (!lifecycleTypes.contains(type)) {
       // 输出类帧只能跟随当前 execution，且该 execution 尚未终结。
       return stamp.epoch == currentEpoch &&

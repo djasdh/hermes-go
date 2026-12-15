@@ -65,4 +65,45 @@ void main() {
     expect(spoken, 'Correct answer.');
     expect(spoken, isNot(contains('STALE')));
   });
+
+  test('仅 payload 带倒退 generation 的 session.info idle 不得结束当前轮', () async {
+    final sent = <Json>[];
+    final call = await _openCall(sent);
+    addTearDown(call.dispose);
+
+    call.onGatewayEvent(_frame('message.start', <String, dynamic>{}, 2, 1));
+    expect(call.busy, isTrue);
+
+    // 顶层无印记，仅 payload 携带比当前轮更旧的 generation。
+    call.onGatewayEvent(_frame('session.info', <String, dynamic>{
+      'running': false,
+      'execution_generation': 0,
+    }, null, null));
+    expect(call.busy, isTrue, reason: 'generation 倒退的 idle 快照不得结束当前轮');
+
+    // 同 epoch、generation 不倒退的 idle 仍可正常结束当前轮。
+    call.onGatewayEvent(_frame('session.info', <String, dynamic>{
+      'running': false,
+      'execution_generation': 1,
+    }, null, null));
+    expect(call.busy, isFalse);
+  });
+
+  test('带 epoch 键但无 generation 的 admission-only 帧不得结束当前轮', () async {
+    final sent = <Json>[];
+    final call = await _openCall(sent);
+    addTearDown(call.dispose);
+
+    call.onGatewayEvent(_frame('message.start', <String, dynamic>{}, 2, 1));
+    expect(call.busy, isTrue);
+
+    call.onGatewayEvent(<String, dynamic>{
+      'type': 'session.info',
+      'session_id': 'chat',
+      'admission_id': 'a',
+      'authority_epoch': null,
+      'payload': <String, dynamic>{'running': false, 'execution_generation': 1},
+    });
+    expect(call.busy, isTrue, reason: '无 generation 的 admission-only 帧不是生命周期帧');
+  });
 }
