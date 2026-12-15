@@ -5,8 +5,6 @@
 
 import 'dart:io';
 
-import 'package:dsh_app/feel/feel.dart';
-import 'package:dsh_app/ui/chat/widgets/whale_tail.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -22,11 +20,9 @@ void bundled(String path, void Function() body, {void Function()? fresh}) {
       // Goldens are looked up next to the test file, not next to the bundle.
       goldenFileComparator = LocalFileComparator(File(path).absolute.uri);
       applyTestDefaults();
-      // A future cached by a widget test of the file before never completes
-      // outside that test: nothing an earlier file loaded is kept.
+      // A future cached by a previous test file never completes here: nothing
+      // an earlier file loaded is kept.
       rootBundle.clear();
-      WhaleSprites.reset();
-      Feel.debugReset();
       // No preferences until the file sets its own, as in a new process.
       SharedPreferences.resetStatic();
       SharedPreferencesStorePlatform.instance = MethodChannelSharedPreferencesStore();

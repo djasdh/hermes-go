@@ -8,7 +8,6 @@ import '../common/ui_trace.dart';
 import 'motion.dart';
 import 'shapes.dart';
 import 'surfaces.dart';
-import 'theme_style.dart';
 
 /// Shared by the normal surface and cropped glass that samples its backdrop separately.
 typedef GlassFinish = ({
@@ -122,20 +121,14 @@ class GlassSurface extends StatelessWidget {
 
   bool get _isStadium => stadium || (!circle && borderRadius == null && tier == GlassTier.pill);
 
-  ShapeBorder _shapeFor(DshThemeStyle themeStyle, TextDirection? textDirection) {
+  ShapeBorder _shapeFor() {
     if (circle) return const CircleBorder();
     if (_isStadium) return const StadiumBorder();
-    if (themeStyle.pack == null) return RoundedSuperellipseBorder(borderRadius: _radius);
-    final resolved = _radius.resolve(textDirection);
-    final scaled = borderRadius == null && tier == GlassTier.card
-        ? BorderRadius.all(Radius.circular(themeStyle.cardRadius))
-        : resolved;
-    return themeStyle.shapeFor(scaled);
+    return RoundedSuperellipseBorder(borderRadius: _radius);
   }
 
   GlassFinish resolveFinish(BuildContext context) {
     final surfaces = DshSurfaces.of(context);
-    final themeStyle = DshThemeStyle.of(context);
     final s = style ?? surfaces.glass(tier);
     final highContrast = MediaQuery.maybeHighContrastOf(context) ?? false;
     final reduce = !surfaces.blurEnabled || highContrast || uiTraceNoBlur;
@@ -148,7 +141,7 @@ class GlassSurface extends StatelessWidget {
         : (reduce || s.blurs ? s.fallbackFill : s.fill);
     final textDirection = Directionality.maybeOf(context);
     return (
-      shape: _shapeFor(themeStyle, textDirection),
+      shape: _shapeFor(),
       style: s,
       direction: textDirection,
       fill: fill,
@@ -392,11 +385,7 @@ class SlidingGlass extends StatefulWidget {
 }
 
 class _SlidingGlassState extends State<SlidingGlass> with SingleTickerProviderStateMixin {
-  late final AnimationController _settled = AnimationController(
-    vsync: this,
-    duration: AppMotion.glassIn,
-    value: _atRest ? 1 : 0,
-  );
+  late final AnimationController _settled;
 
   bool get _atRest =>
       widget.motion.value == 1 &&
@@ -412,6 +401,11 @@ class _SlidingGlassState extends State<SlidingGlass> with SingleTickerProviderSt
   @override
   void initState() {
     super.initState();
+    _settled = AnimationController(
+      vsync: this,
+      duration: AppMotion.glassIn,
+      value: _atRest ? 1 : 0,
+    );
     widget.motion.addListener(_sync);
     widget.motion.addStatusListener(_onStatus);
     widget.held?.addListener(_sync);

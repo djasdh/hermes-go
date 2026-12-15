@@ -11,40 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../tool/import_graph.dart';
 
-const _allowed = {
-  'links/app_links.dart -> ui/share_hosted/hosted_link_host.dart',
-  'links/page_links.dart -> ui/companion/companion_page.dart',
-  'links/page_links.dart -> ui/features/feature_catalog.dart',
-  'links/page_links.dart -> ui/settings/index/settings_pages.dart',
-  'links/plugin_links.dart -> ui/plugins/plugin_detail_sheet.dart',
-  'pets/pet_overlay_bridge.dart -> ui/common/app_dialog.dart',
-  'pets/pet_voice_dialog.dart -> ui/chat/voice/voice_controller.dart',
-  'pets/pet_voice_dialog.dart -> ui/theme/app_icons.dart',
-  'plugins/native/native_icons.dart -> ui/theme/app_icons.dart',
-  'plugins/native/native_state.dart -> ui/chat/dsh_ui/dsh_ui_model.dart',
-  'plugins/seams/adapters/cordis_adapter.dart -> ui/common/list_page_row.dart',
-  'plugins/seams/adapters/cordis_adapter.dart -> ui/cordis/cordis_page.dart',
-  'plugins/seams/adapters/cordis_adapter.dart -> ui/cordis/cordis_plugin_sheet.dart',
-  'plugins/seams/adapters/dsh_ui_panel_adapter.dart -> ui/plugins/native/native_panel.dart',
-  'plugins/seams/adapters/schema_config_adapter.dart -> ui/common/list_page_row.dart',
-  'plugins/seams/adapters/schema_config_adapter.dart -> ui/engine_settings/engine_settings_page.dart',
-  'plugins/seams/adapters/schema_config_adapter.dart -> ui/engine_settings/schema_form.dart',
-  'plugins/seams/adapters/schema_config_adapter.dart -> ui/theme/app_icons.dart',
-  'plugins/seams/seat_state.dart -> ui/plugins/islands/island_host.dart',
-  'plugins/seams/seat_state.dart -> ui/plugins/seats/seat_island.dart',
-  'plugins/seams/seat_state.dart -> ui/plugins/seats/seat_links.dart',
-  'share_code/conversation_export.dart -> ui/chat/dsh_ui/dsh_ui_model.dart',
-  'share_code/conversation_export.dart -> ui/chat/tool_view.dart',
-  'ui_config/ui_config_icons.dart -> ui/theme/app_icons.dart',
-  'ui_config/widgets/from_ui_json_badge.dart -> ui/common/app_sheet.dart',
-  'ui_config/widgets/from_ui_json_badge.dart -> ui/engine_settings/field_row.dart',
-  'ui_config/widgets/from_ui_json_badge.dart -> ui/settings/settings_widgets.dart',
-  'ui_config/widgets/ui_config_status.dart -> ui/common/app_sheet.dart',
-  'ui_config/widgets/ui_config_status.dart -> ui/common/brief_notice.dart',
-  'ui_config/widgets/ui_config_status.dart -> ui/settings/settings_widgets.dart',
-  'ui_config/widgets/ui_config_status.dart -> ui/theme/app_icons.dart',
-  'ui_config/widgets/ui_config_status.dart -> ui/theme/theme.dart',
-};
+const _allowed = <String>{};
 
 void main() {
   final edges = nonUiToUiEdges(scanLib(Directory('lib'))).toSet();
@@ -72,7 +39,7 @@ void main() {
 import 'dart:async';
 import 'package:flutter/widgets.dart';
 import '../ui/a.dart' show A;
-import 'package:dsh_app/ui/b.dart'
+import 'package:hermes_go/ui/b.dart'
     if (dart.library.io) '../ui/c.dart';
 export 'other.dart';
 ''');

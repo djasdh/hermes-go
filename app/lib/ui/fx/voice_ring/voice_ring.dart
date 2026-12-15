@@ -138,7 +138,7 @@ class VoiceRing extends StatefulWidget {
 }
 
 class _VoiceRingState extends State<VoiceRing> with SingleTickerProviderStateMixin {
-  late final Ticker _ticker = createTicker(_tick);
+  late final Ticker _ticker;
   final _RingEngine _engine = _RingEngine();
   bool _reduced = false;
   bool _dark = true;
@@ -152,6 +152,12 @@ class _VoiceRingState extends State<VoiceRing> with SingleTickerProviderStateMix
   double _lastMeasure = double.negativeInfinity;
 
   bool get _loops => !widget.paused && (!_reduced || widget.level != null || widget.state == VoiceRingState.processing);
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = createTicker(_tick);
+  }
 
   @override
   void didChangeDependencies() {

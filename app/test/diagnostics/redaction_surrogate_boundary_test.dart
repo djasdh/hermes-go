@@ -1,15 +1,7 @@
 import 'dart:convert';
-import 'dart:io';
 
-import 'package:dsh_app/diagnostics/diagnostics_bundle.dart';
-import 'package:dsh_app/diagnostics/diagnostics_export.dart';
-import 'package:dsh_app/diagnostics/redact.dart';
-import 'package:dsh_app/runtime/runtime_bridge.dart';
-import 'package:dsh_app/state/artifacts.dart';
-import 'package:dsh_app/state/settings_state.dart';
+import 'package:hermes_go/diagnostics/redact.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'support/zip_reader.dart';
 
 void _expectValidOutput(String input, String expected) {
   final output = redactDiagnostics(input);
@@ -77,31 +69,5 @@ void main() {
       ],
     });
     expect(jsonDecode(utf8.decode(utf8.encode(jsonEncode(output)))), output);
-  });
-
-  test('a real exported ZIP keeps logs and summary free of split pairs', () async {
-    final cache = await Directory.systemTemp.createTemp('dsh-surrogate-diagnostics-');
-    addTearDown(() => cache.delete(recursive: true));
-    final prefix = 'A' * (maxLineLength - 1);
-    final line = '$prefix😀';
-    final at = DateTime.utc(2026, 11, 3, 21, 50);
-    final exporter = DiagnosticsExporter(
-      collect: (_) async => DiagnosticsSnapshot(
-        at: at,
-        status: RuntimeStatus(phase: RuntimePhase.error, error: line),
-        settings: const AppSettings(),
-        engineLog: [line, 'ready'],
-        failureLog: [line],
-      ),
-      files: const FilesChannel(),
-      cacheRoot: () async => cache,
-      clock: () => at,
-    );
-    final file = await exporter.build();
-    final entries = {for (final e in readZip(await file.readAsBytes())) e.name: utf8.decode(e.data)};
-    expect(entries['engine.log'], '$prefix…\nready\n');
-    expect(entries['failure.log'], '$prefix…\n');
-    final summary = jsonDecode(entries['summary.json']!) as Map<String, dynamic>;
-    expect((summary['runtime'] as Map<String, dynamic>)['error'], '$prefix…');
   });
 }

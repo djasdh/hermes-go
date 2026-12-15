@@ -1,11 +1,8 @@
-import 'dart:async';
-
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n/l10n.dart';
-import 'notify_state.dart';
 
 /// 设置 → 语言.
 enum AppLanguage {
@@ -25,8 +22,7 @@ enum AppLanguage {
 }
 
 class AppLanguageController extends Notifier<AppLanguage> {
-  /// SharedPreferences key. The Android side reads it too (`flutter.app_language`,
-  /// AppStrings.kt), so notifications follow the app, not the system.
+  /// SharedPreferences key. Native code reads the same key to follow the app.
   static const prefsKey = 'app_language';
 
   /// What the app starts with: [load] fills it in before runApp so the first
@@ -50,10 +46,12 @@ class AppLanguageController extends Notifier<AppLanguage> {
   Future<void> set(AppLanguage language) async {
     if (language == state) return;
     state = language;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(prefsKey, language.name);
-    // Android re-registers the notification channels under the new language.
-    unawaited(ref.read(notifyChannelProvider).status());
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(prefsKey, language.name);
+    } catch (_) {
+      // The choice still applies for this run.
+    }
   }
 }
 

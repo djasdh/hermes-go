@@ -143,7 +143,7 @@ abstract final class AppType {
     leadingDistribution: TextLeadingDistribution.even,
   );
 
-  /// 字标「DSH」:无衬线粗体 + 轻微字距。
+  /// 字标:无衬线粗体 + 轻微字距。
   static TextStyle wordmark({double size = 18, Color? color}) => TextStyle(
     fontFamily: sansFamily,
     fontSize: size,

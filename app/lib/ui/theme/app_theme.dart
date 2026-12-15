@@ -2,9 +2,6 @@
 // SPDX-License-Identifier: MIT
 // See THIRD_PARTY_NOTICES.md.
 
-import 'dart:io' show Platform;
-
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -14,11 +11,9 @@ import 'ink_glow.dart';
 import 'page_transitions.dart';
 import 'palette.dart';
 import 'semantic_colors.dart';
-import '../../themes/theme_pack.dart';
 import 'shapes.dart';
 import 'squircle.dart';
 import 'surfaces.dart';
-import 'theme_style.dart';
 import 'typography.dart';
 
 /// 浅色主题。
@@ -39,23 +34,14 @@ ThemeData buildLightTheme({
   Locale? glyphLocale,
   bool instantPages = false,
   bool fluid = false,
-  ThemePack? themePack,
-  Map<String, String> loadedFonts = const {},
 }) => _build(
-  applyThemePackScheme(DshPalette.lightScheme(accent), themePack),
-  applyThemePackColors(DshColors.forAccent(Brightness.light, accent), themePack, Brightness.light),
-  applyThemePackSurfaces(
-    DshSurfaces.light(accent, blurEnabled: glassBlur),
-    themePack,
-    Brightness.light,
-    blurEnabled: glassBlur,
-  ),
+  DshPalette.lightScheme(accent),
+  DshColors.forAccent(Brightness.light, accent),
+  DshSurfaces.light(accent, blurEnabled: glassBlur),
   accent,
   glyphLocale,
   instantPages,
   fluid,
-  themePack,
-  loadedFonts,
 );
 
 /// 深色主题。
@@ -65,31 +51,22 @@ ThemeData buildDarkTheme({
   Locale? glyphLocale,
   bool instantPages = false,
   bool fluid = false,
-  ThemePack? themePack,
-  Map<String, String> loadedFonts = const {},
 }) => _build(
-  applyThemePackScheme(DshPalette.darkScheme(accent), themePack),
-  applyThemePackColors(DshColors.forAccent(Brightness.dark, accent), themePack, Brightness.dark),
-  applyThemePackSurfaces(
-    DshSurfaces.dark(accent, blurEnabled: glassBlur),
-    themePack,
-    Brightness.dark,
-    blurEnabled: glassBlur,
-  ),
+  DshPalette.darkScheme(accent),
+  DshColors.forAccent(Brightness.dark, accent),
+  DshSurfaces.dark(accent, blurEnabled: glassBlur),
   accent,
   glyphLocale,
   instantPages,
   fluid,
-  themePack,
-  loadedFonts,
 );
 
 /// 边到边(edge-to-edge)的系统栏样式:状态栏、导航栏全透明,图标随明暗。
 ///
 /// 自绘顶栏的页面(聊天页没有 AppBar)要自己包一层
-/// `AnnotatedRegion<SystemUiOverlayStyle>(value: dshSystemOverlay(...))`,
+/// `AnnotatedRegion<SystemUiOverlayStyle>(value: hermesSystemOverlay(...))`,
 /// 并在 `main()` 里 `SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge)`。
-SystemUiOverlayStyle dshSystemOverlay(Brightness brightness) {
+SystemUiOverlayStyle hermesSystemOverlay(Brightness brightness) {
   final dark = brightness == Brightness.dark;
   return SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
@@ -102,12 +79,6 @@ SystemUiOverlayStyle dshSystemOverlay(Brightness brightness) {
     systemStatusBarContrastEnforced: false,
   );
 }
-
-/// What Material should behave as on [os]. HarmonyOS is meant to feel like the
-/// Android app: page transitions, ink, dialogs and text limits all read this.
-/// Written as the Android value because stock Flutter has no `TargetPlatform.ohos`.
-@visibleForTesting
-TargetPlatform? themePlatformFor(String os) => os == 'ohos' ? TargetPlatform.android : null;
 
 /// 雾蓝玻璃主题。三条铁律:
 ///
@@ -124,10 +95,8 @@ ThemeData _build(
   AppAccent accent,
   Locale? glyphLocale,
   bool instantPages,
-  bool fluid, [
-  ThemePack? themePack,
-  Map<String, String> loadedFonts = const {},
-]) {
+  bool fluid,
+) {
   // iOS 式水平推入,上一页左移变暗;系统预测返回与边缘右滑都跟手
   // (见 page_transitions.dart)。全平台同一套,二级页的观感只此一处。
   final pages = instantPages
@@ -149,17 +118,14 @@ ThemeData _build(
     AppType.tracked(AppType.textTheme),
     glyphLocale,
   ).apply(bodyColor: scheme.onSurface, displayColor: scheme.onSurface);
-  final textTheme = applyThemePackTypography(baseTextTheme, themePack, loadedFonts);
-  final themeStyle = buildDshThemeStyle(themePack, scheme.brightness, loadedFonts);
-  final rSm = themePack == null ? AppShape.sm : themeStyle.scaleRadius(AppShape.sm);
-  final rMd = themePack == null ? AppShape.md : themeStyle.scaleRadius(AppShape.md);
-  final rXl = themePack == null ? AppShape.xl : themeStyle.scaleRadius(AppShape.xl);
-  final radiusMd = themePack == null ? AppShape.radiusMd : BorderRadius.all(Radius.circular(rMd));
-  final borderW = themePack == null ? 0.5 : themeStyle.borderWidth;
-  final cardBorder = themePack == null ? AppShape.card : SquircleBorder(borderRadius: radiusMd);
-  final sheetBorder = themePack == null
-      ? AppShape.sheet
-      : SquircleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(rXl)));
+  final textTheme = baseTextTheme;
+  final rSm = AppShape.sm;
+  final rMd = AppShape.md;
+  final rXl = AppShape.xl;
+  final radiusMd = AppShape.radiusMd;
+  final borderW = 0.5;
+  final cardBorder = AppShape.card;
+  final sheetBorder = AppShape.sheet;
   // 输入框 / Chip 的填充:与卡片玻璃同值,保证"表单是长在页面上的"。
   final fieldFill = surfaces.card.fallbackFill;
   // 弹出层(对话框、菜单)用不透明面:它们压在遮罩上,不需要也不应该透。
@@ -167,20 +133,18 @@ ThemeData _build(
 
   return ThemeData(
     useMaterial3: true,
-    adaptations: const [_SwitchAdaptation()],
-    platform: themePlatformFor(Platform.operatingSystem),
     colorScheme: scheme,
     scaffoldBackgroundColor: scheme.surface,
     canvasColor: scheme.surface,
     textTheme: textTheme,
-    extensions: [colors, surfaces, themeStyle],
+    extensions: [colors, surfaces],
     pageTransitionsTheme: transitions,
     visualDensity: VisualDensity.standard,
     // 水波保留但更含蓄。
     // iOS 的控件按下只变一层底色,没有水波。
     splashFactory: fluid
         ? AppInkGlow.splashFactory
-        : (defaultTargetPlatform == TargetPlatform.iOS ? NoSplash.splashFactory : null),
+        : null,
     splashColor: scheme.primary.withValues(alpha: 0.08),
     highlightColor: scheme.primary.withValues(alpha: 0.04),
     hoverColor: scheme.onSurface.withValues(alpha: 0.04),
@@ -196,7 +160,7 @@ ThemeData _build(
       surfaceTintColor: Colors.transparent,
       centerTitle: true,
       titleTextStyle: textTheme.titleMedium?.copyWith(fontSize: 17),
-      systemOverlayStyle: dshSystemOverlay(scheme.brightness),
+      systemOverlayStyle: hermesSystemOverlay(scheme.brightness),
     ),
 
     // 卡片 = 半透明白玻璃(不模糊)+ 0.5px 细线 + 零阴影。
@@ -205,9 +169,7 @@ ThemeData _build(
       elevation: 0,
       margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
-      shape: themePack == null
-          ? AppShape.outlined(hairline, radius: rMd, width: borderW)
-          : themeStyle.cardShape(hairline, borderW),
+      shape: AppShape.outlined(hairline, radius: rMd, width: borderW),
     ),
 
     // 输入框:长在页面上的玻璃片。描边用 outline(≥ 3:1,WCAG 1.4.11),
@@ -270,7 +232,7 @@ ThemeData _build(
         elevation: 0,
         backgroundColor: fieldFill,
         foregroundColor: scheme.onSurface,
-        shape: AppShape.outlined(hairline, radius: rMd, width: themePack == null ? 1 : borderW),
+        shape: AppShape.outlined(hairline, radius: rMd, width: 1),
         textStyle: textTheme.labelLarge?.copyWith(fontSize: 15),
       ),
     ),
@@ -556,19 +518,4 @@ ThemeData _build(
       crossAxisMargin: 2,
     ),
   );
-}
-
-/// `Switch.adaptive` on iOS draws the system's switch, in the app's colours and without Material's
-/// check mark. Other platforms keep the theme as it is.
-class _SwitchAdaptation extends Adaptation<SwitchThemeData> {
-  const _SwitchAdaptation();
-
-  @override
-  SwitchThemeData adapt(ThemeData theme, SwitchThemeData defaultValue) => theme.platform == TargetPlatform.iOS
-      ? SwitchThemeData(
-          thumbColor: defaultValue.thumbColor,
-          trackColor: defaultValue.trackColor,
-          trackOutlineColor: defaultValue.trackOutlineColor,
-        )
-      : defaultValue;
 }

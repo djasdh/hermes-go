@@ -58,13 +58,14 @@ class _GlassHandle extends StatefulWidget {
 class _GlassHandleState extends State<_GlassHandle> with SingleTickerProviderStateMixin {
   /// 入场后轻呼吸两下，停在一点常亮的辉光上。只呼吸有限次：无限循环会让
   /// 任何 pumpAndSettle 永远等不到静止。
-  late final _breath = AnimationController(vsync: this, duration: _pulseStep, value: 0.3);
+  late final AnimationController _breath;
 
   static const _pulseStep = Duration(milliseconds: 500);
 
   @override
   void initState() {
     super.initState();
+    _breath = AnimationController(vsync: this, duration: _pulseStep, value: 0.3);
     unawaited(_pulse());
   }
 

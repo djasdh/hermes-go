@@ -1,9 +1,6 @@
 import 'dart:async';
 
-import 'package:dsh_app/performance/performance_state.dart';
-import 'package:dsh_app/pets/pet_prefs.dart';
-import 'package:dsh_app/pets/pet_state.dart';
-import 'package:dsh_app/state/settings_state.dart';
+import 'package:hermes_go/performance/performance_state.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -11,10 +8,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'support.dart';
 
 Future<void> loaded(ProviderContainer container) async {
-  container.read(settingsProvider);
-  container.read(petPrefsProvider);
+  final prefs = container.read(performancePrefsProvider.notifier);
+  await prefs.ready;
+  await container.read(performanceProvider.notifier).ready;
   for (var i = 0; i < 40; i++) {
-    if (container.read(settingsProvider).loaded && container.read(petPrefsProvider).loaded) return;
+    if (container.read(performancePrefsProvider).loaded && container.read(performanceProvider).loaded) return;
     await Future<void>.delayed(Duration.zero);
   }
   fail('Preferences did not finish loading');
@@ -35,10 +33,6 @@ void main() {
         expect(policy.textShimmer, full);
         expect(policy.textScramble, isFalse);
         expect(policy.dynamicToolbar, full);
-        expect(policy.petEnabled, full);
-        expect(policy.autoStartLocal, full);
-        expect(policy.recommendRemote, !full);
-        expect(policy.keepEngineInBackground, isFalse);
       });
     }
 
@@ -54,7 +48,6 @@ void main() {
         const PerformancePrefs(mode: PerformanceMode.light),
       );
       expect(light.blur, isFalse);
-      expect(light.autoStartLocal, isFalse);
     });
 
     test('a temporary thermal profile does not rewrite explicit effect choices', () {
@@ -65,19 +58,12 @@ void main() {
       expect(policy.lightweight, isTrue);
       expect(policy.blur, isTrue);
       expect(policy.reduceMotion, isFalse);
-      expect(policy.autoStartLocal, isFalse);
     });
 
     test('unknown or absent platform facts preserve the neutral profile', () {
       final policy = PerformanceDefaults.resolve(const PerformanceSnapshot(loaded: true), const PerformancePrefs());
       expect(policy.lightweight, isFalse);
-      expect(policy.autoStartLocal, isTrue);
-      expect(
-        PerformanceSnapshot.fromMap({
-          'device': {'tier': 'future'},
-        }).tier,
-        DeviceTier.medium,
-      );
+      expect(PerformanceSnapshot.fromMap({'device': {'tier': 'future'}}).tier, DeviceTier.medium);
     });
   });
 
@@ -93,97 +79,6 @@ void main() {
         await channel.events.close();
       });
     }
-
-    test('hardware Enter preference defaults off, persists, and reloads', () async {
-      start();
-      await loaded(container);
-      expect(container.read(settingsProvider).hardwareEnterSends, isFalse);
-      await container.read(settingsProvider.notifier).setHardwareEnterSends(true);
-      expect(container.read(settingsProvider).hardwareEnterSends, isTrue);
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getBool('hardware_enter_sends'), isTrue);
-      container.invalidate(settingsProvider);
-      await loaded(container);
-      expect(container.read(settingsProvider).hardwareEnterSends, isTrue);
-    });
-
-    test('low device defaults do not create user preference keys', () async {
-      start();
-      await loaded(container);
-      expect(container.read(settingsProvider).autoStartLocal, isFalse);
-      expect(container.read(settingsProvider).autoStartLocalExplicit, isFalse);
-      expect(container.read(petPrefsProvider).packId, noPetId);
-      expect(container.read(petPrefsProvider).packExplicit, isFalse);
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.containsKey('auto_start_local'), isFalse);
-      expect(prefs.containsKey(PetPrefsController.keys.pack), isFalse);
-    });
-
-    test('existing explicit on choices survive a low device and thermal changes', () async {
-      SharedPreferences.setMockInitialValues({'auto_start_local': true, 'pet.pack': 'whale-girl'});
-      start();
-      await loaded(container);
-      channel.events.add(snapshot(DeviceTier.low, hot: true, sequence: 2));
-      expect(container.read(settingsProvider).autoStartLocal, isTrue);
-      expect(container.read(petPrefsProvider).packId, 'whale-girl');
-      expect(container.read(settingsProvider).autoStartLocalExplicit, isTrue);
-      expect(container.read(petPrefsProvider).packExplicit, isTrue);
-    });
-
-    test('existing explicit off choices survive the full mode on a high device', () async {
-      SharedPreferences.setMockInitialValues({
-        'auto_start_local': false,
-        'pet.pack': 'none',
-        'performance.mode': 'full',
-      });
-      start(tier: DeviceTier.high);
-      await loaded(container);
-      expect(container.read(settingsProvider).autoStartLocal, isFalse);
-      expect(container.read(petPrefsProvider).enabled, isFalse);
-      expect(container.read(performanceDefaultsProvider).blur, isTrue);
-    });
-
-    test('heat and recovery derive current defaults without persisting them', () async {
-      start(tier: DeviceTier.high);
-      await loaded(container);
-      expect(container.read(settingsProvider).autoStartLocal, isTrue);
-      channel.events.add(snapshot(DeviceTier.high, hot: true, sequence: 2));
-      expect(container.read(settingsProvider).autoStartLocal, isFalse);
-      expect(container.read(petPrefsProvider).packId, noPetId);
-      channel.events.add(snapshot(DeviceTier.high, sequence: 3));
-      expect(container.read(settingsProvider).autoStartLocal, isTrue);
-      expect(container.read(petPrefsProvider).packId, defaultPetId);
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.containsKey('auto_start_local'), isFalse);
-      expect(prefs.containsKey('pet.pack'), isFalse);
-    });
-
-    test('a manual change while hot survives recovery and later mode changes', () async {
-      start(tier: DeviceTier.high);
-      await loaded(container);
-      channel.events.add(snapshot(DeviceTier.high, hot: true, sequence: 2));
-      await container.read(settingsProvider.notifier).setAutoStartLocal(true);
-      await container.read(petPrefsProvider.notifier).setPack('whale-girl');
-      await container.read(performancePrefsProvider.notifier).setMode(PerformanceMode.light);
-      channel.events.add(snapshot(DeviceTier.high, sequence: 3));
-      expect(container.read(settingsProvider).autoStartLocal, isTrue);
-      expect(container.read(petPrefsProvider).packId, 'whale-girl');
-      expect(container.read(performanceDefaultsProvider).lightweight, isTrue);
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getBool('auto_start_local'), isTrue);
-      expect(prefs.getString('pet.pack'), 'whale-girl');
-    });
-
-    test('startup settings remain loading while device facts are pending', () async {
-      final pending = Completer<PerformanceSnapshot>();
-      start(initial: pending.future);
-      container.read(settingsProvider);
-      await Future<void>.delayed(Duration.zero);
-      expect(container.read(settingsProvider).loaded, isFalse);
-      pending.complete(snapshot(DeviceTier.low));
-      await loaded(container);
-      expect(container.read(settingsProvider).autoStartLocal, isFalse);
-    });
 
     test('a late method reply cannot overwrite a newer thermal event', () async {
       final pending = Completer<PerformanceSnapshot>();
@@ -214,7 +109,6 @@ void main() {
         expect(result.loaded, isTrue);
         expect(result.thermalLightweight, isTrue);
         expect(result.sequence, 3);
-        expect(container.read(settingsProvider).autoStartLocal, isFalse);
       });
     }
 
@@ -222,7 +116,7 @@ void main() {
       final pending = Completer<PerformanceSnapshot>();
       final native = FakePerformanceChannel(pending.future);
       final disposable = ProviderContainer(overrides: [performanceChannelProvider.overrideWithValue(native)]);
-      disposable.read(settingsProvider);
+      disposable.read(performanceProvider);
       await Future<void>.delayed(Duration.zero);
       disposable.dispose();
       pending.complete(snapshot(DeviceTier.low));
@@ -238,71 +132,23 @@ void main() {
       expect((await SharedPreferences.getInstance()).getString('performance.mode'), 'light');
     });
 
-    test('resetting effects removes only their overrides', () async {
-      SharedPreferences.setMockInitialValues({
-        'performance.mode': 'light',
-        'performance.blur': true,
-        'performance.animations': true,
-        'auto_start_local': true,
-        'pet.pack': 'whale-girl',
-      });
-      start();
-      await loaded(container);
-      expect(container.read(performanceDefaultsProvider).blur, isTrue);
-      await container.read(performancePrefsProvider.notifier).resetEffects();
-      expect(container.read(performanceDefaultsProvider).blur, isFalse);
-      expect(container.read(performanceDefaultsProvider).reduceMotion, isTrue);
-      expect(container.read(settingsProvider).autoStartLocal, isTrue);
-      expect(container.read(petPrefsProvider).packId, 'whale-girl');
-      final prefs = await SharedPreferences.getInstance();
-      expect(prefs.containsKey('performance.blur'), isFalse);
-      expect(prefs.containsKey('performance.animations'), isFalse);
-    });
-
-    test('fluid motion: a choice sticks, resets, and always gives way to no animations', () async {
-      SharedPreferences.setMockInitialValues({'performance.fluid': true});
-      start();
-      await loaded(container);
-      final prefs = container.read(performancePrefsProvider.notifier);
-      await prefs.ready;
-      await container.read(performanceProvider.notifier).ready;
-      PerformanceDefaults defaults() => container.read(performanceDefaultsProvider);
-      // A low device keeps animations off by default, and fluid needs them.
-      expect(defaults().reduceMotion, isTrue);
-      expect(defaults().fluidMotion, isFalse);
-      await prefs.setAnimations(true);
-      expect(defaults().fluidMotion, isTrue);
-      await prefs.setFluid(false);
-      expect(defaults().fluidMotion, isFalse);
-      expect((await SharedPreferences.getInstance()).getBool('performance.fluid'), isFalse);
-      await prefs.resetEffects();
-      expect(container.read(performancePrefsProvider).fluid, isNull);
-      expect((await SharedPreferences.getInstance()).containsKey('performance.fluid'), isFalse);
-      expect(defaults().fluidMotion, isFalse);
-    });
-
     test('motion details: gating, persistence, diagnostics, and reset', () async {
       start(tier: DeviceTier.high);
       await loaded(container);
       final prefs = container.read(performancePrefsProvider.notifier);
-      await prefs.ready;
-      await container.read(performanceProvider.notifier).ready;
       PerformanceDefaults defaults() => container.read(performanceDefaultsProvider);
 
-      // High tier enables progressiveBlur, textShimmer, dynamicToolbar, and keeps textScramble off.
       expect(defaults().progressiveBlur, isTrue);
       expect(defaults().textShimmer, isTrue);
       expect(defaults().textScramble, isFalse);
       expect(defaults().dynamicToolbar, isTrue);
 
-      // Turning blur off gates progressiveBlur even if explicitly enabled.
       await prefs.setProgressiveBlur(true);
       await prefs.setBlur(false);
       expect(defaults().progressiveBlur, isFalse);
       await prefs.setBlur(true);
       expect(defaults().progressiveBlur, isTrue);
 
-      // Explicit overrides persist and appear in diagnostics.
       await prefs.setTextShimmer(false);
       await prefs.setTextScramble(true);
       await prefs.setDynamicToolbar(false);
@@ -317,14 +163,12 @@ void main() {
       expect(store.getBool(PerformancePrefsController.textScrambleKey), isTrue);
       expect(store.getBool(PerformancePrefsController.dynamicToolbarKey), isFalse);
 
-      // Turning animations off gates all 4 motion details.
       await prefs.setAnimations(false);
       expect(defaults().progressiveBlur, isFalse);
       expect(defaults().textShimmer, isFalse);
       expect(defaults().textScramble, isFalse);
       expect(defaults().dynamicToolbar, isFalse);
 
-      // Reset clears all 4 overrides and their persisted keys.
       await prefs.resetEffects();
       final after = container.read(performancePrefsProvider);
       expect(after.hasEffectOverrides, isFalse);
@@ -338,6 +182,15 @@ void main() {
       expect(store.containsKey(PerformancePrefsController.dynamicToolbarKey), isFalse);
       expect(defaults().progressiveBlur, isTrue);
       expect(defaults().textScramble, isFalse);
+    });
+
+    test('diagnostics include defaults and overrides', () async {
+      start(tier: DeviceTier.high);
+      await loaded(container);
+      final holder = Provider<Map<String, Object?>>(performanceDiagnostics);
+      final data = container.read(holder);
+      expect((data['preferences'] as Map)['mode'], 'auto');
+      expect(data['defaults'], contains('blur'));
     });
   });
 }
