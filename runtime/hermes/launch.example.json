@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "runtime": "hermes-go",
+  "guest": {
+    "node": "/opt/hermes-go/bin/node",
+    "hermes": "/opt/hermes-go/bin/hermes",
+    "bridge": "/opt/hermes-go/bridge/bridge.cjs",
+    "home": "/root",
+    "hermesHome": "/root/.hermes",
+    "workspace": "/root/workspace"
+  },
+  "host": {
+    "rootfs": "files/hermes/runtime/rootfs",
+    "home": "files/hermes/home",
+    "logs": "files/hermes/logs",
+    "tmp": "cache/hermes-proot"
+  }
+}

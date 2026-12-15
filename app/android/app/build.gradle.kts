@@ -67,6 +67,19 @@ android {
         }
     }
 
+    sourceSets {
+        getByName("arm64") {
+            // Produced by runtime/hermes/build_runtime.py; missing until the runtime is built.
+            assets.srcDir("../../../runtime/out/arm64-v8a/assets")
+            jniLibs.srcDir("../../../runtime/out/arm64-v8a/jniLibs")
+        }
+    }
+
+    packaging {
+        // PRoot is executed from applicationInfo.nativeLibraryDir; keep the libs extracted.
+        jniLibs.useLegacyPackaging = true
+    }
+
     signingConfigs {
         if (hasWholeReleaseKey) {
             create("release") {
@@ -110,6 +123,11 @@ flutter {
 dependencies {
     // Bundled Chinese OCR. SDK statistics disclosed separately; initialization is opt-in per use.
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    // Local Hermes runtime archive: XZ rootfs + POSIX tar extraction.
+    implementation("org.tukaani:xz:1.10")                       // public domain
+    implementation("org.apache.commons:commons-compress:1.27.1") // Apache-2.0
+    implementation("commons-io:commons-io:2.16.1")               // Apache-2.0 (commons-compress)
+    implementation("org.apache.commons:commons-lang3:3.17.0")    // Apache-2.0 (commons-compress)
     testImplementation("junit:junit:4.13.2")
     // Android stubs do not implement JSONObject in local JVM upgrade tests.
     testImplementation("org.json:json:20240303")

@@ -14,3 +14,7 @@ app/android/build/
 **/__pycache__/
 *.pyc
 /dist/
+node_modules/
+bridge/dist/
+runtime/out/
+runtime/.cache/

@@ -9,8 +9,8 @@ import 'performance/performance_state.dart';
 import 'performance/refresh_rate.dart';
 import 'state/appearance_state.dart';
 import 'state/locale_state.dart';
+import 'ui/hermes/hermes_home_page.dart';
 import 'ui/theme/theme.dart';
-import 'ui/phone/phone_panel.dart';
 
 /// Hermes Go — Android application shell.
 class HermesApp extends ConsumerStatefulWidget {
@@ -190,10 +190,8 @@ class _HermesAppState extends ConsumerState<HermesApp> with WidgetsBindingObserv
       },
       home:
           widget.home ??
-          Scaffold(
-            appBar: AppBar(title: const Text('Hermes Go')),
-            body: const SafeArea(top: false, child: PhonePanel()),
-          ),
+          const HermesHomePage(),
     );
   }
 }
+

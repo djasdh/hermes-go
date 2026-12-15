@@ -1,0 +1,26 @@
+{
+  "name": "hermes-go-node-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Hermes Go Node Bridge: JSON Lines stdio wrapper around the official @hermes/shared GatewayClient",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "pretest": "node scripts/build.mjs",
+    "test": "node --test --import tsx test/*.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "smoke:local": "node scripts/smoke-local.mjs",
+    "dev": "tsx src/main.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.18.0",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.0",
+    "ws": "^8.23.2"
+  }
+}

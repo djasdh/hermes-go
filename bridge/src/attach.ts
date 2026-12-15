@@ -1,0 +1,350 @@
+import { spawn } from 'node:child_process'
+
+import type { GatewayConnection } from './official.ts'
+import { BridgeError, isRecord } from './protocol.ts'
+
+/** Context the official GatewayClient's `connect(start, recover)` callback gives us. */
+export interface AttachContext {
+  /** First attach: ask the owner to start if it is not running. */
+  start: boolean
+  /** Reconnect attempt: bounded re-ensure of an owner that is not ready. */
+  recover: boolean
+  /** Budget for this attach attempt (milliseconds). */
+  timeoutMs: number
+  profile?: string
+}
+
+export interface GatewayAttachProvider {
+  attach(context: AttachContext): Promise<GatewayConnection>
+}
+
+export interface DirectAttachOptions {
+  url: string
+  protocols?: string[]
+  profileId?: string
+  instanceId?: string
+}
+
+/**
+ * Direct grant provider: used for pre-authenticated URLs and by tests. The
+ * official GatewayClient treats every grant from `connect` as canonical
+ * (`hermes-gateway-v1`), so the endpoint must speak the canonical protocol.
+ */
+export class DirectAttachProvider implements GatewayAttachProvider {
+  constructor(private readonly options: DirectAttachOptions) {}
+
+  async attach(): Promise<GatewayConnection> {
+    return {
+      url: this.options.url,
+      protocols:
+        this.options.protocols && this.options.protocols.length > 0
+          ? [...this.options.protocols]
+          : ['hermes-gateway-v1'],
+      profile_id: this.options.profileId ?? 'default',
+      instance_id: this.options.instanceId ?? 'hermes-go-bridge',
+    }
+  }
+}
+
+export interface LocalCliAttachOptions {
+  hermesBin?: string
+  profile?: string
+  env?: NodeJS.ProcessEnv
+  cwd?: string
+}
+
+const MAX_CAPTURED_OUTPUT = 2 * 1024 * 1024
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, Math.max(0, ms))
+    timer.unref?.()
+  })
+}
+
+export function buildAttachArgs(context: AttachContext): string[] {
+  const args: string[] = []
+  if (context.profile) args.push('--profile', context.profile)
+  args.push('gateway', 'attach')
+  if (context.start) args.push('--start')
+  else if (context.recover) args.push('--recover')
+  args.push('--json', '--timeout', String(Math.max(1, Math.ceil(context.timeoutMs / 1000))))
+  return args
+}
+
+/** The CLI may print diagnostics before its final JSON line; pick the last JSON object. */
+export function parseLastJsonLine(stdout: string): unknown | undefined {
+  const lines = stdout.split(/\r?\n/)
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim()
+    if (!line.startsWith('{')) continue
+    try {
+      return JSON.parse(line)
+    } catch {
+      // keep looking upwards for a complete JSON line
+    }
+  }
+  return undefined
+}
+
+function isAttachable(payload: Record<string, unknown>): boolean {
+  return (
+    payload.state === 'ready' ||
+    (payload.state === 'draining' && payload.reason_code === 'restart_wait')
+  )
+}
+
+/**
+ * `hermes gateway attach [--start] --json` returns the attach grant:
+ *   { state, url, protocols, endpoint: { profile_id, instance_id, ... } }
+ */
+export function connectionFromAttachPayload(payload: unknown): GatewayConnection {
+  if (!isRecord(payload)) {
+    throw new BridgeError('ATTACH_FAILED', 'hermes gateway attach did not return a JSON object')
+  }
+
+  if (!isAttachable(payload)) {
+    const state = typeof payload.state === 'string' ? payload.state : 'unknown'
+    const reasonCode = typeof payload.reason_code === 'string' ? payload.reason_code : undefined
+    const message =
+      typeof payload.message === 'string' && payload.message.trim()
+        ? payload.message.trim()
+        : `Gateway is not attachable (state=${state}${reasonCode ? `, reason=${reasonCode}` : ''})`
+    throw new BridgeError('ATTACH_FAILED', message, { state, reasonCode })
+  }
+
+  const endpoint = isRecord(payload.endpoint) ? payload.endpoint : {}
+  const url =
+    typeof payload.url === 'string'
+      ? payload.url
+      : typeof payload.ws_url === 'string'
+        ? payload.ws_url
+        : ''
+  const protocols = Array.isArray(payload.protocols)
+    ? payload.protocols.filter((item): item is string => typeof item === 'string' && item.length > 0)
+    : []
+  const profileId =
+    typeof endpoint.profile_id === 'string' && endpoint.profile_id
+      ? endpoint.profile_id
+      : typeof payload.profile_id === 'string' && payload.profile_id
+        ? payload.profile_id
+        : 'default'
+  const instanceId =
+    typeof endpoint.instance_id === 'string' && endpoint.instance_id
+      ? endpoint.instance_id
+      : typeof payload.instance_id === 'string' && payload.instance_id
+        ? payload.instance_id
+        : ''
+
+  if (!url || protocols.length === 0) {
+    throw new BridgeError(
+      'ATTACH_FAILED',
+      'hermes gateway attach output is missing url/protocols',
+      { keys: Object.keys(payload) },
+    )
+  }
+
+  return {
+    url,
+    protocols,
+    profile_id: profileId,
+    instance_id: instanceId || 'unknown',
+  }
+}
+
+interface ProcessResult {
+  code: number | null
+  signal: NodeJS.Signals | null
+  stdout: string
+  stderr: string
+}
+
+function truncate(text: string, limit = 600): string {
+  const trimmed = text.trim()
+  return trimmed.length > limit ? `${trimmed.slice(0, limit)}…` : trimmed
+}
+
+function runProcess(
+  bin: string,
+  args: string[],
+  options: { timeoutMs: number; env?: NodeJS.ProcessEnv; cwd?: string },
+): Promise<ProcessResult> {
+  return new Promise<ProcessResult>((resolve, reject) => {
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(bin, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, ...options.env },
+        cwd: options.cwd,
+        windowsHide: true,
+      })
+    } catch (error) {
+      reject(error)
+      return
+    }
+
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    let settled = false
+
+    const finish = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      fn()
+    }
+
+    const timer = setTimeout(() => {
+      timedOut = true
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // ignore
+      }
+    }, options.timeoutMs)
+
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => {
+      if (stdout.length < MAX_CAPTURED_OUTPUT) stdout += chunk.slice(0, MAX_CAPTURED_OUTPUT - stdout.length)
+    })
+    child.stderr?.on('data', (chunk: string) => {
+      if (stderr.length < MAX_CAPTURED_OUTPUT) stderr += chunk.slice(0, MAX_CAPTURED_OUTPUT - stderr.length)
+    })
+    child.on('error', (error) => {
+      finish(() => reject(error))
+    })
+    child.on('close', (code, signal) => {
+      if (timedOut) {
+        finish(() =>
+          reject(
+            new BridgeError('ATTACH_TIMEOUT', `hermes gateway attach timed out after ${options.timeoutMs}ms`, {
+              stderr: truncate(stderr),
+            }),
+          ),
+        )
+        return
+      }
+      finish(() => resolve({ code, signal, stdout, stderr }))
+    })
+  })
+}
+
+/**
+ * Local attach provider: runs the Hermes CLI inside the same PRoot namespace:
+ *   hermes [--profile <name>] gateway attach [--start|--recover] --json --timeout <seconds>
+ *
+ * Hermes v1.0.4's `attach --start` can keep reporting `state:"starting"` until
+ * its own timeout even after the gateway is already serving (observed on
+ * Windows). So: discover first, start only if needed, then poll discovery
+ * until the gateway reports ready or the caller's budget runs out.
+ */
+export class LocalCliAttachProvider implements GatewayAttachProvider {
+  constructor(private readonly options: LocalCliAttachOptions = {}) {}
+
+  async attach(context: AttachContext): Promise<GatewayConnection> {
+    const deadline = Date.now() + Math.max(3000, context.timeoutMs)
+    let lastError: unknown
+
+    const tryAttach = async (attempt: AttachContext): Promise<GatewayConnection | null> => {
+      try {
+        return await this.runAttach(attempt)
+      } catch (error) {
+        lastError = error
+        return null
+      }
+    }
+
+    if (context.start || context.recover) {
+      // 1. Already running? This is the common reconnect / warm-process path,
+      // and avoids the slow `--start` wait entirely.
+      const discovered = await tryAttach({
+        ...context,
+        start: false,
+        recover: false,
+        timeoutMs: Math.min(5000, Math.max(1000, deadline - Date.now())),
+      })
+      if (discovered) return discovered
+
+      // 2. Ask the CLI to start (or recover) an owner, with only part of the
+      // caller's budget; leave the rest for readiness polling.
+      const startBudget = Math.min(15000, Math.max(5000, Math.floor(context.timeoutMs * 0.4)))
+      const started = await tryAttach({ ...context, timeoutMs: startBudget })
+      if (started) return started
+
+      // 3. The gateway may already be listening while `attach --start` still
+      // reported `starting`; poll the cheap discovery path.
+      let pollDelay = 500
+      while (Date.now() < deadline) {
+        await delay(Math.min(pollDelay, Math.max(0, deadline - Date.now())))
+        pollDelay = Math.min(2000, pollDelay + 500)
+        const polled = await tryAttach({
+          ...context,
+          start: false,
+          recover: false,
+          timeoutMs: Math.min(5000, Math.max(1000, deadline - Date.now())),
+        })
+        if (polled) return polled
+      }
+    } else {
+      const connection = await tryAttach({
+        ...context,
+        start: false,
+        recover: false,
+        timeoutMs: Math.max(1000, deadline - Date.now()),
+      })
+      if (connection) return connection
+    }
+
+    if (lastError instanceof BridgeError) throw lastError
+    const message = lastError instanceof Error ? lastError.message : String(lastError ?? 'unknown attach failure')
+    throw new BridgeError('ATTACH_FAILED', message)
+  }
+
+  private async runAttach(context: AttachContext): Promise<GatewayConnection> {
+    const bin = this.options.hermesBin || process.env.HERMES_BIN || 'hermes'
+    const attachContext: AttachContext = {
+      ...context,
+      profile: context.profile ?? this.options.profile,
+    }
+    const args = buildAttachArgs(attachContext)
+
+    let result: ProcessResult
+    try {
+      result = await runProcess(bin, args, {
+        timeoutMs: Math.max(1000, context.timeoutMs) + 5000,
+        env: this.options.env,
+        cwd: this.options.cwd,
+      })
+    } catch (error) {
+      if (error instanceof BridgeError) throw error
+      const message = error instanceof Error ? error.message : String(error)
+      throw new BridgeError('ATTACH_FAILED', `Could not run ${bin} gateway attach: ${message}`)
+    }
+
+    const payload = parseLastJsonLine(result.stdout)
+    if (payload === undefined) {
+      throw new BridgeError(
+        'ATTACH_FAILED',
+        `hermes gateway attach gave no JSON answer (exit ${result.code ?? 'null'})`,
+        { exitCode: result.code, stderr: truncate(result.stderr) },
+      )
+    }
+
+    if (result.code !== 0) {
+      const message =
+        isRecord(payload) && typeof payload.message === 'string' && payload.message.trim()
+          ? payload.message.trim()
+          : `hermes gateway attach exited with code ${result.code ?? 'null'}`
+      throw new BridgeError('ATTACH_FAILED', message, {
+        exitCode: result.code,
+        state: isRecord(payload) ? payload.state : undefined,
+        reasonCode: isRecord(payload) ? payload.reason_code : undefined,
+        stderr: truncate(result.stderr),
+      })
+    }
+
+    return connectionFromAttachPayload(payload)
+  }
+}

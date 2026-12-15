@@ -21,6 +21,8 @@ import io.github.djasdh.hermes_go.performance.PerformancePlugin
 import io.github.djasdh.hermes_go.phone.PhoneControl
 import io.github.djasdh.hermes_go.phone.PhonePlugin
 import io.github.djasdh.hermes_go.phone.background.BackgroundControl
+import io.github.djasdh.hermes_go.runtime.HermesRuntimePlugin
+import io.github.djasdh.hermes_go.runtime.HermesRuntimeService
 import io.github.djasdh.hermes_go.theme.DynamicColorPlugin
 import java.lang.ref.WeakReference
 import java.util.TimeZone
@@ -41,6 +43,22 @@ class MainActivity : FlutterActivity() {
         // The app's sounds follow the media volume (feel/FeelPlugin.kt): Android 8 points idle volume
         // keys at the ringer, 9 and later already at media.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) volumeControlStream = AudioManager.STREAM_MUSIC
+        handleRuntimeDebugIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleRuntimeDebugIntent(intent)
+    }
+
+    /** Device-test hook: `adb shell am start ... --ez hermes.start true`. */
+    private fun handleRuntimeDebugIntent(intent: Intent?) {
+        when {
+            intent?.getBooleanExtra("hermes.start", false) == true -> HermesRuntimeService.start(this)
+            intent?.getBooleanExtra("hermes.install", false) == true -> HermesRuntimeService.start(this)
+            intent?.getBooleanExtra("hermes.stop", false) == true -> HermesRuntimeService.stop(this)
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -146,6 +164,7 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(PerformancePlugin())
         flutterEngine.plugins.add(DynamicColorPlugin())
         flutterEngine.plugins.add(FeelPlugin())
+        flutterEngine.plugins.add(HermesRuntimePlugin())
         appChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hermes/app")
         appChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {

@@ -1,0 +1,252 @@
+package io.github.djasdh.hermes_go.runtime
+
+import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import org.json.JSONObject
+import java.util.ArrayDeque
+import java.util.concurrent.Executors
+
+/**
+ * Process-wide owner of the local Hermes runtime. The Flutter plugin and the
+ * foreground service both talk to this singleton; the actual PRoot/Node work
+ * happens on one worker thread.
+ */
+class HermesRuntimeController private constructor(private val app: Context) {
+    fun interface EventSink {
+        fun emit(event: Map<String, Any?>)
+    }
+
+    companion object {
+        private const val LOG_LIMIT = 400
+        private const val TAG = "HermesRuntime"
+        @Volatile private var instance: HermesRuntimeController? = null
+
+        fun get(context: Context): HermesRuntimeController =
+            instance ?: synchronized(this) {
+                instance ?: HermesRuntimeController(context.applicationContext).also { instance = it }
+            }
+    }
+
+    private val paths = HermesRuntimePaths.of(app)
+    private val network = HermesRootfsNetwork(app, paths)
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "hermes-runtime")
+    }
+    private val sinks = LinkedHashSet<EventSink>()
+    private val logs = ArrayDeque<String>(LOG_LIMIT)
+    private val installer = HermesRuntimeInstaller(
+        context = app,
+        paths = paths,
+        log = { line -> appendLog(line, "system") },
+        progress = { done, total ->
+            if (total > 0) {
+                val percent = ((done * 100) / total).toInt().coerceIn(0, 100)
+                if (status.installProgress != percent) {
+                    update(status.copy(installProgress = percent))
+                }
+            }
+        },
+    )
+
+    @Volatile private var status = HermesRuntimeStatus(
+        phase = if (paths.installed) HermesRuntimePhase.STOPPED else HermesRuntimePhase.NOT_INSTALLED,
+    )
+    @Volatile private var process: HermesBridgeProcess? = null
+    @Volatile private var expectedStop = false
+
+    fun addSink(sink: EventSink) = synchronized(sinks) { sinks += sink }
+    fun removeSink(sink: EventSink) = synchronized(sinks) { sinks -= sink }
+
+    fun statusMap(): Map<String, Any?> = status.toMap()
+
+    fun logs(limit: Int = 100): List<String> = synchronized(logs) {
+        val count = limit.coerceIn(1, LOG_LIMIT)
+        if (logs.size <= count) logs.toList() else logs.drop(logs.size - count)
+    }
+
+    fun start() {
+        worker.execute { startNow() }
+    }
+
+    fun install() {
+        worker.execute { ensureInstalled() }
+    }
+
+    fun stop() {
+        worker.execute { stopNow() }
+    }
+
+    fun call(method: String, params: JSONObject?, callback: (Result<Any?>) -> Unit) {
+        val target = process
+        if (target == null || !target.alive) {
+            callback(Result.failure(HermesBridgeProcess.Failure("RUNTIME_NOT_RUNNING", "Hermes bridge is not running")))
+            return
+        }
+        target.call(method, params) { outcome -> main.post { callback(outcome) } }
+    }
+
+    private fun ensureInstalled(): Boolean {
+        if (paths.installed) return true
+        update(
+            status.copy(
+                phase = HermesRuntimePhase.INSTALLING,
+                bridgeReady = false,
+                connection = null,
+                error = null,
+                installProgress = 0,
+            ),
+        )
+        return try {
+            installer.installIfNeeded()
+            if (!paths.installed) {
+                update(status.copy(phase = HermesRuntimePhase.NOT_INSTALLED, error = "Hermes runtime is not installed"))
+                false
+            } else {
+                update(status.copy(phase = HermesRuntimePhase.STOPPED, installProgress = null))
+                true
+            }
+        } catch (error: Exception) {
+            update(
+                status.copy(
+                    phase = HermesRuntimePhase.NOT_INSTALLED,
+                    installProgress = null,
+                    error = error.message ?: "Could not install the Hermes runtime",
+                ),
+            )
+            false
+        }
+    }
+
+    private fun startNow() {
+        if (process?.alive == true) return
+        paths.ensure()
+        if (!ensureInstalled()) return
+        expectedStop = false
+        // The guest's /etc/resolv.conf is empty; without this every model call
+        // fails with "Temporary failure in name resolution".
+        val resolvers = network.ensureResolvers()
+        appendLog(
+            if (resolvers.isEmpty()) "rootfs resolvers: none (missing rootfs)"
+            else "rootfs resolvers: ${resolvers.joinToString(", ")}",
+            "system",
+        )
+        val next = HermesBridgeProcess(
+            paths = paths,
+            commandBuilder = HermesCommandBuilder(app.applicationInfo.nativeLibraryDir, Build.VERSION.SDK_INT),
+            listener = listener,
+        )
+        process = next
+        update(status.copy(phase = HermesRuntimePhase.STARTING, bridgeReady = false, connection = null, error = null))
+        try {
+            next.start()
+        } catch (error: Exception) {
+            process = null
+            val missing = error is HermesBridgeProcess.Failure && error.code == "RUNTIME_NOT_INSTALLED"
+            update(
+                status.copy(
+                    phase = if (missing) HermesRuntimePhase.NOT_INSTALLED else HermesRuntimePhase.ERROR,
+                    bridgeReady = false,
+                    error = error.message ?: "Could not start the Hermes bridge",
+                ),
+            )
+        }
+    }
+
+    private fun stopNow() {
+        expectedStop = true
+        val current = process
+        process = null
+        update(status.copy(phase = HermesRuntimePhase.STOPPING))
+        try {
+            current?.stop()
+        } catch (error: Exception) {
+            appendLog("stop failed: ${error.message}", "system")
+        }
+        update(
+            status.copy(
+                phase = HermesRuntimePhase.STOPPED,
+                bridgeReady = false,
+                connection = "disconnected",
+                error = null,
+            ),
+        )
+    }
+
+    private val listener = object : HermesBridgeProcess.Listener {
+        override fun onEvent(event: HermesBridgeFrame.Event) {
+            val next = status.reduce(event)
+            status = next
+            val bridgeEvent = mapOf(
+                "type" to "bridge",
+                "event" to event.name,
+                "data" to event.data,
+            )
+            main.post {
+                emit(mapOf("type" to "status", "status" to next.toMap()))
+                emit(bridgeEvent)
+            }
+            if (event.name == "bridge.ready") {
+                autoConnectLocal()
+            }
+        }
+
+        private fun autoConnectLocal() {
+            val target = process ?: return
+            target.call(
+                "connect",
+                JSONObject()
+                    .put("mode", "local")
+                    .put("timeoutMs", 120_000)
+                    .put("startupTimeoutMs", 120_000),
+            ) { outcome ->
+                outcome.fold(
+                    onSuccess = { Log.i(TAG, "local gateway connected: $it") },
+                    onFailure = { error ->
+                        appendLog("local gateway connect failed: ${error.message}", "system")
+                    },
+                )
+            }
+        }
+
+        override fun onLog(line: String, stream: String) {
+            appendLog(line, stream)
+        }
+
+        override fun onExit(code: Int, expected: Boolean) {
+            if (process?.alive != true) process = null
+            val phase = if (expected) HermesRuntimePhase.STOPPED else HermesRuntimePhase.ERROR
+            val failure = if (expected) null else "Hermes bridge exited with code $code"
+            status = status.copy(
+                phase = phase,
+                bridgeReady = false,
+                connection = if (expected) "disconnected" else status.connection,
+                error = failure,
+            )
+            main.post { emit(mapOf("type" to "status", "status" to status.toMap())) }
+        }
+    }
+
+    private fun update(next: HermesRuntimeStatus) {
+        status = next
+        Log.i(TAG, "phase=${next.phase.wire} bridgeReady=${next.bridgeReady} connection=${next.connection} error=${next.error}")
+        val snapshot = next
+        main.post { emit(mapOf("type" to "status", "status" to snapshot.toMap())) }
+    }
+
+    private fun appendLog(line: String, stream: String) {
+        if (stream != "stdout") Log.i(TAG, "[$stream] $line")
+        synchronized(logs) {
+            logs.addLast("[$stream] $line")
+            while (logs.size > LOG_LIMIT) logs.removeFirst()
+        }
+    }
+
+    private fun emit(event: Map<String, Any?>) {
+        val targets = synchronized(sinks) { sinks.toList() }
+        targets.forEach { it.emit(event) }
+    }
+}

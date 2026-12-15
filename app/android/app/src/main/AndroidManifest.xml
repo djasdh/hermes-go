@@ -5,6 +5,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 本机 Hermes 运行时：前台服务托管 PRoot + Node Bridge。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- The phone-control shell channel may grant WRITE_SECURE_SETTINGS to this app for A11y recovery. -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <!-- 声音与触感 (feel/FeelPlugin.kt). -->
@@ -25,6 +28,7 @@
         android:label="Hermes Go"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
+        android:networkSecurityConfig="@xml/hermes_network_security"
         android:roundIcon="@mipmap/ic_launcher">
         <activity
             android:name=".MainActivity"
@@ -43,6 +47,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 本机 Hermes 运行时：PRoot + Node Bridge，后台执行 Agent 任务。 -->
+        <service
+            android:name=".runtime.HermesRuntimeService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
 
         <!-- The privileged gate starts only this inert receiver. Ordinary apps cannot launch it. -->
         <activity
