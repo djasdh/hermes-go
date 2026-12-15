@@ -1018,9 +1018,11 @@ class LiveConversation {
   }
 
   void _onToolStart(_ActiveTurn turn, Map<String, dynamic> payload) {
-    final nameRaw = _stringOf(payload['name']);
-    final name = (nameRaw != null && nameRaw.isNotEmpty) ? nameRaw : 'tool';
-    var toolId = _nonEmptyString(payload['tool_id']);
+    // 新版工具事件用 `name` / `tool_id`；Gateway bus / chat view 兼容字段为
+    // `tool_name` / `tool_call_id`（见 gateway_chat_view.py::_tool_start）。
+    final nameRaw = _nonEmptyString(payload['tool_name']) ?? _nonEmptyString(payload['name']);
+    final name = nameRaw ?? 'tool';
+    var toolId = _nonEmptyString(payload['tool_call_id']) ?? _nonEmptyString(payload['tool_id']);
     toolId ??= 'tool_${++turn.toolFallbackCounter}';
     final existing = turn.tools[toolId];
     if (existing != null && existing.name == name) {
@@ -1033,8 +1035,8 @@ class LiveConversation {
   }
 
   void _onToolComplete(_ActiveTurn turn, Map<String, dynamic> payload) {
-    final toolId = _nonEmptyString(payload['tool_id']);
-    final name = _nonEmptyString(payload['name']);
+    final toolId = _nonEmptyString(payload['tool_call_id']) ?? _nonEmptyString(payload['tool_id']);
+    final name = _nonEmptyString(payload['tool_name']) ?? _nonEmptyString(payload['name']);
     if (toolId != null && turn.tools.containsKey(toolId)) {
       turn.tools.remove(toolId);
     } else if (name != null) {
