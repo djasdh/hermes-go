@@ -11,7 +11,7 @@ from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .common import ToolError, validate_schema
+from .common import ToolError, check_timezone_match, validate_schema
 
 
 _ISO_PATTERN = re.compile(
@@ -453,10 +453,12 @@ def validate(name: str, args: Any) -> dict[str, Any]:
             if unknown:
                 raise _invalid(f"create 不接受字段：{', '.join(sorted(unknown))}")
             text = _trim_string(args["text"], "text", max_length=1000, allow_newlines=True)
-            _parse_aware_iso8601(args["time"], "time")
+            parsed = _parse_aware_iso8601(args["time"], "time")
             result = {"action": "create", "text": text, "time": args["time"].strip()}
             if "timezone" in args:
-                result["timezone"] = _validate_timezone(args["timezone"])
+                tz_name = _validate_timezone(args["timezone"])
+                check_timezone_match(parsed, tz_name)
+                result["timezone"] = tz_name
             return result
 
         if action == "list":
@@ -489,11 +491,16 @@ def validate(name: str, args: Any) -> dict[str, Any]:
             result = {"action": "update", "id": _trim_string(args["id"], "id", max_length=128)}
             if "text" in args:
                 result["text"] = _trim_string(args["text"], "text", max_length=1000, allow_newlines=True)
+            parsed: datetime | None = None
             if "time" in args:
-                _parse_aware_iso8601(args["time"], "time")
+                parsed = _parse_aware_iso8601(args["time"], "time")
                 result["time"] = args["time"].strip()
+            tz_name: str | None = None
             if "timezone" in args:
-                result["timezone"] = _validate_timezone(args["timezone"])
+                tz_name = _validate_timezone(args["timezone"])
+                result["timezone"] = tz_name
+            if parsed is not None and tz_name is not None:
+                check_timezone_match(parsed, tz_name)
             return result
 
         if action == "cancel":

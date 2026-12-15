@@ -134,7 +134,7 @@ class PersonalToolTests(unittest.TestCase):
         self.assertEqual(personal.validate("photos_recent", {}), {"limit": 20, "offset": 0})
         self.assertEqual(personal.validate("photo_view", {"id": " 42 "}), {"id": "42", "max_edge": 1280})
         self.assertEqual(personal.validate("recent_notices", {}), {"limit": 20, "include_content": False})
-        created = personal.validate("reminder", {"action": "create", "text": " 喝水 ", "time": "2030-01-01T09:00:00+08:30", "timezone": "Asia/Shanghai"})
+        created = personal.validate("reminder", {"action": "create", "text": " 喝水 ", "time": "2030-01-01T09:00:00+08:00", "timezone": "Asia/Shanghai"})
         self.assertEqual(created["text"], "喝水")
         bad_cases = [
             ("photos_recent", {"limit": 0}), ("photos_recent", {"offset": True}), ("photos_recent", {"album": "   "}), ("photos_recent", {"extra": 1}),
@@ -151,6 +151,63 @@ class PersonalToolTests(unittest.TestCase):
             with self.subTest(name=name, args=args):
                 error = self.expect("INVALID_ARGUMENT", lambda: personal.validate(name, args))
                 self.assertEqual(error.effect, "none")
+
+    def test_reminder_timezone_offset_consistency(self) -> None:
+        def create(time_text: str, timezone: str) -> dict:
+            return {"action": "create", "text": "会议", "time": time_text, "timezone": timezone}
+
+        def update(time_text: str, timezone: str) -> dict:
+            return {"action": "update", "id": "r1", "time": time_text, "timezone": timezone}
+
+        # 复现缺陷：+08:30 与 Asia/Shanghai(+08:00) 不一致，必须在入口一致拦截。
+        # IANA 夏令时、固定偏移与极端日期同样按“该时刻的偏移”校验。
+        rejected = [
+            create("2030-01-01T09:00:00+08:30", "Asia/Shanghai"),
+            update("2030-01-01T09:00:00+08:30", "Asia/Shanghai"),
+            create("2030-01-01T09:00:00+08:00", "+08:30"),
+            create("2030-01-01T09:00:00+08:00", "UTC"),
+            create("2030-01-01T09:00:00-04:00", "America/New_York"),  # 冬季应为 -05:00
+            create("2026-03-08T02:30:00-05:00", "America/New_York"),  # 春季跳变：本地时间不存在
+            create("0001-01-01T00:00:00+00:00", "America/New_York"),  # 极端日期不溢出
+            create("0001-01-01T00:00:00+23:59", "+23:59"),  # 边界转换溢出
+            create("9999-12-31T23:59:59+00:00", "Asia/Shanghai"),
+        ]
+        for args in rejected:
+            with self.subTest(rejected=args):
+                error = self.expect("INVALID_ARGUMENT", lambda: personal.validate("reminder", args))
+                self.assertEqual(error.effect, "none")
+
+        accepted = [
+            create("2030-01-01T09:00:00+08:00", "Asia/Shanghai"),
+            create("2026-03-08T03:30:00-04:00", "America/New_York"),  # 春季跳变后的真实时刻
+            create("2030-07-01T09:00:00-04:00", "America/New_York"),  # 夏令时 -04:00
+            create("2030-01-01T09:00:00-05:00", "America/New_York"),  # 冬令时 -05:00
+            create("2026-11-01T01:30:00-04:00", "America/New_York"),  # 秋季第一次 1:30（EDT）
+            create("2026-11-01T01:30:00-05:00", "America/New_York"),  # 秋季第二次 1:30（EST，合法）
+            create("2030-01-01T09:00:00+08:30", "+08:30"),
+            create("9999-12-31T23:59:59+08:00", "Asia/Shanghai"),
+            update("2030-01-01T09:00:00+08:00", "Asia/Shanghai"),
+            update("2026-11-01T01:30:00-05:00", "America/New_York"),
+            {"action": "update", "id": "r1", "timezone": "Asia/Shanghai"},
+            {"action": "update", "id": "r1", "time": "2030-01-01T09:00:00+08:00"},
+        ]
+        for args in accepted:
+            with self.subTest(accepted=args):
+                self.assertIsInstance(personal.validate("reminder", args), dict)
+
+        # 生产本地存储：有歧义的 create 不落库，避免按错误时刻误投递。
+        with mock.patch.dict(os.environ, self.local_env(), clear=False):
+            backend = Backend()
+            self.addCleanup(backend.close)
+            ambiguous = create("2030-01-01T09:00:00+08:30", "Asia/Shanghai")
+            self.expect("INVALID_ARGUMENT", lambda: backend.call("reminder", ambiguous))
+            listed, _ = backend.call("reminder", {"action": "list"})
+            self.assertEqual(listed["reminders"], [])
+
+        # 外部宿主：有歧义参数在启动宿主前被拦截，不泄漏给宿主。
+        with mock.patch.dict(os.environ, self.host_env(), clear=False):
+            self.expect("INVALID_ARGUMENT", lambda: Backend().call("reminder", ambiguous))
+            self.assertFalse(self.log.exists())
 
     def test_external_host_success_image_and_no_shell(self) -> None:
         marker = self.case_dir / "pwned"

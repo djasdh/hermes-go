@@ -767,5 +767,47 @@ class MediaAcceptanceTests(AcceptanceBase):
         client.err("resume_media", {"provider": "ark", "task_id": "unknown_task"}, "NOT_FOUND")
 
 
+class ReminderTimezoneAcceptanceTests(AcceptanceBase):
+    def test_timezone_offset_consistency(self) -> None:
+        client = self.spawn()
+        ambiguous = {"action": "create", "text": "会议",
+                     "time": "2030-01-01T09:00:00+08:30", "timezone": "Asia/Shanghai"}
+        self.assertEqual(client.err("reminder", ambiguous, "INVALID_ARGUMENT")["effect"], "none")
+        client.err("reminder", {"action": "update", "id": "rem_001",
+                                "time": "2030-01-01T09:00:00+08:30",
+                                "timezone": "Asia/Shanghai"}, "INVALID_ARGUMENT")
+        # IANA 夏令时：纽约冬季 -04:00 不符；春季本地 02:30 不存在，须按真实时刻拒绝。
+        client.err("reminder", {"action": "create", "text": "会议",
+                                "time": "2030-01-01T09:00:00-04:00",
+                                "timezone": "America/New_York"}, "INVALID_ARGUMENT")
+        client.err("reminder", {"action": "create", "text": "会议",
+                                "time": "2026-03-08T02:30:00-05:00",
+                                "timezone": "America/New_York"}, "INVALID_ARGUMENT")
+        # 秋季重复的 1:30：首次 -04:00 与第二次 -05:00 都是合法时刻，按 instant 判定。
+        for time_text in ("2026-03-08T03:30:00-04:00", "2030-07-01T09:00:00-04:00",
+                          "2026-11-01T01:30:00-04:00", "2026-11-01T01:30:00-05:00"):
+            with self.subTest(time_text=time_text):
+                result, _ = client.ok("reminder", {"action": "create", "text": "会议",
+                                                   "time": time_text,
+                                                   "timezone": "America/New_York"})
+                self.assertEqual(result["reminder"]["time"], time_text)
+        updated, _ = client.ok("reminder", {"action": "update", "id": "rem_001",
+                                            "time": "2026-11-01T01:30:00-05:00",
+                                            "timezone": "America/New_York"})
+        self.assertEqual(updated["reminder"]["time"], "2026-11-01T01:30:00-05:00")
+        offset, _ = client.ok("reminder", {"action": "create", "text": "会议",
+                                           "time": "2030-01-01T09:00:00+08:30",
+                                           "timezone": "+08:30"})
+        self.assertEqual(offset["reminder"]["timezone"], "+08:30")
+        # 极端日期：可校验的偏移仍通过；溢出转 INVALID_ARGUMENT 而非 INTERNAL_ERROR。
+        edge, _ = client.ok("reminder", {"action": "create", "text": "会议",
+                                         "time": "9999-12-31T23:59:59+08:00",
+                                         "timezone": "Asia/Shanghai"})
+        self.assertEqual(edge["reminder"]["status"], "scheduled")
+        client.err("reminder", {"action": "create", "text": "会议",
+                                "time": "0001-01-01T00:00:00+00:00",
+                                "timezone": "America/New_York"}, "INVALID_ARGUMENT")
+
+
 if __name__ == "__main__":
     unittest.main()

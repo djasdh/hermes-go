@@ -17,7 +17,7 @@ from typing import Any, NoReturn
 from urllib.parse import quote_plus, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .common import ToolError
+from .common import ToolError, check_timezone_match
 
 ToolResult = tuple[dict[str, Any], dict[str, Any] | None]
 
@@ -312,11 +312,6 @@ def _phone_number(value: str) -> str:
     if _PHONE_RE.fullmatch(text) is None:
         _invalid("号码格式不合法")
     return text.replace(" ", "")
-
-
-def _check_tz_match(parsed: datetime, tz_name: str) -> None:
-    if parsed.astimezone(_tz(tz_name)).utcoffset() != parsed.utcoffset():
-        _invalid("timezone 与 time 的时区偏移不一致")
 
 
 # ---------------------------------------------------------------------------
@@ -1834,7 +1829,7 @@ class Synthetic:
             tz_raw = _opt_str(args, "timezone", max_len=64)
             tz_name = _tz_name(tz_raw) if tz_raw is not None else _offset_label(parsed)
             if tz_raw is not None:
-                _check_tz_match(parsed, tz_name)
+                check_timezone_match(parsed, tz_name)
             self._duplicate_reminder(None, text, parsed)
             self.reminder_seq += 1
             record = {"id": f"rem_{self.reminder_seq:03d}", "text": text,
@@ -1875,7 +1870,7 @@ class Synthetic:
             if tz_raw is not None:
                 tz_name = _tz_name(tz_raw)
                 if "time" in args:
-                    _check_tz_match(new_time, tz_name)
+                    check_timezone_match(new_time, tz_name)
                 else:
                     new_time = current.astimezone(_tz(tz_name))
             else:

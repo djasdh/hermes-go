@@ -8,10 +8,14 @@ from __future__ import annotations
 import json
 import math
 import re
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-__all__ = ["ToolError", "prepare_schema", "validate_schema"]
+__all__ = ["ToolError", "check_timezone_match", "prepare_schema", "validate_schema"]
+
+_TZ_OFFSET_RE = re.compile(r"^([+-])(\d{2}):(\d{2})$")
 
 # 参数与 schema 允许的最大嵌套深度，避免递归过深或循环结构拖垮进程。
 MAX_DEPTH = 32
@@ -69,6 +73,36 @@ def _invalid_arguments(reason: str, path: str = "$") -> ToolError:
 
 def _invalid_schema(reason: str = "工具参数模式无效") -> ToolError:
     return ToolError("INTERNAL_ERROR", reason, "none")
+
+
+def check_timezone_match(parsed: datetime, tz_name: str) -> None:
+    """校验带时区 time 的 UTC 偏移与 timezone 在该时刻的偏移一致。
+
+    按真实 instant 用 ``astimezone`` 转换：IANA 夏令时、春季不存在的时间、
+    秋季重复的 1:30（fold）都能按 UTC 时刻正确判定；直接对本地表示取
+    ``ZoneInfo.utcoffset`` 会把这两种 DST 边界判反。边界日期转换溢出时
+    统一转为 INVALID_ARGUMENT，不让内部异常泄露为 INTERNAL_ERROR。
+    """
+    if tz_name in ("UTC", "Etc/UTC", "Z"):
+        target: timezone | ZoneInfo = timezone.utc
+    else:
+        match = _TZ_OFFSET_RE.fullmatch(tz_name)
+        if match is not None:
+            sign = 1 if match.group(1) == "+" else -1
+            target = timezone(
+                sign * timedelta(hours=int(match.group(2)), minutes=int(match.group(3)))
+            )
+        else:
+            try:
+                target = ZoneInfo(tz_name)
+            except (ZoneInfoNotFoundError, ValueError):
+                raise _invalid_arguments("timezone 不是合法时区") from None
+    try:
+        expected = parsed.astimezone(target).utcoffset()
+    except (OverflowError, ValueError, OSError):
+        raise _invalid_arguments("timezone 与 time 的组合超出可校验的时间范围") from None
+    if parsed.utcoffset() != expected:
+        raise _invalid_arguments("timezone 与 time 的时区偏移不一致")
 
 
 def _bad_unicode_reason(text: str) -> str | None:
