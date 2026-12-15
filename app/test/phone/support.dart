@@ -1,15 +1,8 @@
-// A fake native side for `dsh/phone` + `dsh/phone/events` (the contract
-// PhonePlugin.kt implements), plus a runtime that records restarts. Widget
-// tests run the real PhoneChannel against it, so parsing is exercised too.
-
-import 'package:dsh_app/runtime/runtime_bridge.dart';
-import 'package:dsh_app/runtime/runtime_state.dart';
-import 'package:dsh_app/state/hosts_state.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-const phoneMethods = MethodChannel('dsh/phone');
-const phoneEvents = EventChannel('dsh/phone/events');
+const phoneMethods = MethodChannel('hermes/phone');
+const phoneEvents = EventChannel('hermes/phone/events');
 
 /// A `status` map as the native module sends it.
 Map<String, Object?> phoneStatus({
@@ -213,12 +206,6 @@ class FakePhoneNative {
   /// Replies for `{ok, reason}` methods, by method name (default ok).
   final results = <String, Map<String, Object?>>{};
 
-  bool learn = true;
-  final skills = <String, Map<String, Object?>>{};
-  final drafts = <String, Map<String, Object?>>{};
-  final legacy = <String, Map<String, Object?>>{};
-  final archived = <String>{};
-
   final calls = <MethodCall>[];
   MockStreamHandlerEventSink? _sink;
 
@@ -249,10 +236,7 @@ class FakePhoneNative {
     _messenger.setMockMethodCallHandler(phoneMethods, null);
     // A provider can outlive the fake by a frame at teardown and cancel its event stream
     // then: leave a quiet handler rather than none (removePhoneNative removes it outright).
-    _messenger.setMockStreamHandler(
-      phoneEvents,
-      MockStreamHandler.inline(onListen: (_, _) {}, onCancel: (_) {}),
-    );
+    _messenger.setMockStreamHandler(phoneEvents, MockStreamHandler.inline(onListen: (_, _) {}, onCancel: (_) {}));
   }
 
   bool get listening => _sink != null;
@@ -263,15 +247,11 @@ class FakePhoneNative {
     _sink?.success(next);
   }
 
-  /// A domain event shares the native sink without replacing the latest status snapshot.
-  void pushSkill(Map<String, Object?> event) => _sink?.success(event);
-
   Map<String, Object?> get _background => (status['background'] as Map).cast<String, Object?>();
 
   Future<Object?> _handle(MethodCall call) async {
     calls.add(call);
     final args = call.arguments is Map ? (call.arguments as Map).cast<String, Object?>() : const <String, Object?>{};
-    if (call.method.startsWith('skills.')) return _skill(call.method, args);
     switch (call.method) {
       case 'status':
         return onStatus?.call() ?? status;
@@ -291,7 +271,13 @@ class FakePhoneNative {
       case 'setBackgroundViewport':
         final viewportResult = results[call.method] ?? {'ok': true};
         if (viewportResult['ok'] == true) {
-          status = {...status, 'background': {..._background, 'viewport': {'v': 1, 'preset': args['preset']}}};
+          status = {
+            ...status,
+            'background': {
+              ..._background,
+              'viewport': {'v': 1, 'preset': args['preset']},
+            },
+          };
         }
         return viewportResult;
       case 'setBackgroundParallelLimit':
@@ -301,9 +287,13 @@ class FakePhoneNative {
           final old = (_background['parallelism'] as Map).cast<String, Object?>();
           final limit = args['limit'] as int;
           final current = old['effectiveLimit'] as int;
-          status = {...status, 'background': {..._background, 'parallelism': {
-            ...old, 'configuredLimit': limit, 'effectiveLimit': current > limit ? limit : current,
-          }}};
+          status = {
+            ...status,
+            'background': {
+              ..._background,
+              'parallelism': {...old, 'configuredLimit': limit, 'effectiveLimit': current > limit ? limit : current},
+            },
+          };
         }
         return capacityResult;
       case 'setBackgroundMode':
@@ -357,8 +347,6 @@ class FakePhoneNative {
         return overlay;
       case 'systemIsland':
         return systemIsland;
-      case 'setPhoneThought':
-        return true;
       case 'finishTask':
         onFinish?.call();
         final reopen = args['reopen'] == true;
@@ -370,44 +358,6 @@ class FakePhoneNative {
     }
     throw MissingPluginException(call.method);
   }
-
-  Map<String, Object?> _skill(String method, Map<String, Object?> args) {
-    // Tests supply exact native mutation replies (including validated body, archive, and diff)
-    // without reproducing the native file format and state machine in the test double.
-    final result = results[method];
-    if (result?.containsKey('error') == true) return result!;
-    final name = args['name'] as String?;
-    final id = args['draftId'] as String?;
-    switch (method) {
-      case 'skills.list':
-        return result ?? {'learn': learn, 'skills': skills.values.toList(), 'drafts': drafts.values.toList(),
-          'legacy': legacy.values.toList(), 'archived': archived.toList()};
-      case 'skills.get':
-        return result ?? skills[name] ?? {'error': 'changed', 'detail': 'Unknown skill.'};
-      case 'skills.previewImport':
-        return result ?? {'error': 'invalid', 'detail': 'No preview result configured.'};
-      case 'skills.setLearn':
-        learn = (result?['learn'] ?? args['on']) as bool;
-        return {'learn': learn};
-      case 'skills.discard':
-        drafts.remove(id);
-        return {};
-      case 'skills.delete':
-        if (skills.remove(name) != null) archived.add(name!);
-        legacy.remove(name);
-        return {};
-      case 'skills.importMarkdown' || 'skills.accept' || 'skills.save' || 'skills.setEnabled' || 'skills.restore':
-        if (result == null) return {'error': 'changed', 'detail': 'No skill result configured.'};
-        final savedName = result['name'] as String;
-        skills[savedName] = result;
-        if (method == 'skills.accept') drafts.remove(id);
-        if (method == 'skills.restore') archived.remove(savedName);
-        return result;
-      default:
-        throw MissingPluginException(method);
-    }
-  }
-
 }
 
 /// Acts as a build without the native module: every call fails with
@@ -417,88 +367,4 @@ void removePhoneNative() {
   final m = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   m.setMockMethodCallHandler(phoneMethods, (call) async => throw MissingPluginException(call.method));
   addTearDown(() => m.setMockMethodCallHandler(phoneMethods, null));
-}
-
-class PhoneTestRuntime extends LocalRuntimeController {
-  PhoneTestRuntime(this.initial);
-
-  final LocalRuntimeState initial;
-  final starts = <String>[];
-  int stops = 0;
-
-  @override
-  LocalRuntimeState build() => initial;
-
-  @override
-  Future<void> install() async {}
-
-  @override
-  Future<void> start() async {
-    starts.add('start');
-    state = state.copyWith(status: _with(RuntimePhase.running));
-  }
-
-  @override
-  Future<void> startIn(EngineMode mode) async => starts.add(mode.name);
-
-  @override
-  Future<void> stop() async {
-    stops++;
-    state = state.copyWith(status: _with(RuntimePhase.installed));
-  }
-
-  RuntimeStatus _with(RuntimePhase phase) {
-    final s = state.status;
-    return RuntimeStatus(
-      phase: phase,
-      dshVersion: s.dshVersion,
-      baseUrl: s.baseUrl,
-      token: s.token,
-      mode: s.mode,
-      safeState: s.safeState,
-    );
-  }
-}
-
-const runningRuntime = RuntimeStatus(
-  phase: RuntimePhase.running,
-  dshVersion: '0.2.1-rc.2',
-  baseUrl: 'http://127.0.0.1:3080',
-  token: 't',
-);
-
-const safeRuntime = RuntimeStatus(
-  phase: RuntimePhase.running,
-  dshVersion: '0.2.1-rc.2',
-  baseUrl: 'http://127.0.0.1:3080',
-  token: 't',
-  mode: EngineMode.safe,
-  safeState: SafeModeState.on,
-  safeReason: 'manual',
-);
-
-class FixedActiveHost extends ActiveHostController {
-  FixedActiveHost(this.host);
-
-  final HostRef host;
-
-  @override
-  HostRef build() => host;
-}
-
-class FixedHosts extends HostsController {
-  @override
-  HostsState build() => const HostsState(
-    loaded: true,
-    ssh: [
-      SshHostConfig(
-        id: 'lab',
-        name: '实验室服务器',
-        host: 'lab.example.com',
-        port: 22,
-        user: 'root',
-        auth: SshAuthMethod.privateKey,
-      ),
-    ],
-  );
 }

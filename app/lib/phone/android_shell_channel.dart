@@ -112,7 +112,7 @@ class AndroidShellResult {
 class AndroidShellChannel {
   const AndroidShellChannel();
 
-  static const _channel = MethodChannel('dsh/phone');
+  static const _channel = MethodChannel('hermes/phone');
 
   Future<AndroidShellStatus> status() async {
     try {

@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-const shellMethods = MethodChannel('dsh/phone');
+const shellMethods = MethodChannel('hermes/phone');
 
 Map<String, Object?> shellStatus({
   bool enabled = false,

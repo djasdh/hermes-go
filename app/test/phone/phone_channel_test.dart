@@ -1,7 +1,7 @@
-// The typed wrapper over `dsh/phone`: parsing the contract's maps, and staying
+// The typed wrapper over `hermes/phone`: parsing the contract's maps, and staying
 // usable when the native side is missing or throws.
 
-import 'package:dsh_app/phone/phone_channel.dart';
+import 'package:hermes_go/phone/phone_channel.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -29,20 +29,36 @@ void main() {
   });
 
   test('task protocol parses selected identity and keeps legacy isolated', () async {
-    FakePhoneNative(status: {
-      ...phoneStatus(taskId: 9, taskActive: true),
-      'taskProtocol': 1, 'parallelLimit': 1, 'selectedTaskId': 12,
-      'tasks': [
-        {'id': 9, 'active': true, 'identity': 'legacy'},
-        {'id': 12, 'sessionId': 'A', 'runId': 'epoch:1', 'generation': 4,
-          'endedRunId': 'epoch:1', 'endedGeneration': 4, 'completion': 'other', 'pendingCalls': 0},
-      ],
-    }).install();
+    FakePhoneNative(
+      status: {
+        ...phoneStatus(taskId: 9, taskActive: true),
+        'taskProtocol': 1,
+        'parallelLimit': 1,
+        'selectedTaskId': 12,
+        'tasks': [
+          {'id': 9, 'active': true, 'identity': 'legacy'},
+          {
+            'id': 12,
+            'sessionId': 'A',
+            'runId': 'epoch:1',
+            'generation': 4,
+            'endedRunId': 'epoch:1',
+            'endedGeneration': 4,
+            'completion': 'other',
+            'pendingCalls': 0,
+          },
+        ],
+      },
+    ).install();
     final value = await channel.status();
-    expect(value.taskProtocol, 1); expect(value.parallelLimit, 1);
-    expect(value.task.id, 12); expect(value.task.sessionId, 'A');
-    expect(value.task.endedRunId, 'epoch:1'); expect(value.task.endedGeneration, 4);
-    expect(value.task.completion, 'other'); expect(value.tasks.first.sessionId, isNull);
+    expect(value.taskProtocol, 1);
+    expect(value.parallelLimit, 1);
+    expect(value.task.id, 12);
+    expect(value.task.sessionId, 'A');
+    expect(value.task.endedRunId, 'epoch:1');
+    expect(value.task.endedGeneration, 4);
+    expect(value.task.completion, 'other');
+    expect(value.tasks.first.sessionId, isNull);
     expect(PhoneTaskStatus.fromMap({'completion': 'success'}).completion, 'unknown');
     expect(PhoneTaskStatus.fromMap({}).completion, 'unknown');
   });
@@ -53,12 +69,22 @@ void main() {
       'waitingForMs': 1501,
     });
     expect(known.waitingForApp!.packageName, 'example.app');
-    expect(known.waitingForMs, 1501); expect(known.waitingForResources, isTrue);
-    final unknown = PhoneTaskStatus.fromMap({'waitingForApp': {'kind': 'unknown'}});
-    expect(unknown.waitingForApp, isNotNull); expect(unknown.waitingForApp!.packageName, isNull);
+    expect(known.waitingForMs, 1501);
+    expect(known.waitingForResources, isTrue);
+    final unknown = PhoneTaskStatus.fromMap({
+      'waitingForApp': {'kind': 'unknown'},
+    });
+    expect(unknown.waitingForApp, isNotNull);
+    expect(unknown.waitingForApp!.packageName, isNull);
     expect(unknown.waitingForMs, 0);
-    for (final invalid in [null, 'app', {'kind': 'known'}, {'kind': 'known', 'packageName': ' '},
-      {'kind': 'unknown', 'packageName': 'invented'}, {'kind': 'future', 'packageName': 'example.app'}]) {
+    for (final invalid in [
+      null,
+      'app',
+      {'kind': 'known'},
+      {'kind': 'known', 'packageName': ' '},
+      {'kind': 'unknown', 'packageName': 'invented'},
+      {'kind': 'future', 'packageName': 'example.app'},
+    ]) {
       expect(PhoneTaskStatus.fromMap({'waitingForApp': invalid}).waitingForApp, isNull);
     }
     for (final invalid in [null, -1, 1000.5, '1000', true]) {
@@ -184,84 +210,6 @@ void main() {
     });
   });
 
-  test('script editing sends exact arguments and returns the updated skill detail', () async {
-    const saved = {
-      'name': 'phone-search', 'display': 'Search', 'description': 'Search a list',
-      'whenToUse': 'Find an item', 'apps': ['example.shop'], 'source': 'learned',
-      'state': 'trial', 'uses': 1, 'recent': ['ok'], 'updatedAt': 101,
-      'body': 'Keep the written instructions', 'history': [100],
-    };
-    const parameters = [{'name': 'query', 'label': 'Search text'}];
-    final removed = {...saved, 'hasScript': false, 'script': null, 'scriptParameters': <Object?>[]};
-    final renamed = {
-      ...saved, 'hasScript': true, 'scriptParameters': parameters,
-      'script': {
-        'version': 1, 'revision': 2, 'parameters': parameters,
-        'steps': [
-          {'do': 'type', 'text': {'parameter': 'query'}, 'on': {'role': 'input'}},
-        ],
-        'apps': [{'package': 'example.shop'}],
-      },
-    };
-    final calls = <MethodCall>[];
-    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(phoneMethods, (call) async {
-      calls.add(call);
-      return switch (call.method) {
-        'skills.removeScript' => removed,
-        'skills.renameScriptParameter' => renamed,
-        _ => throw MissingPluginException(call.method),
-      };
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(phoneMethods, null));
-
-    final withoutScript = await channel.removeScript('phone-search');
-    expect(calls.single.method, 'skills.removeScript');
-    expect(calls.single.arguments, {'name': 'phone-search'});
-    expect(withoutScript.hasScript, isFalse);
-    expect(withoutScript.script, isNull);
-    expect(withoutScript.scriptParameters, isEmpty);
-    expect(withoutScript.body, saved['body']);
-    expect(withoutScript.history, [100]);
-
-    final withRenamedParameter = await channel.renameScriptParameter('phone-search', 'input1', 'query');
-    expect(calls, hasLength(2));
-    expect(calls.last.method, 'skills.renameScriptParameter');
-    expect(calls.last.arguments, {'name': 'phone-search', 'parameter': 'input1', 'newName': 'query'});
-    expect(withRenamedParameter.hasScript, isTrue);
-    expect(withRenamedParameter.scriptParameters.single.name, 'query');
-    expect(withRenamedParameter.script!.parameters.single.name, 'query');
-    expect(withRenamedParameter.script!.parameters.single.label, 'Search text');
-    expect(withRenamedParameter.script!.steps.single['text'], {'parameter': 'query'});
-    expect(withRenamedParameter.script!.revision, 2);
-    expect(withRenamedParameter.body, saved['body']);
-    expect(withRenamedParameter.history, [100]);
-  });
-
-  test('script editing preserves native errors and leaves validation to native', () async {
-    final calls = <MethodCall>[];
-    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(phoneMethods, (call) async {
-      calls.add(call);
-      return call.method == 'skills.removeScript'
-          ? {'error': 'changed', 'detail': 'Unknown skill.'}
-          : {'error': 'invalid', 'detail': 'Invalid parameter name.'};
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(phoneMethods, null));
-    await expectLater(channel.removeScript('missing'), throwsA(
-      isA<PhoneSkillException>()
-          .having((e) => e.code, 'code', 'changed')
-          .having((e) => e.detail, 'detail', 'Unknown skill.'),
-    ));
-    await expectLater(channel.renameScriptParameter('phone-search', 'input1', ' '), throwsA(
-      isA<PhoneSkillException>()
-          .having((e) => e.code, 'code', 'invalid')
-          .having((e) => e.detail, 'detail', 'Invalid parameter name.'),
-    ));
-    expect(calls.first.arguments, {'name': 'missing'});
-    expect(calls.last.arguments, {'name': 'phone-search', 'parameter': 'input1', 'newName': ' '});
-  });
-
   test('policies: rules, labels, defaults and edits', () async {
     FakePhoneNative(
       policies: {
@@ -278,7 +226,7 @@ void main() {
     expect(p.ruleFor('com.tencent.mm'), AppRule.confirmEachStep);
     expect(p.ruleFor('com.taobao.taobao'), AppRule.normal);
     expect(p.labelFor('com.unionpay'), '云闪付 App'); // native label wins
-    expect(p.labelFor('com.tencent.mm'), '微信'); // built-in fallback
+    expect(p.labelFor('com.tencent.mm'), knownAppLabels['com.tencent.mm']);
     expect(p.labelFor('org.example.x'), 'org.example.x');
     expect(p.defaultRuleFor('com.tencent.mm'), AppRule.confirmEachStep);
 

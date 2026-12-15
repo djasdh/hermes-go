@@ -1,20 +1,11 @@
-// Dart side of the `dsh/phone` method channel and `dsh/phone/events` event
+// Dart side of the `hermes/phone` method channel and `hermes/phone/events` event
 // channel (the native side is PhonePlugin.kt). The native module is
 // built separately; every call here tolerates it being absent
 // (MissingPluginException → "未就绪") or failing (PlatformException → a reason).
 
 import 'dart:async';
-import 'dart:io' show Platform;
-
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter/services.dart';
-
-import '../l10n/l10n.dart';
-import 'phone_skill.dart';
-import 'phone_skill_replay.dart';
-
-export 'phone_skill.dart';
-export 'phone_skill_replay.dart';
 
 // ── Wire helpers ─────────────────────────────────────────────────────────────
 
@@ -36,7 +27,7 @@ List<String> _strings(Object? v) => v is List
     : const [];
 
 /// Shown when the native module isn't in this build (or hasn't registered yet).
-String get phoneNotReadyReason => appL10n.statePhoneNotReady;
+String get phoneNotReadyReason => '手机操控服务尚未就绪';
 
 // ── Status ───────────────────────────────────────────────────────────────────
 
@@ -179,7 +170,7 @@ class PhoneA11yStatus {
   factory PhoneA11yStatus.fromMap(Map<Object?, Object?> m) =>
       PhoneA11yStatus(enabled: _flag(m['enabled']), serviceConnected: _flag(m['serviceConnected']));
 
-  /// The user turned DSH on in the system accessibility settings.
+  /// The user turned Hermes Go on in the system accessibility settings.
   final bool enabled;
 
   /// The service is bound and answering (false right after a force stop).
@@ -228,7 +219,8 @@ class AdbStatus {
 }
 
 enum PhoneBackgroundViewport {
-  portrait, landscape;
+  portrait,
+  landscape;
 
   /// Native preference capability, not proof that the privileged peer can create landscape.
   static PhoneBackgroundViewport? fromMap(Map<Object?, Object?> m) {
@@ -256,9 +248,15 @@ class BackgroundParallelism {
     final effective = value['effectiveLimit'];
     final held = value['heldSlots'];
     final reason = value['reason'];
-    if (configured is! int || configured < 1 || configured > 3 ||
-        effective is! int || effective < 0 || effective > configured ||
-        held is! int || held < 0 || held > 3) {
+    if (configured is! int ||
+        configured < 1 ||
+        configured > 3 ||
+        effective is! int ||
+        effective < 0 ||
+        effective > configured ||
+        held is! int ||
+        held < 0 ||
+        held > 3) {
       return null;
     }
     if (reason != null &&
@@ -380,7 +378,6 @@ class PhoneTaskStatus {
     this.interrupted,
     this.stopSource,
     this.waived = false,
-    this.ownerSessionId,
   });
 
   factory PhoneTaskStatus.fromMap(Map<Object?, Object?> m) => PhoneTaskStatus(
@@ -399,7 +396,9 @@ class PhoneTaskStatus {
     retiring: _flag(m['retiring']),
     cleanupFailed: _flag(m['cleanupFailed']),
     settling: _flag(m['settling']),
-    completion: const {'completed', 'other', 'unknown'}.contains(m['completion']) ? m['completion'] as String : 'unknown',
+    completion: const {'completed', 'other', 'unknown'}.contains(m['completion'])
+        ? m['completion'] as String
+        : 'unknown',
     id: _int(m['id']),
     active: _flag(m['active']),
     app: _text(m['app']),
@@ -408,13 +407,13 @@ class PhoneTaskStatus {
     interrupted: m.containsKey('interrupted') ? _flag(m['interrupted']) : null,
     stopSource: m.containsKey('stopSource') ? (_text(m['stopSource']) ?? 'UNKNOWN') : null,
     waived: _flag(m['waived']),
-    ownerSessionId: _text(m['ownerSessionId']),
   );
 
   final String? sessionId;
   final String? runId;
   final int? generation;
   final String? waitingForScreen;
+
   /// Null only for absent legacy metadata; malformed present values never grant a slot.
   final bool? backgroundSlot;
   final PhoneAppWait? waitingForApp;
@@ -453,13 +452,13 @@ class PhoneTaskStatus {
 
   /// 本任务免确认 was granted: the rest of this task asks nothing.
   final bool waived;
-
-  /// Explicit owner supplied by the authenticated iOS engine bridge.
-  final String? ownerSessionId;
 }
 
 List<PhoneTaskStatus> _phoneTasks(Map<Object?, Object?> m) => m['taskProtocol'] == 1 && m['tasks'] is List
-    ? [for (final item in m['tasks'] as List) if (item is Map) PhoneTaskStatus.fromMap(item.cast<Object?, Object?>())]
+    ? [
+        for (final item in m['tasks'] as List)
+          if (item is Map) PhoneTaskStatus.fromMap(item.cast<Object?, Object?>()),
+      ]
     : const [];
 
 PhoneTaskStatus _selectedPhoneTask(Map<Object?, Object?> m) {
@@ -566,17 +565,21 @@ class PhoneTaskInterruption {
     final count = raw['count'];
     final token = raw['batchToken'];
     final error = raw['error'];
-    if (state is! String || !const ['loading', 'ready', 'error', 'corrupt'].contains(state) ||
-        count is! int || count < 0 || count > 256) {
+    if (state is! String ||
+        !const ['loading', 'ready', 'error', 'corrupt'].contains(state) ||
+        count is! int ||
+        count < 0 ||
+        count > 256) {
       return invalid;
     }
-    final hasToken = token is String &&
-        RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$').hasMatch(token);
+    final hasToken =
+        token is String && RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$').hasMatch(token);
     if (state == 'corrupt') {
       if (count != 0 || !hasToken || (error != null && error != 'writeFailed')) return invalid;
     } else if (state == 'ready') {
       if (error != null || (count == 0 ? token != null : !hasToken)) return invalid;
-    } else if (token != null || (state == 'loading' && (error != null || count != 0)) ||
+    } else if (token != null ||
+        (state == 'loading' && (error != null || count != 0)) ||
         (state == 'error' && error != 'loadFailed' && error != 'writeFailed')) {
       return invalid;
     }
@@ -661,8 +664,7 @@ class PhoneStatus {
       taskInterruption = const PhoneTaskInterruption();
 
   factory PhoneStatus.fromMap(Map<Object?, Object?> m) => PhoneStatus(
-    statusRevision: m['statusRevision'] is int && (m['statusRevision'] as int) > 0
-        ? m['statusRevision'] as int : null,
+    statusRevision: m['statusRevision'] is int && (m['statusRevision'] as int) > 0 ? m['statusRevision'] as int : null,
     statusRevisionPresent: m.containsKey('statusRevision'),
     enabled: _flag(m['enabled']),
     bridgeListening: _flag(m['bridgeListening']),
@@ -716,6 +718,7 @@ class PhoneStatus {
   final int taskProtocol;
   final PhoneCallerCapability? callerCapability;
   final List<PhoneTaskStatus> tasks;
+
   /// Failed parked screens remain addressable after their run records retire.
   final Map<int, PhoneTaskStatus> parkedCleanupTasks;
   final int parallelLimit;
@@ -754,7 +757,7 @@ class PhoneStatus {
 
 /// 设置 → 手机操控 → 悬浮条 (`overlayPrefs` / `setOverlayPrefs`): how opaque the
 /// ball is when idle, whether the island gets out of the way by itself (off
-/// unless the person turns it on), whether the screen's edge glows while DSH
+/// unless the person turns it on), whether the screen's edge glows while Hermes Go
 /// works and whether the phone's own island shows the task instead of the
 /// floating bar (both on unless turned off), as OverlayPrefs.kt. A showing
 /// overlay follows changes at once.
@@ -776,7 +779,7 @@ class PhoneOverlayPrefs {
   /// Off: the island stays as the person left it and folds into the ball only by hand.
   static const defaultAutoCollapse = false;
 
-  /// On: the screen's edge glows while DSH operates the phone.
+  /// On: the screen's edge glows while Hermes Go operates the phone.
   static const defaultEdgeGlow = true;
 
   /// On: where the phone has its own island (HyperOS, ColorOS, MagicOS), the task shows there.
@@ -929,7 +932,7 @@ class ScreenTestResult {
 
 // ── Policies ─────────────────────────────────────────────────────────────────
 
-/// What DSH may do in one app.
+/// What Hermes Go may do in one app.
 enum AppRule {
   /// Neither read nor act (banks, payment by default).
   deny,
@@ -943,7 +946,8 @@ enum AppRule {
 
 /// Labels for well-known packages, used when the native side sends none:
 /// the apps' own names in the app language.
-Map<String, String> get knownAppLabels => AppLocale.isEnglish ? _knownAppLabelsEn : _knownAppLabelsZh;
+Map<String, String> get knownAppLabels =>
+    PlatformDispatcher.instance.locale.languageCode == 'en' ? _knownAppLabelsEn : _knownAppLabelsZh;
 
 // l10n:keep-begin the apps' Chinese names (what Chinese systems show)
 const _knownAppLabelsZh = <String, String>{
@@ -1003,11 +1007,11 @@ enum PhoneUnlock {
   /// Password, verification-code and payment-code inputs.
   secretFields,
 
-  /// DSH Go's own screens.
+  /// Hermes Go's own screens.
   ownApp,
 }
 
-/// How much the person is asked before DSH acts (`confirmMode`; the wire
+/// How much the person is asked before Hermes Go acts (`confirmMode`; the wire
 /// value is the name). The hard rules refuse in every mode, unless lifted
 /// ([PhoneUnlock]).
 enum PhoneConfirmMode {
@@ -1329,8 +1333,12 @@ class PhonePreviewFrame {
     final generation = raw['generation'];
     final sequence = raw['sequence'];
     final state = raw['state'];
-    if (taskId is! int || taskId <= 0 || generation is! int || generation < 0 ||
-        sequence is! int || sequence < 0 ||
+    if (taskId is! int ||
+        taskId <= 0 ||
+        generation is! int ||
+        generation < 0 ||
+        sequence is! int ||
+        sequence < 0 ||
         !const {'off', 'waiting', 'frame', 'unavailable', 'protected', 'inUse'}.contains(state)) {
       return null;
     }
@@ -1340,12 +1348,26 @@ class PhonePreviewFrame {
     final bytes = raw['imageBytes'];
     final width = raw['width'];
     final height = raw['height'];
-    if (bytes is! Uint8List || bytes.isEmpty || bytes.lengthInBytes > 128 * 1024 ||
-        width is! int || width < 1 || width > 800 || height is! int || height < 1 || height > 800) {
+    if (bytes is! Uint8List ||
+        bytes.isEmpty ||
+        bytes.lengthInBytes > 128 * 1024 ||
+        width is! int ||
+        width < 1 ||
+        width > 800 ||
+        height is! int ||
+        height < 1 ||
+        height > 800) {
       return null;
     }
-    return PhonePreviewFrame(taskId: taskId, generation: generation, sequence: sequence,
-        state: 'frame', width: width, height: height, imageBytes: bytes);
+    return PhonePreviewFrame(
+      taskId: taskId,
+      generation: generation,
+      sequence: sequence,
+      state: 'frame',
+      width: width,
+      height: height,
+      imageBytes: bytes,
+    );
   }
 
   final int taskId;
@@ -1360,30 +1382,22 @@ class PhonePreviewFrame {
 /// Typed wrapper over the private phone method, status, and preview channels.
 class PhoneChannel {
   PhoneChannel({MethodChannel? methods, EventChannel? events, EventChannel? preview})
-    : canListenBeforeSkillListing = events != null || (!kIsWeb && Platform.isAndroid),
-      _methods = methods ?? const MethodChannel('dsh/phone'),
+    : _methods = methods ?? const MethodChannel('hermes/phone'),
       _pushes = events == null ? _defaultPushes : _eventStream(events),
-      _preview = preview ?? const EventChannel('dsh/phone/preview');
-
-  /// The Android host registers PhonePlugin before Dart starts. An injected event channel supplies its own source.
-  final bool canListenBeforeSkillListing;
+      _preview = preview ?? const EventChannel('hermes/phone/preview');
 
   final MethodChannel _methods;
   final EventChannel _preview;
   // A named native channel has one listen/cancel pair, including when callers construct separate wrappers.
-  static final _defaultPushes = _eventStream(const EventChannel('dsh/phone/events'));
-  static Stream<SkillWireMap> _eventStream(EventChannel events) =>
-      events.receiveBroadcastStream().where((raw) => raw is SkillWireMap).cast<SkillWireMap>();
-  final Stream<SkillWireMap> _pushes;
+  static final _defaultPushes = _eventStream(const EventChannel('hermes/phone/events'));
+  static Stream<Map<Object?, Object?>> _eventStream(EventChannel events) =>
+      events.receiveBroadcastStream().where((raw) => raw is Map<Object?, Object?>).cast<Map<Object?, Object?>>();
+  final Stream<Map<Object?, Object?>> _pushes;
 
   /// Status snapshots from all supported platforms are untagged.
   late final Stream<PhoneStatus> statusChanges = _pushes
       .where((map) => map['type'] == null || map['type'] == 'status')
       .map(PhoneStatus.fromMap);
-
-  late final Stream<PhoneSkillEvent> skillEvents = _pushes
-      .where((map) => map['type'] == 'skillDraft' || map['type'] == 'skillOutcome')
-      .map((map) => map['type'] == 'skillDraft' ? PhoneSkillDraftEvent.fromMap(map) : PhoneSkillOutcomeEvent.fromMap(map));
 
   Future<PhoneStatus> status() async {
     try {
@@ -1398,16 +1412,11 @@ class PhoneChannel {
 
   Future<bool> setEnabled(bool enabled) => _bool('setEnabled', {'enabled': enabled});
 
-  /// Her full-mode sessions on this phone's engine, replacing the last set.
-  /// Native lets exactly these operate the phone with the switch off.
-  Future<bool> setCompanionSessions(Set<String> ids) => _bool('setCompanionSessions', {'ids': ids.toList()});
-
   /// Explicit preference only; native snapshots it when a new background driver is created.
   Future<PhoneResult> setBackgroundViewport(PhoneBackgroundViewport preset) =>
       _result('setBackgroundViewport', {'preset': preset.name});
 
-  Future<PhoneResult> setBackgroundParallelLimit(int limit) =>
-      _result('setBackgroundParallelLimit', {'limit': limit});
+  Future<PhoneResult> setBackgroundParallelLimit(int limit) => _result('setBackgroundParallelLimit', {'limit': limit});
 
   Future<bool> setBackgroundPreview(bool enabled) => _bool('setBackgroundPreview', {'enabled': enabled});
 
@@ -1455,102 +1464,6 @@ class PhoneChannel {
       },
     );
     return controller.stream.map(PhonePreviewFrame.parse);
-  }
-
-  Future<PhoneSkillListing> listSkills() => _skill('skills.list', PhoneSkillListing.fromMap);
-
-  Future<PhoneSkill> getSkill(String name) => _skill('skills.get', PhoneSkill.fromMap, {'name': name});
-
-  Future<PhoneSkillImportPreview> previewSkillImport(String markdown) =>
-      _skill('skills.previewImport', PhoneSkillImportPreview.fromMap, {'markdown': markdown});
-
-  Future<PhoneSkill> importSkillMarkdown(String markdown) =>
-      _skill('skills.importMarkdown', PhoneSkill.fromMap, {'markdown': markdown});
-
-  Future<bool> setSkillLearning(bool on) => _skill('skills.setLearn', (reply) => reply['learn'] as bool, {'on': on});
-
-  Future<PhoneSkill> acceptSkill(String draftId, {PhoneSkillSections? edited, String? acceptedFingerprint}) =>
-      _skill('skills.accept', PhoneSkill.fromMap, {
-        'draftId': draftId, 'edited': ?edited?.toMap(), 'acceptedFingerprint': ?acceptedFingerprint,
-      });
-
-  Future<void> discardSkill(String draftId) => _skill<void>('skills.discard', (_) {}, {'draftId': draftId});
-
-  Future<PhoneSkill> saveSkill(String name, {String? display, String? description, String? whenToUse,
-      PhoneSkillSections? sections, Map<String, String>? sectionEdits}) => _skill('skills.save', PhoneSkill.fromMap, {
-    'name': name, 'display': ?display, 'description': ?description, 'whenToUse': ?whenToUse,
-    'sections': ?sections?.toMap(), 'sectionEdits': ?sectionEdits,
-  });
-
-  Future<PhoneSkill> setSkillEnabled(String name, bool on) =>
-      _skill('skills.setEnabled', PhoneSkill.fromMap, {'name': name, 'on': on});
-
-  Future<PhoneSkill> restoreSkill(String name, {int? expectedVersion}) => _skill('skills.restore', PhoneSkill.fromMap, {
-    'name': name, 'expectedVersion': ?expectedVersion,
-  });
-
-  Future<PhoneSkill> removeScript(String name) => _skill('skills.removeScript', PhoneSkill.fromMap, {'name': name});
-
-  Future<PhoneSkill> renameScriptParameter(String name, String parameter, String newName, {SkillWireMap? expectedTarget}) =>
-      _skill('skills.renameScriptParameter', PhoneSkill.fromMap, {
-        'name': name, 'parameter': parameter, 'newName': newName, 'expectedTarget': ?expectedTarget,
-      });
-
-  Future<void> deleteSkill(String name) => _skill<void>('skills.delete', (_) {}, {'name': name});
-
-  Future<T> _skill<T>(String method, T Function(SkillWireMap) parse, [Map<String, Object?>? args]) async {
-    try {
-      final reply = await _methods.invokeMapMethod<Object?, Object?>(method, args);
-      if (reply == null) throw const PhoneSkillException('unavailable', 'Empty native response.');
-      if (reply['error'] case final String code) {
-        throw PhoneSkillException(code, reply['detail'] as String? ?? '',
-            acceptedFingerprint: reply['acceptedFingerprint'] as String?);
-      }
-      return parse(reply);
-    } on MissingPluginException {
-      throw const PhoneSkillException('unavailable', 'Phone skills are unavailable.');
-    } on PlatformException {
-      throw const PhoneSkillException('unavailable', 'Phone skills are unavailable.');
-    } on FormatException {
-      throw const PhoneSkillException('invalid', 'Invalid native skill response.');
-    } on TypeError {
-      throw const PhoneSkillException('invalid', 'Invalid native skill response.');
-    }
-  }
-
-  Future<PhoneSkillReplayInspection> inspectSkillReplay(String skillId) async {
-    try {
-      return PhoneSkillReplayInspection.parse(await _methods.invokeMapMethod<Object?, Object?>(
-        'inspectSkillReplay', {'skillId': skillId}));
-    } on MissingPluginException {
-      return const PhoneSkillReplayInspection.unavailable();
-    } on PlatformException {
-      return const PhoneSkillReplayInspection.unavailable();
-    }
-  }
-
-  Future<PhoneSkillReplayReady?> prepareSkillReplay({required String skillId, required String revision,
-    required String sessionId, required PhoneSkillReplayApp app}) async {
-    try {
-      return PhoneSkillReplayReady.parse(await _methods.invokeMapMethod<Object?, Object?>(
-        'prepareSkillReplay', {'skillId': skillId, 'revision': revision, 'sessionId': sessionId,
-          'parameters': {'appSlots': {'app1': {'packageName': app.packageName, 'uid': app.uid}}, 'values': <String, Object?>{}}}));
-    } on MissingPluginException {
-      return null;
-    } on PlatformException {
-      return null;
-    }
-  }
-
-  Future<bool> discardSkillReplay(String invocation) async {
-    try {
-      final reply = await _methods.invokeMapMethod<Object?, Object?>('discardSkillReplay', {'invocation': invocation});
-      return reply?['kind'] == 'discarded';
-    } on MissingPluginException {
-      return false;
-    } on PlatformException {
-      return false;
-    }
   }
 
   Future<bool> openAccessibilitySettings() => _bool('openAccessibilitySettings');
@@ -1608,11 +1521,9 @@ class PhoneChannel {
 
   Future<bool> setPolicies(PhonePolicies policies) => _bool('setPolicies', policies.toWire());
 
-  Future<bool> setLocalOcrEnabled(bool enabled) =>
-      _bool('setPolicies', {'localOcrEnabled': enabled});
+  Future<bool> setLocalOcrEnabled(bool enabled) => _bool('setPolicies', {'localOcrEnabled': enabled});
 
-  Future<bool> setAutoDismissEnabled(bool enabled) =>
-      _bool('setPolicies', {'autoDismissEnabled': enabled});
+  Future<bool> setAutoDismissEnabled(bool enabled) => _bool('setPolicies', {'autoDismissEnabled': enabled});
 
   /// Lifts or restores one hard rule, and nothing else (`setPolicies` keeps
   /// what it isn't sent).
@@ -1645,12 +1556,6 @@ class PhoneChannel {
       return null;
     }
   }
-
-  Future<bool> localTurnStarted(int launch, String sessionId) =>
-      _bool('localTurnStarted', {'launch': launch, 'sessionId': sessionId});
-
-  Future<bool> localSessionRemoved(int launch, String sessionId) =>
-      _bool('localSessionRemoved', {'launch': launch, 'sessionId': sessionId});
 
   Future<bool> retryTaskCleanup(int taskId) => _bool('retryTaskCleanup', {'taskId': taskId});
 
@@ -1764,18 +1669,6 @@ class PhoneChannel {
     }
   }
 
-  /// What DSH last said in [sessionId], the conversation driving the phone, for
-  /// the island's card (null forgets it). Best effort: an older native side ignores it.
-  Future<void> setPhoneThought(String sessionId, String? text) async {
-    try {
-      await _methods.invokeMethod<bool>('setPhoneThought', {'sessionId': sessionId, 'text': text});
-    } on MissingPluginException {
-      // An older native module shows no thoughts.
-    } on PlatformException {
-      // Nothing to show then.
-    }
-  }
-
   Future<PhoneOverlayPrefs?> _overlay(String method, [Object? args]) async {
     try {
       final map = await _methods.invokeMapMethod<Object?, Object?>(method, args);
@@ -1790,7 +1683,15 @@ class PhoneChannel {
   /// The turn that drove the phone ended: closes the overlay and ends the
   /// task; with [reopen], brings the app forward on [sessionId] (just the app
   /// when null) if it is in the background, and says whether it came up.
-  Future<PhoneFinish> finishTask({required int taskId, String? sessionId, String? host, bool reopen = false, String? runId, int? generation, bool appOnly = false}) async {
+  Future<PhoneFinish> finishTask({
+    required int taskId,
+    String? sessionId,
+    String? host,
+    bool reopen = false,
+    String? runId,
+    int? generation,
+    bool appOnly = false,
+  }) async {
     try {
       final map = await _methods.invokeMapMethod<Object?, Object?>('finishTask', {
         'taskId': taskId,
