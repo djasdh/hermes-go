@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hermes_go/phone/phone_panel.dart';
+import 'package:hermes_go/ui/phone/phone_panel.dart';
 
 import 'support.dart';
 

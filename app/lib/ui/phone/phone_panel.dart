@@ -3,8 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../l10n/l10n.dart';
-import 'phone_channel.dart';
+import '../../l10n/l10n.dart';
+import '../../phone/phone_channel.dart';
 
 /// 直接连接 Android 宿主，授权、连接和停止都由本机用户发起。
 class PhonePanel extends StatefulWidget {

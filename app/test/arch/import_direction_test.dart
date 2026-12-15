@@ -1,29 +1,13 @@
-// Dependency direction in lib/: ui/ may import anything; nothing outside ui/
-// imports ui/ (the entry points main.dart and app.dart aside). The edges that
-// predate this guard are listed below. The list only shrinks: remove an edge
-// here when the import goes away, never add one — put the shared type or
-// function outside ui/ instead (docs/architecture.md, 目录).
-//
-// `cd app && dart run tool/import_graph.dart --edges` prints the current edges.
+// 只有应用入口能从基础层引入 UI。用 dart run tool/import_graph.dart --edges 检查依赖。
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../tool/import_graph.dart';
 
-const _allowed = <String>{};
-
 void main() {
-  final edges = nonUiToUiEdges(scanLib(Directory('lib'))).toSet();
-
   test('nothing outside ui/ starts importing ui/', () {
-    final added = edges.difference(_allowed).toList()..sort();
-    expect(added, isEmpty, reason: 'New imports of ui/ from outside it; move what they use out of ui/ instead.');
-  });
-
-  test('the allowlist names only edges that still exist', () {
-    final gone = _allowed.difference(edges).toList()..sort();
-    expect(gone, isEmpty, reason: 'These imports are gone; delete them from _allowed.');
+    expect(nonUiToUiEdges(scanLib(Directory('lib'))), isEmpty);
   });
 
   test('the scanner finds relative, package, conditional and export edges', () {
