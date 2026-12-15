@@ -101,7 +101,7 @@ class BorderBeam extends StatefulWidget {
 }
 
 class _BorderBeamState extends State<BorderBeam> with SingleTickerProviderStateMixin {
-  late final Ticker _ticker = createTicker(_tick);
+  late final Ticker _ticker;
   final _frame = BeamFrame();
 
   /// Seconds on the beam clock; the ticker restarts from zero, so it adds to
@@ -121,6 +121,12 @@ class _BorderBeamState extends State<BorderBeam> with SingleTickerProviderStateM
   BeamPainter? _under;
   Color? _seed;
   BeamPalette? _seedPalette;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = createTicker(_tick);
+  }
 
   @override
   void didChangeDependencies() {

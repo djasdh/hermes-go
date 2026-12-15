@@ -122,9 +122,15 @@ class ThinkingOrb extends StatefulWidget {
 class _ThinkingOrbState extends State<ThinkingOrb> with SingleTickerProviderStateMixin {
   final _clock = _OrbClock();
   final _frame = OrbFrame();
-  late final Ticker _ticker = createTicker((_) => _clock.tick());
+  late final Ticker _ticker;
   bool _reduced = false;
   double? _frozen;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = createTicker((_) => _clock.tick());
+  }
 
   @override
   void didChangeDependencies() {

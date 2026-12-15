@@ -181,12 +181,18 @@ class _VoiceBeamState extends State<VoiceBeam> with SingleTickerProviderStateMix
   final _engine = VoiceGlowEngine();
   final _renderer = VoiceGlowRenderer();
   final _repaint = _Repaint();
-  late final Ticker _ticker = createTicker(_tick);
+  late final Ticker _ticker;
   late VoiceGlowConfig _config;
   Duration? _last;
   bool _reduced = false;
   ValueListenable<double>? _levelHeard;
   ValueListenable<VoiceBeamMotion>? _motionHeard;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = createTicker(_tick);
+  }
 
   @override
   void didChangeDependencies() {

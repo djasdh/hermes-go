@@ -184,11 +184,7 @@ class ExpandableToolbar extends StatefulWidget {
 }
 
 class _ExpandableToolbarState extends State<ExpandableToolbar> with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: AppMotion.standard,
-    value: widget.expanded ? 1 : 0,
-  )..addStatusListener(_onStatus);
+  late final AnimationController _controller;
 
   final Object _ownTapGroup = Object();
   Widget? _heldPanel;
@@ -247,6 +243,11 @@ class _ExpandableToolbarState extends State<ExpandableToolbar> with SingleTicker
   @override
   void initState() {
     super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: AppMotion.standard,
+      value: widget.expanded ? 1 : 0,
+    )..addStatusListener(_onStatus);
     if (widget.expanded && widget.panel != null) {
       _heldPanel = widget.panel;
       _heldKey = widget.panelKey;

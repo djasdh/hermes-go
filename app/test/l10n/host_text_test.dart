@@ -1,5 +1,5 @@
-import 'package:dsh_app/l10n/host_text.dart';
-import 'package:dsh_app/l10n/l10n.dart';
+import 'package:hermes_go/l10n/host_text.dart';
+import 'package:hermes_go/l10n/l10n.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

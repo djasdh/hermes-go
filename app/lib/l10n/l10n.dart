@@ -1,21 +1,17 @@
 // The one import for UI text: `import '../../l10n/l10n.dart';`
 //
-//  - In widgets: `context.l10n.chatComposerHint`.
+//  - In widgets: `context.l10n.commonCancel`.
 //  - Without a BuildContext (state, services, error mapping): `appL10n.xxx`,
 //    which always follows the language the app is showing.
 //
 // Strings live in lib/l10n/parts/<area>_{zh,en}.arb; tool/l10n_merge.py
 // merges them and regenerates lib/l10n/gen/.
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/widgets.dart';
 
 import 'gen/app_localizations.dart';
 
 export 'gen/app_localizations.dart';
-
-/// Some things are called something else on iOS: 「文件」, not 「下载」.
-bool get wordsForIos => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
 /// The language the app shows: what [AppLocale.resolve] picked from the
 /// user's choice and the system languages.
@@ -24,7 +20,7 @@ abstract final class AppLocale {
   static const en = Locale('en');
 
   /// Locales MaterialApp offers. zh_CN (not bare zh) keeps CJK glyphs
-  /// Chinese on non-Chinese systems (typography.dart「汉字字形」).
+  /// Chinese on non-Chinese systems.
   static const supported = [zhCN, en];
 
   static Locale _locale = zhCN;

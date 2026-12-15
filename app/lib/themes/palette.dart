@@ -33,7 +33,7 @@ import 'surfaces.dart';
 /// 这些常量;暮紫 tertiary 和错误色是语义色,不随配色转。
 abstract final class DshPalette {
   // ══ 浅色:晨雾 ══════════════════════════════════════════
-  /// 页面渐变顶 · 晨雾蓝(与 DSH 官方 deepseek-50 同族)。
+  /// 页面渐变顶 · 晨雾蓝。
   static const mistTop = Color(0xFFEBF1FE);
 
   /// 页面渐变底 · 近白微紫。

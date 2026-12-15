@@ -93,7 +93,7 @@ abstract class MetalState<T extends StatefulWidget> extends State<T> with Single
 
   final repaint = _Repaint();
   final shading = MetalShading();
-  late final Ticker _ticker = createTicker(_tick);
+  late final Ticker _ticker;
   Duration _last = Duration.zero;
 
   /// Animation time since mount, ms. Holds while paused or under reduced motion.
@@ -118,6 +118,7 @@ abstract class MetalState<T extends StatefulWidget> extends State<T> with Single
   @override
   void initState() {
     super.initState();
+    _ticker = createTicker(_tick);
     MetalShader.load().then((program) {
       if (!mounted || program == null) return;
       setState(() => shading.shader = program.fragmentShader());

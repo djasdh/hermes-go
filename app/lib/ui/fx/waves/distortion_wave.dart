@@ -72,8 +72,7 @@ class DistortionWave extends StatefulWidget {
 }
 
 class _DistortionWaveState extends State<DistortionWave> with SingleTickerProviderStateMixin {
-  late final _controller = AnimationController(vsync: this, value: widget.isRevealed ? 1 : 0)
-    ..addStatusListener((_) => setState(() {}));
+  late final AnimationController _controller;
   WavePrograms? _programs = WavePrograms.ready;
   Offset? _heldFocus;
   var _atRest = true;
@@ -82,6 +81,8 @@ class _DistortionWaveState extends State<DistortionWave> with SingleTickerProvid
   @override
   void initState() {
     super.initState();
+    _controller = AnimationController(vsync: this, value: widget.isRevealed ? 1 : 0)
+      ..addStatusListener((_) => setState(() {}));
     if (_programs == null) {
       unawaited(
         WavePrograms.load().then((programs) {

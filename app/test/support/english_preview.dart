@@ -1,27 +1,27 @@
-// English preview runs of the existing golden tests (i18n checks):
+// English preview runs of the golden tests (i18n checks):
 //
-//   DSH_TEST_LANG=en DSH_TEST_GOLDEN_OUT=/abs/dir flutter test test/settings
+//   HERMES_TEST_LANG=en HERMES_TEST_GOLDEN_OUT=/abs/dir flutter test ...
 //
-// switches appL10n to English and sends every golden to DSH_TEST_GOLDEN_OUT
+// switches appL10n to English and sends every golden to HERMES_TEST_GOLDEN_OUT
 // (<test dir>/<golden name>) instead of comparing it: the committed Chinese
 // goldens are never read or written. Without the variables nothing changes.
 
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:dsh_app/l10n/l10n.dart';
-import 'package:dsh_app/state/locale_state.dart';
+import 'package:hermes_go/l10n/l10n.dart';
+import 'package:hermes_go/state/locale_state.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// True when this run renders English previews.
-bool get englishPreview => Platform.environment['DSH_TEST_LANG'] == 'en';
+bool get englishPreview => Platform.environment['HERMES_TEST_LANG'] == 'en';
 
 void setUpEnglishPreview() {
   if (!englishPreview) return;
   AppLanguageController.initial = AppLanguage.en;
   AppLocale.use(AppLocale.en);
-  final out = Platform.environment['DSH_TEST_GOLDEN_OUT'];
+  final out = Platform.environment['HERMES_TEST_GOLDEN_OUT'];
   final current = goldenFileComparator;
   if (out != null && current is LocalFileComparator) {
     goldenFileComparator = _PreviewComparator(Directory(out), current.basedir);

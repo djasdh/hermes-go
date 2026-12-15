@@ -22,27 +22,14 @@ def cli(script, *args, encoding):
 
 
 class ConsoleEncodingTest(unittest.TestCase):
-    def test_chinese_and_marks_pass_through_a_legacy_pipe(self):
+    def test_marks_and_chinese_pass_through_a_legacy_pipe(self):
         for encoding in LEGACY:
-            for name, arg in (('l10n_merge.py', '--check'), ('guide_sync.py', '--help')):
-                with self.subTest(encoding=encoding, script=name):
-                    code, out, err = cli(TOOLS / name, arg, encoding=encoding)
+            for arg in ('--check', '--help'):
+                with self.subTest(encoding=encoding, arg=arg):
+                    code, out, err = cli(TOOLS / 'l10n_merge.py', arg, encoding=encoding)
                     self.assertEqual(code, 0, err)
                     self.assertEqual(err, '')
-
-    def test_guide_error_is_utf8_on_stderr(self):
-        with tempfile.TemporaryDirectory() as temp:
-            repo = Path(temp) / '中文仓库'
-            for encoding in LEGACY:
-                with self.subTest(encoding=encoding):
-                    code, out, err = cli(
-                        TOOLS / 'guide_sync.py', '--check', '--repo', str(repo),
-                        encoding=encoding,
-                    )
-                    self.assertEqual(code, 1)
-                    self.assertEqual(out, '')
-                    self.assertIn(str(repo), err)
-                    self.assertIn('missing SKILL.md', err)
+                    self.assertIn('✓' if arg == '--check' else 'usage:', out)
 
     def test_a_failed_l10n_check_still_fails_and_writes_nothing(self):
         with tempfile.TemporaryDirectory() as temp:

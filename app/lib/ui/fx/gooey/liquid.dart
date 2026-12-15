@@ -81,8 +81,15 @@ class Liquid extends StatefulWidget {
 }
 
 class _LiquidState extends State<Liquid> with SingleTickerProviderStateMixin {
-  late final Ticker _ticker = createTicker(_tick);
-  late final LiquidEngine _engine = LiquidEngine(onActive: _wake);
+  late final Ticker _ticker;
+  late final LiquidEngine _engine;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = createTicker(_tick);
+    _engine = LiquidEngine(onActive: _wake);
+  }
 
   // Called from the group's paint when a body starts moving.
   void _wake() {

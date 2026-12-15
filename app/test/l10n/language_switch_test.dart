@@ -1,26 +1,14 @@
-// Switching 设置 → 语言 in the running app: everything on screen follows at
+// Switching the language in the running app: everything on screen follows at
 // once, also text read through appL10n (no BuildContext dependency), and the
-// choice is stored for the next launch and for the native side.
+// choice is stored for the next launch.
 
-import 'package:dsh_app/app.dart';
-import 'package:dsh_app/l10n/l10n.dart';
-import 'package:dsh_app/state/appearance_state.dart';
-import 'package:dsh_app/state/locale_state.dart';
-import 'package:dsh_app/state/settings_state.dart';
-import 'package:dsh_app/ui/settings/language_tile.dart';
+import 'package:hermes_go/app.dart';
+import 'package:hermes_go/l10n/l10n.dart';
+import 'package:hermes_go/state/locale_state.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
-import '../shell/golden_harness.dart' show FakeSettings;
-
-class _NoWallpaper extends DynamicColorChannel {
-  const _NoWallpaper();
-
-  @override
-  Future<Color?> wallpaperAccent() async => null;
-}
 
 /// Reads appL10n in build: nothing tells it the language changed.
 class _Plain extends StatelessWidget {
@@ -30,12 +18,25 @@ class _Plain extends StatelessWidget {
   Widget build(BuildContext context) => Text('plain ${appL10n.commonCancel}');
 }
 
-class _Page extends StatelessWidget {
+class _Page extends ConsumerWidget {
   const _Page();
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: Column(children: [Text('ctx ${context.l10n.commonCancel}'), const _Plain(), const LanguageSettingsTile()]),
+  Widget build(BuildContext context, WidgetRef ref) => Scaffold(
+    body: Column(
+      children: [
+        Text('ctx ${context.l10n.commonCancel}'),
+        const _Plain(),
+        TextButton(
+          onPressed: () => ref.read(appLanguageProvider.notifier).set(AppLanguage.en),
+          child: const Text('English'),
+        ),
+        TextButton(
+          onPressed: () => ref.read(appLanguageProvider.notifier).set(AppLanguage.zh),
+          child: const Text('简体中文'),
+        ),
+      ],
+    ),
   );
 }
 
@@ -46,18 +47,10 @@ void main() {
   });
 
   Future<ProviderContainer> pump(WidgetTester tester) async {
-    final container = ProviderContainer(
-      overrides: [
-        settingsProvider.overrideWith(() => FakeSettings(const AppSettings(loaded: true))),
-        dynamicColorChannelProvider.overrideWithValue(const _NoWallpaper()),
-      ],
-    );
+    final container = ProviderContainer();
     addTearDown(container.dispose);
     await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const DshApp(home: _Page()),
-      ),
+      UncontrolledProviderScope(container: container, child: const HermesApp(home: _Page())),
     );
     await tester.pumpAndSettle();
     return container;
@@ -73,7 +66,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('ctx Cancel'), findsOneWidget);
     expect(find.text('plain Cancel'), findsOneWidget);
-    expect(find.text('Language'), findsOneWidget);
     expect(AppLocale.current, AppLocale.en);
     expect(Localizations.localeOf(tester.element(find.byType(_Page))), AppLocale.en);
     final prefs = await SharedPreferences.getInstance();

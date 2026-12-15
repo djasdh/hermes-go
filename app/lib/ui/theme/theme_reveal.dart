@@ -45,8 +45,8 @@ class _ThemeRevealHostState extends State<ThemeRevealHost> with SingleTickerProv
   static const _maxWaitFrames = 8;
 
   final _boundary = GlobalKey();
-  late final AnimationController _progress = AnimationController(vsync: this, duration: _duration);
-  late final Animation<double> _hole = CurvedAnimation(parent: _progress, curve: _curve);
+  late final AnimationController _progress;
+  late final Animation<double> _hole;
 
   ui.Image? _image;
   double _pixelRatio = 1;
@@ -54,6 +54,13 @@ class _ThemeRevealHostState extends State<ThemeRevealHost> with SingleTickerProv
 
   /// 最新一次切换。连着点时,旧的那次看到自己不是最新就不再收尾。
   int _run = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _progress = AnimationController(vsync: this, duration: _duration);
+    _hole = CurvedAnimation(parent: _progress, curve: _curve);
+  }
 
   @override
   void dispose() {

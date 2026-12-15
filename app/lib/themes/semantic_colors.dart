@@ -7,7 +7,7 @@ import 'package:flutter/material.dart';
 import 'accent.dart';
 import 'palette.dart';
 
-/// DSH 工具调用的视觉类别。名字 → 类别的映射在 `common/tool_glyph.dart`。
+/// 工具调用的视觉类别。
 enum ToolTone {
   /// bash / pwsh / job_*:终端。
   terminal,

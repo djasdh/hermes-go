@@ -2,7 +2,7 @@
 
 import 'dart:ui' as ui;
 
-import 'package:dsh_app/ui/fx/gooey/gooey.dart';
+import 'package:hermes_go/ui/fx/gooey/gooey.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
