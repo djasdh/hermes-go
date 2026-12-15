@@ -5,12 +5,7 @@ import 'package:hermes_go/live/live.dart';
 typedef Json = Map<String, dynamic>;
 
 Json _frame(String type, Json payload, Object? epoch, Object? generation) {
-  final frame = <String, dynamic>{
-    'type': type,
-    'session_id': 'chat',
-    'admission_id': 'a',
-    'payload': payload,
-  };
+  final frame = <String, dynamic>{'type': type, 'session_id': 'chat', 'admission_id': 'a', 'payload': payload};
   if (epoch != null) {
     frame['authority_epoch'] = epoch;
   }
@@ -75,17 +70,15 @@ void main() {
     expect(call.busy, isTrue);
 
     // 顶层无印记，仅 payload 携带比当前轮更旧的 generation。
-    call.onGatewayEvent(_frame('session.info', <String, dynamic>{
-      'running': false,
-      'execution_generation': 0,
-    }, null, null));
+    call.onGatewayEvent(
+      _frame('session.info', <String, dynamic>{'running': false, 'execution_generation': 0}, null, null),
+    );
     expect(call.busy, isTrue, reason: 'generation 倒退的 idle 快照不得结束当前轮');
 
     // 同 epoch、generation 不倒退的 idle 仍可正常结束当前轮。
-    call.onGatewayEvent(_frame('session.info', <String, dynamic>{
-      'running': false,
-      'execution_generation': 1,
-    }, null, null));
+    call.onGatewayEvent(
+      _frame('session.info', <String, dynamic>{'running': false, 'execution_generation': 1}, null, null),
+    );
     expect(call.busy, isFalse);
   });
 
@@ -105,5 +98,16 @@ void main() {
       'payload': <String, dynamic>{'running': false, 'execution_generation': 1},
     });
     expect(call.busy, isTrue, reason: '无 generation 的 admission-only 帧不是生命周期帧');
+  });
+
+  test('无印记的输出帧不应被 authority fence 丢弃', () async {
+    final sent = <Json>[];
+    final call = await _openCall(sent);
+    addTearDown(call.dispose);
+
+    call.onGatewayEvent(_frame('message.start', <String, dynamic>{}, 2, 1));
+    // 上游 execution-authority.ts:87-88：无印记的非生命周期帧直接放行。
+    call.onGatewayEvent(_frame('message.delta', <String, dynamic>{'text': 'Hello '}, null, null));
+    expect(call.pendingResponseText, 'Hello ');
   });
 }
