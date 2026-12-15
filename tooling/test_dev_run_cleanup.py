@@ -86,12 +86,12 @@ class Entry:
         self.gates = {name: list(os.pipe()) for name in ("sleep", "flutter", "stop", "launch")}
         self.trace = (self.root / "trace.txt").open("w+", encoding="utf-8")
         environment = dict(os.environ, PATH=str(binary), DEV_RUN_CLEANUP_ROOT=str(self.root),
-                           DSH_ANDROID_TOOLS=str(self.root / "no-sdk"),
-                           DSH_FLUTTER=str(self.root / "no-flutter"),
+                           HERMES_ANDROID_TOOLS=str(self.root / "no-sdk"),
+                           HERMES_FLUTTER=str(self.root / "no-flutter"),
                            BASH_XTRACEFD=str(self.trace.fileno()),
                            DEV_RUN_EVENTS=str(self.events_write),
                            DEV_RUN_GATES=json.dumps({name: pair[0] for name, pair in self.gates.items()}))
-        for name in ("BASH_ENV", "ENV", "WINDIR", "DSH_ATTACH_WAIT"):
+        for name in ("BASH_ENV", "ENV", "WINDIR", "HERMES_ATTACH_WAIT"):
             environment.pop(name, None)
         self.process = subprocess.Popen(
             [shutil.which("bash"), "-x", str(script), "--attach", "-s", "fixture"],

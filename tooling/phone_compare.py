@@ -1,13 +1,51 @@
 #!/usr/bin/env python3
-"""Compare phone benchmark counters or bounded native exports; standard library only."""
+"""Compare phone operation counters or bounded native exports; standard library only."""
 import argparse
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
+import json
 from pathlib import Path
 import re
 import sys
 
-from phone_eval import Invalid, MAX_FILE, METRICS, identifier, integer, parse, require
+MAX_FILE = 16 * 1024 * 1024
+METRICS = ("model_calls", "input_tokens", "output_tokens", "cached_input_tokens", "misoperations", "main_interruptions")
+ID = re.compile(r"[a-z][a-z0-9-]{0,63}\Z")
+
+
+class Invalid(ValueError):
+    """Messages are fixed codes, never untrusted input."""
+
+
+def require(condition, code):
+    if not condition:
+        raise Invalid(code)
+
+
+def integer(value):
+    return type(value) is int and 0 <= value <= 2**53 - 1
+
+
+def identifier(value):
+    return isinstance(value, str) and ID.fullmatch(value) is not None
+
+
+def pairs(items):
+    result = {}
+    for key, value in items:
+        require(key not in result, "duplicate_key")
+        result[key] = value
+    return result
+
+
+def parse(data):
+    def nonfinite(_):
+        raise Invalid("nonfinite_number")
+    try:
+        return json.loads(data, object_pairs_hook=pairs, parse_constant=nonfinite)
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+        raise Invalid("invalid_json") from None
+
 
 BENCHMARK_METRICS = ("model_calls", "screen_reads", "wait_ms", "output_chars", "user_wait_ms", "elapsed_ms", "confirmations")
 BENCHMARK_EXTRA = ("capture_nodes", "dispatches", "handoffs", "ocr_calls", "events", "wait_events", "noise_events")
@@ -167,7 +205,7 @@ def render(rows, kind, output_format="markdown"):
                           "\t".join(columns), *("\t".join(row) for row in cells)]) + "\n"
     scope = {"benchmark": "合成设备基准；model_calls 是脚本轮次，耗时来自假时钟。",
              "events": "合成设备事件；按场景起点的 1000ms 虚拟时间桶及类型对齐。缺桶不推零。",
-             "native": "原生任务窗口（native_task）；不代表完整评测题耗时。"}[kind]
+             "native": "原生任务窗口（native_task）；不代表完整任务耗时。"}[kind]
     return "\n".join(["# 手机操控计数对比", "", scope,
                       "差值为 after − before；减少显示负数。unknown 是证据不足，missing 是该侧没有场景；基数为零时百分比未知。",
                       "这些差值不证明任务成功、安全或真机提速。", "",
@@ -176,10 +214,10 @@ def render(rows, kind, output_format="markdown"):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="对比两份手机基准 TSV 或两份原生任务 JSON，未知值不按零计算。")
+    parser = argparse.ArgumentParser(description="对比两份手机计数 TSV 或两份原生任务 JSON，未知值不按零计算。")
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
-    parser.add_argument("--scenario", help="两份原生 JSON 的显示标签；不验证它们来自同一道评测题")
+    parser.add_argument("--scenario", help="两份原生 JSON 的显示标签；不验证它们来自同一任务")
     parser.add_argument("--format", choices=("markdown", "tsv"), default="markdown")
     parser.add_argument("--output", type=Path, help="保存表格；默认输出到 stdout")
     args = parser.parse_args(argv)

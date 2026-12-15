@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Installs the Android build toolchain for dsh-app into $DEV_ROOT (user-level, no sudo):
-# Temurin JDK 17, Flutter stable, Android SDK (cmdline-tools, platform, build-tools, NDK,
-# emulator + x86_64 system image). Re-runnable: finished steps are skipped.
+# Installs the Android build toolchain for Hermes Go into $HERMES_DEV_ROOT (user-level, no sudo):
+# Temurin JDK 17, Flutter 3.44.8 (Dart 3.12.2), Android SDK (cmdline-tools, platform,
+# build-tools, NDK, emulator + x86_64 system image). Re-runnable: finished steps are skipped.
 set -euo pipefail
 
-DEV_ROOT="${DEV_ROOT:-$HOME/dev}"
+DEV_ROOT="${HERMES_DEV_ROOT:-$HOME/dev}"
 [[ $DEV_ROOT == /* ]] || DEV_ROOT="$PWD/$DEV_ROOT"
-FLUTTER_VERSION="${FLUTTER_VERSION:-3.47.7}"
-FLUTTER_SHA256="${FLUTTER_SHA256:-af7455f540df951184c7953fbe3cf884766e7541dacf8571f9f582db03dd6230}"
-CMDLINE_TOOLS_BUILD="${CMDLINE_TOOLS_BUILD:-13114758}"
-SYSTEM_IMAGE="${SYSTEM_IMAGE:-system-images;android-35;google_apis;x86_64}"
+FLUTTER_VERSION="${HERMES_FLUTTER_VERSION:-3.44.8}"
+FLUTTER_SHA256="${HERMES_FLUTTER_SHA256:-672089e001571a9fbb209a495c583580c0c6c73ef98999264ba07fa93ace332d}"
+CMDLINE_TOOLS_BUILD="${HERMES_CMDLINE_TOOLS_BUILD:-13114758}"
+SYSTEM_IMAGE="${HERMES_SYSTEM_IMAGE:-system-images;android-35;google_apis;x86_64}"
 
 JDK_DIR="$DEV_ROOT/jdk-17"
 FLUTTER_DIR="$DEV_ROOT/flutter"
@@ -31,7 +31,7 @@ download_cached() (
 )
 
 install_jdk() {
-  if [ -x "$JDK_DIR/bin/java" ] && [ ! -f "$JDK_DIR/.dsh-toolchain-incomplete" ]; then log "JDK present"; return; fi
+  if [ -x "$JDK_DIR/bin/java" ] && [ ! -f "$JDK_DIR/.hermes-toolchain-incomplete" ]; then log "JDK present"; return; fi
   local base="https://mirrors.tuna.tsinghua.edu.cn/Adoptium/17/jdk/x64/linux/"
   local name
   name=$(curl -fsSL "$base" | grep -oE 'OpenJDK17U-jdk_x64_linux_hotspot_[0-9._]+\.tar\.gz' | sort -uV | tail -1)
@@ -39,23 +39,23 @@ install_jdk() {
   log "JDK: $name"
   curl -fL --retry 3 -o "$DL/$name" "$base$name"
   mkdir -p "$JDK_DIR"
-  touch "$JDK_DIR/.dsh-toolchain-incomplete"
+  touch "$JDK_DIR/.hermes-toolchain-incomplete"
   tar -xzf "$DL/$name" -C "$JDK_DIR" --strip-components=1
   "$JDK_DIR/bin/java" -version
-  rm -f "$JDK_DIR/.dsh-toolchain-incomplete"
+  rm -f "$JDK_DIR/.hermes-toolchain-incomplete"
 }
 
 install_flutter() {
-  if [ -x "$FLUTTER_DIR/bin/flutter" ] && [ ! -f "$FLUTTER_DIR/.dsh-toolchain-incomplete" ]; then log "Flutter present"; return; fi
+  if [ -x "$FLUTTER_DIR/bin/flutter" ] && [ ! -f "$FLUTTER_DIR/.hermes-toolchain-incomplete" ]; then log "Flutter present"; return; fi
   local name="flutter_linux_${FLUTTER_VERSION}-stable.tar.xz"
   local url="https://storage.flutter-io.cn/flutter_infra_release/releases/stable/linux/$name"
   log "Flutter: $name"
   download_cached "$DL/$name" "$url"
   echo "$FLUTTER_SHA256  $DL/$name" | sha256sum -c -
   mkdir -p "$FLUTTER_DIR"
-  touch "$FLUTTER_DIR/.dsh-toolchain-incomplete"
+  touch "$FLUTTER_DIR/.hermes-toolchain-incomplete"
   tar -xJf "$DL/$name" -C "$DEV_ROOT"
-  rm -f "$FLUTTER_DIR/.dsh-toolchain-incomplete"
+  rm -f "$FLUTTER_DIR/.hermes-toolchain-incomplete"
 }
 
 install_cmdline_tools() {
@@ -101,7 +101,7 @@ yes | flutter doctor --android-licenses >/dev/null || true
 flutter doctor -v || true
 
 cat > "$(dirname "$0")/env.sh" <<EOF
-# Source this to get the dsh-app toolchain on PATH.
+# Source this to get the Hermes Go toolchain on PATH.
 export JAVA_HOME="$JDK_DIR"
 export ANDROID_HOME="$SDK_DIR"
 export ANDROID_SDK_ROOT="$SDK_DIR"

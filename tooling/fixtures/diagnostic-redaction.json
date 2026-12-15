@@ -5,7 +5,7 @@
     {
       "name": "launch query",
       "inputParts": [
-        "dsh web:",
+        "hermes:",
         " http://",
         "127.0.0.",
         "1:3080/?",
@@ -14,7 +14,7 @@
         "%2Fq"
       ],
       "expectedParts": [
-        "dsh web:",
+        "hermes:",
         " http://",
         "127.0.0.",
         "1:3080/?",
@@ -618,10 +618,10 @@
       "name": "Cookie header",
       "inputParts": [
         "Cookie: ",
-        "dsh_sess",
-        "ion=synt",
-        "hetic; P",
-        "ath=/"
+        "hermes_s",
+        "ession=s",
+        "ynthetic",
+        "; Path=/"
       ],
       "expectedParts": [
         "Cookie: ",
@@ -3357,17 +3357,18 @@
       ]
     },
     {
-      "name": "credential token name DSH_ACCESS_TOKEN",
+      "name": "credential token name HERMES_ACCESS_TOKEN",
       "inputParts": [
-        "DSH_ACCE",
-        "SS_TOKEN",
-        "=synthet",
-        "ic-value"
+        "HERMES_A",
+        "CCESS_TO",
+        "KEN=synt",
+        "hetic-va",
+        "lue"
       ],
       "expectedParts": [
-        "DSH_ACCE",
-        "SS_TOKEN",
-        "=•••"
+        "HERMES_A",
+        "CCESS_TO",
+        "KEN=•••"
       ]
     },
     {
