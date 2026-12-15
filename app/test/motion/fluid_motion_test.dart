@@ -261,4 +261,252 @@ void main() {
       expect(scales.last, 1);
     });
   });
+
+  group('the page underneath', () {
+    Widget home() => Builder(
+      builder: (context) => Scaffold(
+        key: const Key('below'),
+        body: TextButton(
+          onPressed: () =>
+              Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('page')))),
+          child: const Text('open'),
+        ),
+      ),
+    );
+
+    bool snapshotting(WidgetTester tester) {
+      final widgets = tester.widgetList<SnapshotWidget>(find.byType(SnapshotWidget, skipOffstage: false));
+      return widgets.any((widget) => widget.controller.allowSnapshotting);
+    }
+
+    testWidgets('is a snapshot only while it moves, on the fluid tier', (tester) async {
+      await tester.pumpWidget(shell(home(), fluid: true));
+      expect(snapshotting(tester), isFalse);
+      await tester.tap(find.text('open'));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(snapshotting(tester), isTrue);
+      await tester.pumpAndSettle();
+      expect(snapshotting(tester), isFalse, reason: 'a covered page holds no full-screen image');
+      tester.state<NavigatorState>(find.byType(Navigator)).pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(snapshotting(tester), isTrue);
+      await tester.pumpAndSettle();
+      expect(snapshotting(tester), isFalse);
+    });
+
+    testWidgets('is always live on the standard tier', (tester) async {
+      await tester.pumpWidget(shell(home(), fluid: false));
+      await tester.tap(find.text('open'));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(snapshotting(tester), isFalse);
+      await tester.pumpAndSettle();
+    });
+  });
+
+  group('ThemeRevealHost', () {
+    Widget app({required bool fluid, required ThemeMode start, required ThemeMode to}) {
+      var mode = start;
+      return StatefulBuilder(
+        builder: (context, setState) => shell(
+          Builder(
+            builder: (context) => Center(
+              child: TextButton(
+                onPressed: () => ThemeRevealHost.run(context, () async {
+                  // As the real setter: the new mode lands after a wait.
+                  await Future<void>.delayed(Duration.zero);
+                  setState(() => mode = to);
+                }),
+                child: const Text('switch'),
+              ),
+            ),
+          ),
+          fluid: fluid,
+          mode: mode,
+        ),
+      );
+    }
+
+    Finder overlay() => find.descendant(of: find.byType(ThemeRevealHost), matching: find.byType(IgnorePointer));
+
+    Future<void> pumpUntil(WidgetTester tester, bool Function() done) async {
+      for (var i = 0; i < 40 && !done(); i++) {
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+    }
+
+    testWidgets('going dark opens from the finger, then lets go of the screenshot', (tester) async {
+      await tester.pumpWidget(app(fluid: true, start: ThemeMode.light, to: ThemeMode.dark));
+      final before = overlay().evaluate().length;
+      await tester.tap(find.text('switch'));
+      await pumpUntil(tester, () => ThemeRevealHost.active);
+      expect(ThemeRevealHost.active, isTrue);
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(overlay().evaluate().length, before + 1);
+      expect(Theme.of(tester.element(find.text('switch'))).brightness, Brightness.dark, reason: 'new colours below');
+      await pumpUntil(tester, () => !ThemeRevealHost.active);
+      await tester.pumpAndSettle();
+      expect(ThemeRevealHost.active, isFalse);
+      expect(overlay().evaluate().length, before);
+    });
+
+    testWidgets('a change that fails takes the screenshot away again', (tester) async {
+      Object? caught;
+      await tester.pumpWidget(
+        shell(
+          Builder(
+            builder: (context) => Center(
+              child: TextButton(
+                onPressed: () async {
+                  try {
+                    await ThemeRevealHost.run(context, () async => throw StateError('no'));
+                  } catch (error) {
+                    caught = error;
+                  }
+                },
+                child: const Text('switch'),
+              ),
+            ),
+          ),
+          fluid: true,
+        ),
+      );
+      final before = overlay().evaluate().length;
+      await tester.tap(find.text('switch'));
+      await pumpUntil(tester, () => caught != null);
+      await tester.pump();
+      expect(caught, isStateError);
+      expect(ThemeRevealHost.active, isFalse);
+      expect(overlay().evaluate().length, before);
+    });
+
+    double hole(WidgetTester tester) {
+      final paint = tester.widget<CustomPaint>(
+        find.descendant(of: overlay().last, matching: find.byType(CustomPaint)).first,
+      );
+      return ((paint.painter! as dynamic).progress as Animation<double>).value;
+    }
+
+    /// One switch, with the new mode landing some frames after the change returns, as
+    /// Riverpod's settings do. Every frame from the tap on: the old colours stay fully
+    /// covered until the new ones are there, and then the reveal really plays.
+    Future<void> toggleAndCheck(WidgetTester tester, int base) async {
+      Brightness now() => Theme.of(tester.element(find.byType(ThemeRevealHost))).brightness;
+      bool covered() => overlay().evaluate().length > base;
+      final before = now();
+      await tester.tap(find.text('switch'));
+      var changed = false;
+      var moved = false;
+      for (var i = 0; i < 120; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if (!changed && now() != before) {
+          changed = true;
+          expect(covered(), isTrue, reason: 'the new colours must not show before the reveal');
+          expect(hole(tester), 0, reason: 'nor through a hole left by the last one');
+        }
+        if (covered() && hole(tester) > 0) {
+          expect(changed, isTrue, reason: 'no hole before there is something to reveal');
+          moved = true;
+        }
+        if (changed && !covered()) break;
+      }
+      expect(changed, isTrue, reason: 'the colours changed');
+      expect(moved, isTrue, reason: 'it played');
+      await tester.pumpAndSettle();
+      expect(ThemeRevealHost.active, isFalse);
+      expect(covered(), isFalse);
+      expect(Theme.of(tester.element(find.text('switch'))).brightness, now(), reason: 'the page ends up in it too');
+    }
+
+    Widget lateApp({required int late}) {
+      var mode = ThemeMode.light;
+      return StatefulBuilder(
+        builder: (context, setState) => shell(
+          Builder(
+            builder: (context) => Center(
+              child: TextButton(
+                onPressed: () => ThemeRevealHost.run(context, () async {
+                  final next = mode == ThemeMode.light ? ThemeMode.dark : ThemeMode.light;
+                  void land(int left) {
+                    if (left == 0) {
+                      setState(() => mode = next);
+                    } else {
+                      WidgetsBinding.instance.addPostFrameCallback((_) => land(left - 1));
+                      WidgetsBinding.instance.scheduleFrame();
+                    }
+                  }
+
+                  land(late);
+                }),
+                child: const Text('switch'),
+              ),
+            ),
+          ),
+          fluid: true,
+          mode: mode,
+        ),
+      );
+    }
+
+    for (final late in [0, 1, 3, 6]) {
+      testWidgets('every switch plays, covered until it starts (colours land $late frames late)', (tester) async {
+        await tester.pumpWidget(lateApp(late: late));
+        final base = overlay().evaluate().length;
+        for (var i = 0; i < 4; i++) {
+          await toggleAndCheck(tester, base);
+        }
+      });
+    }
+
+    testWidgets('switching again mid-reveal takes over and ends clean', (tester) async {
+      await tester.pumpWidget(lateApp(late: 1));
+      final before = overlay().evaluate().length;
+      await tester.tap(find.text('switch'));
+      await pumpUntil(tester, () => ThemeRevealHost.active);
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(hole(tester), greaterThan(0));
+      await tester.tap(find.text('switch'));
+      for (var i = 0; i < 80 && overlay().evaluate().length > before; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pumpAndSettle();
+      expect(ThemeRevealHost.active, isFalse);
+      expect(overlay().evaluate().length, before);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the same brightness has nothing to reveal', (tester) async {
+      await tester.pumpWidget(app(fluid: true, start: ThemeMode.light, to: ThemeMode.light));
+      final before = overlay().evaluate().length;
+      await tester.tap(find.text('switch'));
+      await pumpUntil(tester, () => ThemeRevealHost.active);
+      await pumpUntil(tester, () => !ThemeRevealHost.active);
+      await tester.pump();
+      expect(overlay().evaluate().length, before);
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('on the standard tier the change is all that happens', (tester) async {
+      await tester.pumpWidget(app(fluid: false, start: ThemeMode.light, to: ThemeMode.dark));
+      final before = overlay().evaluate().length;
+      await tester.tap(find.text('switch'));
+      await tester.pump();
+      expect(ThemeRevealHost.active, isFalse);
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.pumpAndSettle();
+      expect(ThemeRevealHost.active, isFalse);
+      expect(overlay().evaluate().length, before);
+      expect(Theme.of(tester.element(find.text('switch'))).brightness, Brightness.dark);
+    });
+  });
 }
