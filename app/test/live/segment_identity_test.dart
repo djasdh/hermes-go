@@ -41,7 +41,8 @@ void main() {
         'execution_generation': 1,
         'payload': payload,
       });
-      for (final op in (row['ops'] as List).cast<Json>()) {
+      final pendingTexts = (row['pendingTexts'] as List).cast<String>();
+      for (final (index, op) in (row['ops'] as List).cast<Json>().indexed) {
         if (op['kind'] == 'delta') {
           final payload = <String, dynamic>{'text': op['text']};
           if (op['turn_id'] != null) {
@@ -58,6 +59,9 @@ void main() {
             'already_streamed': op['already_streamed'],
           });
         }
+        // 终稿可能掩盖流式重复，complete 前先核对累积回复文本。
+        expect(call.pendingResponseText, pendingTexts[index],
+            reason: '${row['name']} 第 ${index + 1} 步的 pendingResponseText');
       }
       gateway('message.complete', <String, dynamic>{'text': row['finalText']});
 

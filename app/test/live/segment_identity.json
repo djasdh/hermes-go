@@ -31,7 +31,11 @@
         "World. "
       ],
       "seals": [],
-      "finalText": "Hello. \n\nWorld. ",
+      "pendingTexts": [
+        "Hello. ",
+        "Hello. World. "
+      ],
+      "finalText": "Hello. World. ",
       "commentary": [
         "Hello.",
         "World."
@@ -60,7 +64,11 @@
         ""
       ],
       "seals": [],
-      "finalText": "One. Two. \n\n",
+      "pendingTexts": [
+        "One. Two. ",
+        "One. Two. "
+      ],
+      "finalText": "One. Two. ",
       "commentary": [
         "One.",
         "Two."
@@ -89,7 +97,11 @@
         "Beta. "
       ],
       "seals": [],
-      "finalText": "Alpha. \n\nBeta. ",
+      "pendingTexts": [
+        "Alpha. ",
+        "Alpha. Beta. "
+      ],
+      "finalText": "Alpha. Beta. ",
       "commentary": [
         "Alpha.",
         "Beta."
@@ -118,6 +130,10 @@
         "Second. "
       ],
       "seals": [],
+      "pendingTexts": [
+        "First. ",
+        "First. \n\nSecond. "
+      ],
       "finalText": "First. \n\nSecond. ",
       "commentary": [
         "First.",
@@ -157,6 +173,11 @@
         true,
         false
       ],
+      "pendingTexts": [
+        "First. ",
+        "First. \n\nInterim. ",
+        "First. \n\nInterim. "
+      ],
       "finalText": "First. \n\nInterim. ",
       "commentary": [
         "First.",
@@ -180,10 +201,112 @@
         "Again. "
       ],
       "seals": [],
-      "finalText": "Plain. \n\nAgain. ",
+      "pendingTexts": [
+        "Plain. ",
+        "Plain. Again. "
+      ],
+      "finalText": "Plain. Again. ",
       "commentary": [
         "Plain.",
         "Again."
+      ]
+    },
+    {
+      "name": "同段连续增量不插入气泡换行",
+      "ops": [
+        {
+          "kind": "delta",
+          "turn_id": "t",
+          "segment": 0,
+          "offset": 0,
+          "text": "Hello "
+        },
+        {
+          "kind": "delta",
+          "turn_id": "t",
+          "segment": 0,
+          "offset": 6,
+          "text": "world. "
+        }
+      ],
+      "admitted": [
+        "Hello ",
+        "world. "
+      ],
+      "seals": [],
+      "pendingTexts": [
+        "Hello ",
+        "Hello world. "
+      ],
+      "finalText": "Hello world. ",
+      "commentary": [
+        "Hello world."
+      ]
+    },
+    {
+      "name": "词中切段跨越气泡",
+      "ops": [
+        {
+          "kind": "delta",
+          "turn_id": "t",
+          "segment": 0,
+          "offset": 0,
+          "text": "Interrup"
+        },
+        {
+          "kind": "delta",
+          "turn_id": "t",
+          "segment": 1,
+          "offset": 8,
+          "text": "ted. "
+        }
+      ],
+      "admitted": [
+        "Interrup",
+        "ted. "
+      ],
+      "seals": [],
+      "pendingTexts": [
+        "Interrup",
+        "Interrup\n\nted. "
+      ],
+      "finalText": "Interrup\n\nted. ",
+      "commentary": [
+        "Interrup.",
+        "ted."
+      ]
+    },
+    {
+      "name": "UTF-16 重叠包含代理对",
+      "ops": [
+        {
+          "kind": "delta",
+          "turn_id": "t",
+          "segment": 0,
+          "offset": 0,
+          "text": "Go 🚀 now. "
+        },
+        {
+          "kind": "delta",
+          "turn_id": "t",
+          "segment": 0,
+          "offset": 3,
+          "text": "🚀 now. Fast. "
+        }
+      ],
+      "admitted": [
+        "Go 🚀 now. ",
+        "Fast. "
+      ],
+      "seals": [],
+      "pendingTexts": [
+        "Go 🚀 now. ",
+        "Go 🚀 now. Fast. "
+      ],
+      "finalText": "Go 🚀 now. Fast. ",
+      "commentary": [
+        "Go now.",
+        "Fast."
       ]
     }
   ]
