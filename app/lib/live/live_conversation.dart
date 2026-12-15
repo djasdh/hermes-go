@@ -52,8 +52,6 @@ class _ActiveTurn {
     required this.submittedAt,
     this.admissionId,
     this.generation,
-    this.authorityEpoch,
-    this.authorityGeneration,
     this.busy = false,
     this.turnObserved = false,
   });
@@ -291,68 +289,80 @@ class LiveConversation {
     return generation == null ? null : (epoch: epoch, generation: generation);
   }
 
-  /// 按上游 SessionEvents 的权威印记隔离事件：带印记的帧必须属于当前 execution，
+  /// 按上游 SessionEvents 的权威印记隔离事件：印记由带印记的生命周期帧建立，
   /// 只有 session.info / message.start 能建立新 epoch，迟到的完成帧不能。
   bool _acceptAuthorityEvent(
     _ActiveTurn turn,
     String type,
     Map<String, dynamic> event,
     Map<String, dynamic> payload,
+    int? topGeneration,
     int? payloadGeneration,
   ) {
-    final currentEpoch = turn.authorityEpoch;
-    final currentGeneration = turn.authorityGeneration;
-    if (currentEpoch == null || currentGeneration == null) {
-      return true; // 回执无印记：保持未带 authority 的后端原有行为。
-    }
     const lifecycleTypes = <String>{'session.info', 'message.start', 'message.complete', 'message.error'};
     final stamp = _authorityStampOf(event) ?? (type == 'session.info' ? _authorityStampOf(payload) : null);
-    // 上游先判 lifecycle（execution-authority.ts:87-88）：无印记的输出帧
-    // （message.delta / tool.start 等）不受 authority fence 约束。
+    final currentEpoch = turn.authorityEpoch;
+    final currentGeneration = turn.authorityGeneration;
+
+    // 上游 execution-authority.ts:87-88：非 lifecycle 帧无印记时直接放行；
+    // 带印记时须跟随当前 execution，且它尚未终结。
     if (!lifecycleTypes.contains(type)) {
-      if (stamp == null) {
+      if (stamp == null || currentEpoch == null || currentGeneration == null) {
         return true;
       }
       if (turn.retiredAuthorityEpochs.contains(stamp.epoch)) {
         return false;
       }
-      // 带印记的输出帧只能跟随当前 execution，且它尚未终结。
       return stamp.epoch == currentEpoch && stamp.generation == currentGeneration && !turn.authorityTerminal;
     }
+
     if (stamp == null) {
-      // 对齐 acceptUnstampedLifecycle：带 epoch 却无 generation 的纯 admission 帧
-      // 不是生命周期帧；generation 倒退的 idle 快照不能结束当前轮。
+      // 对齐 acceptUnstampedLifecycle：纯 admission 帧不是生命周期；
+      // generation 倒退的 idle 快照不能结束当前轮。
       if (event.containsKey('authority_epoch') && event['admission_id'] is String) {
         return false;
+      }
+      if (currentEpoch == null || currentGeneration == null) {
+        // 印记尚未建立时保留旧 generation 隔离，避免无 epoch 的过期完成帧穿透。
+        final baseline = currentGeneration ?? turn.generation;
+        final seen = topGeneration ?? payloadGeneration;
+        return baseline == null || seen == null || seen >= baseline;
       }
       return type == 'session.info' &&
           payload['running'] != true &&
           payloadGeneration != null &&
           payloadGeneration >= currentGeneration;
     }
-    if (turn.retiredAuthorityEpochs.contains(stamp.epoch)) {
-      return false;
+
+    // 带印记的生命周期帧：对齐 fencedByPrevious，无 previous 时直接建立印记。
+    if (currentEpoch != null && currentGeneration != null) {
+      if (turn.retiredAuthorityEpochs.contains(stamp.epoch)) {
+        return false;
+      }
+      if (stamp.epoch == currentEpoch) {
+        if (stamp.generation < currentGeneration) {
+          return false;
+        }
+        if (stamp.generation == currentGeneration &&
+            turn.authorityTerminal &&
+            (type == 'message.start' || payload['running'] == true)) {
+          return false;
+        }
+      } else if (type != 'session.info' && type != 'message.start') {
+        return false; // 迟到的完成帧不能建立新 epoch。
+      }
+      if (currentEpoch != stamp.epoch) {
+        turn.retiredAuthorityEpochs.add(currentEpoch);
+      }
     }
-    if (stamp.epoch == currentEpoch) {
-      if (stamp.generation < currentGeneration) {
-        return false;
-      }
-      if (stamp.generation == currentGeneration &&
-          turn.authorityTerminal &&
-          (type == 'message.start' || payload['running'] == true)) {
-        return false;
-      }
-    } else {
-      if (type != 'session.info' && type != 'message.start') {
-        return false;
-      }
-      turn.retiredAuthorityEpochs.add(currentEpoch);
-      turn.authorityEpoch = stamp.epoch;
-    }
+
+    // 建立/更新印记；epoch 或 generation 改变时按上游重置 terminal。
+    final sameOwner = currentEpoch == stamp.epoch && currentGeneration == stamp.generation;
+    final carriedTerminal = turn.authorityTerminal;
+    turn.authorityEpoch = stamp.epoch;
     turn.authorityGeneration = stamp.generation;
-    if (type == 'message.complete' || type == 'message.error' || payload['running'] == false) {
-      turn.authorityTerminal = true;
-    }
+    final frameTerminal = type == 'message.complete' || type == 'message.error' || payload['running'] == false;
+    turn.authorityTerminal = frameTerminal || (sameOwner && carriedTerminal);
     return true;
   }
 
@@ -754,8 +764,6 @@ class LiveConversation {
       submittedAt: pending.submittedAt,
       admissionId: admissionId,
       generation: generation,
-      authorityEpoch: _authorityEpochOf(receipt['authority_epoch']),
-      authorityGeneration: generation,
       busy: receipt['status'] == 'started',
       turnObserved: receipt['status'] == 'started',
     );
@@ -913,7 +921,7 @@ class LiveConversation {
 
     final topGeneration = _nonNegativeInt(event['execution_generation']);
     final payloadGeneration = _nonNegativeInt(payload['execution_generation']);
-    if (!_acceptAuthorityEvent(turn, type, event, payload, payloadGeneration)) {
+    if (!_acceptAuthorityEvent(turn, type, event, payload, topGeneration, payloadGeneration)) {
       return;
     }
     if (payloadGeneration != null) {

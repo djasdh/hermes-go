@@ -110,4 +110,50 @@ void main() {
     call.onGatewayEvent(_frame('message.delta', <String, dynamic>{'text': 'Hello '}, null, null));
     expect(call.pendingResponseText, 'Hello ');
   });
+
+  test('queued 回执后由带印记 message.start 建立印记并隔离旧 epoch 输出', () async {
+    final sent = <Json>[];
+    final call = LiveConversation(
+      sessionId: 'chat',
+      nextSubmissionId: () => 's',
+      send: sent.add,
+      // queued 回执没有 epoch/generation，不能从回执建立印记。
+      request: (method, params) async => <String, dynamic>{'admission_id': 'a', 'status': 'queued'},
+    );
+    addTearDown(call.dispose);
+    await call.onLiveEvent(<String, dynamic>{
+      'type': 'session.delegation.created',
+      'delegation': <String, dynamic>{'id': 'd'},
+    });
+
+    call.onGatewayEvent(_frame('message.start', <String, dynamic>{}, 2, 1));
+    call.onGatewayEvent(_frame('message.delta', <String, dynamic>{'text': 'STALE'}, 1, 1));
+    expect(call.pendingResponseText, isEmpty, reason: '旧 epoch 的输出帧必须被新建立的印记拒绝');
+    call.onGatewayEvent(_frame('message.delta', <String, dynamic>{'text': 'FRESH'}, 2, 1));
+    expect(call.pendingResponseText, 'FRESH');
+  });
+
+  test('更新 epoch/generation 后重置 terminal，后续输出帧可跟随', () async {
+    final sent = <Json>[];
+    final call = await _openCall(sent);
+    addTearDown(call.dispose);
+
+    call.onGatewayEvent(_frame('message.start', <String, dynamic>{}, 2, 1));
+    call.onGatewayEvent(_frame('message.error', <String, dynamic>{'message': 'boom'}, 2, 1));
+    // 新 epoch/generation 的启动帧应重置上一 execution 的 terminal。
+    call.onGatewayEvent(_frame('message.start', <String, dynamic>{}, 3, 2));
+    call.onGatewayEvent(_frame('message.delta', <String, dynamic>{'text': 'Fresh'}, 3, 2));
+    expect(call.pendingResponseText, 'Fresh');
+  });
+
+  test('无 epoch 的旧 generation 完成帧不得结束当前轮', () async {
+    final sent = <Json>[];
+    final call = await _openCall(sent);
+    addTearDown(call.dispose);
+
+    call.onGatewayEvent(_frame('message.start', <String, dynamic>{}, 2, 1));
+    call.onGatewayEvent(_frame('message.complete', <String, dynamic>{'text': 'OLD'}, null, 0));
+    expect(call.busy, isTrue);
+    expect(call.pendingResponseText, isEmpty);
+  });
 }

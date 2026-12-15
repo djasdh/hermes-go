@@ -1,0 +1,13 @@
+epoch: message.start(2,1): true {"epoch":"2","generation":1,"terminal":false,"retiredEpochs":{}}
+epoch: message.complete(1,1) stale: false {"epoch":"2","generation":1,"terminal":false,"retiredEpochs":{}}
+epoch: message.complete(2,1) current: true {"epoch":"2","generation":1,"terminal":true,"retiredEpochs":{}}
+idle: payload gen 0 < 1: false {"epoch":"2","generation":1,"terminal":false,"retiredEpochs":{}}
+idle: payload gen 1 == 1: true {"epoch":"2","generation":1,"terminal":false,"retiredEpochs":{}}
+admission-only: epoch=null gen=1: false {"epoch":"2","generation":1,"terminal":false,"retiredEpochs":{}}
+output: unstamped message.delta: true {"epoch":"2","generation":1,"terminal":false,"retiredEpochs":{}}
+queued: message.start(2,1) build: true {"epoch":"2","generation":1,"terminal":false,"retiredEpochs":{}}
+queued: message.delta(1,1) stale: false {"epoch":"2","generation":1,"terminal":false,"retiredEpochs":{}}
+queued: message.delta(2,1) current: true {"epoch":"2","generation":1,"terminal":false,"retiredEpochs":{}}
+terminal: after message.error(2,1): true {"epoch":"2","generation":1,"terminal":true,"retiredEpochs":{}}
+terminal: message.start(3,2) reset: true {"epoch":"3","generation":2,"terminal":false,"retiredEpochs":{}}
+terminal: message.delta(3,2) follow: true {"epoch":"3","generation":2,"terminal":false,"retiredEpochs":{}}
