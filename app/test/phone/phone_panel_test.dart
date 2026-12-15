@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hermes_go/ui/phone/phone_panel.dart';
 
+import '../support/semantics_tap_check.dart';
 import 'support.dart';
 
 void main() {
@@ -15,6 +16,7 @@ void main() {
   testWidgets('开启需要主动确认，取消时不写入原生设置', (tester) async {
     final native = FakePhoneNative(status: phoneStatus(enabled: false))..install();
     await show(tester);
+    expectAllButtonsTappable();
     await tester.tap(find.text('手机操控'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('取消'));

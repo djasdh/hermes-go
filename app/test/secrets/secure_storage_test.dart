@@ -26,11 +26,11 @@ void main() {
     expect(await store.read(key: 'k'), isNull);
   });
 
-  test('explicit Flutter injections and platforms share the same storage', () async {
-    const android = AppSecureStorage.forPlatform('android');
+  test('explicit Flutter injection and default storage share the same keys', () async {
+    const android = AppSecureStorage();
     await android.write(key: 'original', value: 'keystore value');
     expect(await const FlutterSecureStorage().read(key: 'original'), 'keystore value');
-    const injected = AppSecureStorage.forPlatform('android', FlutterSecureStorage());
+    const injected = AppSecureStorage(FlutterSecureStorage());
     expect(await injected.readAll(), {'original': 'keystore value'});
     await injected.delete(key: 'original');
     expect(await android.readAll(), isEmpty);

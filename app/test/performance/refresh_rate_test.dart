@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 
 import 'package:hermes_go/performance/performance_state.dart';
 import 'package:hermes_go/performance/refresh_rate.dart';
@@ -13,12 +12,10 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     RefreshRateService.instance.resetForTest();
-    RefreshRateService.operatingSystem = Platform.operatingSystem;
   });
 
   tearDown(() {
     RefreshRateService.instance.resetForTest();
-    RefreshRateService.operatingSystem = Platform.operatingSystem;
   });
 
   Future<void> waitLoaded(ProviderContainer container) async {

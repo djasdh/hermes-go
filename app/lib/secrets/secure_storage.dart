@@ -1,17 +1,10 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-/// Secret-storage operations backed by [FlutterSecureStorage].
-///
-/// An explicit injection or `forPlatform` keeps the original implementation
-/// and options; storage that stays on this device is the default.
+/// Android 安全存储，写入 null 等价于删除。
 class AppSecureStorage {
-  const AppSecureStorage([this._injected]);
+  const AppSecureStorage([this._storage = const FlutterSecureStorage()]);
 
-  const AppSecureStorage.forPlatform(String operatingSystem, [FlutterSecureStorage? injected]) : _injected = injected;
-
-  final FlutterSecureStorage? _injected;
-
-  FlutterSecureStorage get _storage => _injected ?? const FlutterSecureStorage();
+  final FlutterSecureStorage _storage;
 
   Future<String?> read({required String key}) => _storage.read(key: key);
 

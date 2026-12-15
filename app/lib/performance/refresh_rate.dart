@@ -24,10 +24,6 @@ class RefreshRateService {
   @visibleForTesting
   static MethodChannel channel = const MethodChannel('hermes/app');
 
-  /// The OS by Dart's name for it, so a test can be on another one.
-  @visibleForTesting
-  static String operatingSystem = Platform.operatingSystem;
-
   /// How long after the last motion frame the preference is released.
   static const idleAfter = Duration(milliseconds: 700);
 

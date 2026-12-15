@@ -1,6 +1,4 @@
-// Every palette (the six presets, custom picks across the hue circle, odd
-// picks) keeps the contrast rules of docs/design/polish-guide.md §1.1, in
-// light and dark. Mist stays byte-identical to the original Mist Glass tokens.
+// 浅色和深色主题都应满足对比度要求，覆盖预设色、自选色和极端输入。
 
 import 'package:hermes_go/ui/theme/theme.dart';
 import 'package:flutter/material.dart';
