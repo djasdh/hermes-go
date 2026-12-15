@@ -17,7 +17,7 @@ import unittest
 SCRIPT = Path(__file__).resolve().parent / "setup-toolchain.sh"
 PAYLOAD = b"local toolchain fixture, not an archive\n"
 CACHE_NAMES = {
-    "flutter": "flutter_linux_3.47.7-stable.tar.xz",
+    "flutter": "flutter_linux_3.44.8-stable.tar.xz",
     "cmdline": "commandlinetools-linux-13114758_latest.zip",
 }
 DISPATCH = r'''#!INTERPRETER
@@ -114,9 +114,9 @@ class SetupToolchainTest(unittest.TestCase):
                 prepared_flutter(root)
             if scenario not in ("cmdline-failure", "multiple-failures", "cache-cmdline"):
                 program(root / "dev/android-sdk/cmdline-tools/latest/bin/sdkmanager")
-            env = dict(os.environ, DEV_ROOT=str(root / "dev"),
-                       FLUTTER_VERSION="3.47.7", CMDLINE_TOOLS_BUILD="13114758",
-                       FLUTTER_SHA256=hashlib.sha256(PAYLOAD).hexdigest(),
+            env = dict(os.environ, HERMES_DEV_ROOT=str(root / "dev"),
+                       HERMES_FLUTTER_VERSION="3.44.8", HERMES_CMDLINE_TOOLS_BUILD="13114758",
+                       HERMES_FLUTTER_SHA256=hashlib.sha256(PAYLOAD).hexdigest(),
                        PATH=str(root / "bin") + os.pathsep + os.environ.get("PATH", ""),
                        TOOLCHAIN_TEST_ROOT=str(root), TOOLCHAIN_TEST_SCENARIO=scenario)
             env.pop("BASH_ENV", None)
@@ -144,12 +144,12 @@ class SetupToolchainTest(unittest.TestCase):
                 program(root / "dev/jdk-17/bin/java")
                 dev = root / "dev"
                 if kind == "default":
-                    env.pop("DEV_ROOT")
+                    env.pop("HERMES_DEV_ROOT")
                     env["HOME"] = str(root)
                 else:
                     dev = root / "dev tools"
                     (root / "dev").rename(dev)
-                    env["DEV_ROOT"] = dev.name if kind == "relative" else str(dev)
+                    env["HERMES_DEV_ROOT"] = dev.name if kind == "relative" else str(dev)
                 result = self.invoke(root, script, env)
                 self.assertEqual(result["exit"], 0, result["stderr"])
                 app = root / "repo/app"
@@ -192,7 +192,7 @@ class SetupToolchainTest(unittest.TestCase):
     def test_failed_extraction_is_repeated_before_installation_can_be_reused(self):
         for target, directory, flag in (("jdk", "jdk-17", "-xzf"), ("flutter", "flutter", "-xJf")):
             with self.subTest(target=target), self.fixture(target + "-failure") as (root, script, env):
-                marker = root / "dev" / directory / ".dsh-toolchain-incomplete"
+                marker = root / "dev" / directory / ".hermes-toolchain-incomplete"
                 first = self.invoke(root, script, env)
                 self.assertEqual(first["exit"], 23, first["stderr"])
                 self.assertTrue(marker.is_file())
@@ -214,7 +214,7 @@ class SetupToolchainTest(unittest.TestCase):
             self.assertEqual(result["exit"], 0, result["stderr"])
             self.assertFalse(any(c["command"] in ("curl", "tar") for c in result["calls"]))
             for directory in ("jdk-17", "flutter"):
-                self.assertFalse((root / "dev" / directory / ".dsh-toolchain-incomplete").exists())
+                self.assertFalse((root / "dev" / directory / ".hermes-toolchain-incomplete").exists())
 
     def test_existing_complete_caches_are_reused_without_download(self):
         for target, name in CACHE_NAMES.items():

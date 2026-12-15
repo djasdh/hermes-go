@@ -22,7 +22,7 @@ if args == ['devices']:
     sys.stdout.buffer.write((root / 'devices.txt').read_bytes())
     raise SystemExit(int(os.environ['DEV_RUN_TEST_ADB_STATUS']))
 if len(args) == 6 and args[0] == '-s' and args[2:] == [
-    'shell', 'dumpsys', 'package', 'io.github.ccch1mneyyy.dsh_app'
+    'shell', 'dumpsys', 'package', 'io.github.djasdh.hermes_go'
 ]:
     # Stop at the existing debug-build gate, before restart or Flutter attach.
     print('flags=[]')
@@ -46,7 +46,7 @@ class DevRunDevicesTest(unittest.TestCase):
             lines = [b"List of devices attached"] + [row.encode() for row in rows] + [b"", b""]
             (root / "devices.txt").write_bytes(newline.join(lines))
             env = dict(os.environ, PATH=str(binary.parent) + os.pathsep + os.environ.get("PATH", ""),
-                       DSH_ANDROID_TOOLS=str(root / "no-sdk"), DSH_FLUTTER=str(root / "no-flutter"),
+                       HERMES_ANDROID_TOOLS=str(root / "no-sdk"), HERMES_FLUTTER=str(root / "no-flutter"),
                        DEV_RUN_TEST_ROOT=str(root), DEV_RUN_TEST_ADB_STATUS=str(adb_status))
             for key in ("WINDIR", "BASH_ENV", "ENV"):
                 env.pop(key, None)
@@ -62,7 +62,7 @@ class DevRunDevicesTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("isn't a debug build", result.stderr)
         self.assertEqual(calls, [["devices"], ["-s", expected, "shell", "dumpsys", "package",
-                                              "io.github.ccch1mneyyy.dsh_app"]])
+                                              "io.github.djasdh.hermes_go"]])
 
     def test_lf_device_reaches_existing_debug_gate(self):
         self.assert_selected(["fixture-1\tdevice"], b"\n", "fixture-1")
@@ -103,7 +103,7 @@ class DevRunDevicesTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("isn't a debug build", result.stderr)
         self.assertEqual(calls, [["-s", "fixture-explicit", "shell", "dumpsys", "package",
-                                 "io.github.ccch1mneyyy.dsh_app"]])
+                                 "io.github.djasdh.hermes_go"]])
 
 
 if __name__ == "__main__":

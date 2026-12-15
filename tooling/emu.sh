@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Helpers for testing dsh-app on the local emulator (or any adb device).
+# Helpers for testing Hermes Go on the local emulator (or any adb device).
 #   tooling/emu.sh install <apk>     install (replacing) the APK
 #   tooling/emu.sh launch            start the app
 #   tooling/emu.sh shot <name>       save a screenshot to tooling/shots/<name>.png
-#   tooling/emu.sh log [lines]       app logcat (Flutter + runtime)
+#   tooling/emu.sh log [lines]       app logcat (Flutter + app process)
 #   tooling/emu.sh tap <x> <y>       tap at screen coordinates
 #   tooling/emu.sh text <string>     type text into the focused field
 #   tooling/emu.sh wait-boot         block until the emulator finished booting
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
-PKG=io.github.ccch1mneyyy.dsh_app
+PKG=io.github.djasdh.hermes_go
 SHOTS="$(dirname "$0")/shots"
 
 case "${1:-}" in
@@ -23,7 +23,7 @@ case "${1:-}" in
     adb exec-out screencap -p > "$shot_tmp"
     mv -- "$shot_tmp" "$SHOTS/$2.png"
     echo "$SHOTS/$2.png" ;;
-  log) adb logcat -d -v time | grep -E "flutter|DshService|dsh|AndroidRuntime|$PKG" | tail -n "${2:-200}" ;;
+  log) adb logcat -d -v time | grep -E "flutter|AndroidRuntime|$PKG" | tail -n "${2:-200}" ;;
   tap) adb shell input tap "$2" "$3" ;;
   text)
     send_text() { adb shell input text "'$(printf '%s' "$1" | sed "s/'/'\\\\''/g; s/ /%s/g")'"; }

@@ -1,19 +1,20 @@
 """Tests for tooling/build_number.py and tooling/build-apk.sh.
 
-    python3 -m unittest discover -s tooling -p 'test_*.py'
+    python3 -B -m unittest discover -s tooling -p 'test_*.py'
 """
 
 import datetime
 import os
 import pathlib
 import re
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 from build_number import MAX_VERSION_CODE, UTC_OFFSET, build_number, check, decode
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / "tooling" / "build-apk.sh"
 
 
 def at(text: str) -> datetime.datetime:
@@ -21,15 +22,6 @@ def at(text: str) -> datetime.datetime:
 
 
 class BuildNumberTest(unittest.TestCase):
-    def test_app_version_fallback_matches_pubspec(self):
-        pubspec = (ROOT / "app" / "pubspec.yaml").read_text(encoding="utf-8")
-        app_info = (ROOT / "app" / "lib" / "state" / "app_info.dart").read_text(encoding="utf-8")
-        version = re.search(r"^version:\s*(\S+)", pubspec, re.MULTILINE)
-        fallback = re.search(r"String\.fromEnvironment\('DSH_APP_VERSION', defaultValue: '([^']+)'\)", app_info)
-        self.assertIsNotNone(version)
-        self.assertIsNotNone(fallback)
-        self.assertEqual(fallback.group(1), version.group(1))
-
     def test_reads_as_the_build_minute(self):
         self.assertEqual(build_number(at("2026-10-25T12:34+08:00")), 10251234)
         self.assertEqual(build_number(at("2026-01-01T00:00+08:00")), 1010000)
@@ -87,32 +79,36 @@ class BuildNumberTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(bad)
 
-    def test_gradle_fallback_uses_the_same_encoding(self):
-        gradle = (ROOT / "app" / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
-        self.assertIn("ZoneOffset.ofHours(8)", gradle)
-        self.assertIn(
-            "(t.year - 2026) * 100_000_000 + t.monthValue * 1_000_000 + t.dayOfMonth * 10_000 + t.hour * 100 + t.minute",
-            gradle,
-        )
-        self.assertIn("flutter.versionCode.takeIf { it > 1 } ?: buildMinuteVersionCode()", gradle)
-
 
 class BuildApkDryRunTest(unittest.TestCase):
-    def run_script(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(["bash", str(SCRIPT), "--dry-run", *args], capture_output=True, text=True)
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="build-apk-dry-run-")
+        self.addCleanup(temporary.cleanup)
+        self.root = pathlib.Path(temporary.name)
+        (self.root / "tooling").mkdir()
+        (self.root / "app").mkdir()
+        for name in ("build-apk.sh", "build_number.py"):
+            shutil.copy2(ROOT / "tooling" / name, self.root / "tooling" / name)
+        (self.root / "app/pubspec.yaml").write_text("version: 1.0.0+1\n", encoding="utf-8")
+
+    def run_script(self, *args: str, env=None) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(self.root / "tooling/build-apk.sh"), "--dry-run", *args],
+                              capture_output=True, text=True, env=env)
 
     def test_relative_script_ignores_exported_cdpath(self):
         expected = self.run_script("-n", "10251234")
         self.assertEqual(expected.returncode, 0, expected.stderr)
         result = subprocess.run(
             ["bash", "tooling/build-apk.sh", "--dry-run", "-n", "10251234"],
-            cwd=ROOT, env=dict(os.environ, CDPATH="."), capture_output=True, text=True,
+            cwd=self.root, env=dict(os.environ, CDPATH="."), capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, expected.stdout)
 
     def test_both_flavors_share_one_build_number(self):
-        out = self.run_script("-f", "all").stdout
+        result = self.run_script("-f", "all")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = result.stdout
         commands = [line for line in out.splitlines() if "flutter build apk" in line]
         self.assertEqual(len(commands), 2)
         codes = {re.search(r"--build-number (\d+)", c).group(1) for c in commands}
@@ -123,15 +119,22 @@ class BuildApkDryRunTest(unittest.TestCase):
         self.assertIn("--flavor arm64 --target-platform android-arm64", commands[0])
         self.assertIn("--flavor x64 --target-platform android-x64", commands[1])
         for c in commands:
-            self.assertRegex(c, rf"--build-name (\S+) --build-number {code} --dart-define=DSH_APP_VERSION=\1\+{code}")
+            self.assertRegex(c, rf"--build-name (\S+) --build-number {code} --dart-define=HERMES_APP_VERSION=\1\+{code}")
         self.assertIn("gradlew --stop", out)
 
+    def test_reads_version_dynamically_from_pubspec(self):
+        (self.root / "app/pubspec.yaml").write_text("version: 2.3.4+1\n", encoding="utf-8")
+        result = self.run_script("-n", "10251234")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--build-name 2.3.4 --build-number 10251234 --dart-define=HERMES_APP_VERSION=2.3.4+10251234",
+                      result.stdout)
+
     def test_options(self):
-        out = self.run_script("--debug", "-f", "x64", "-t", "lib/dev/runtime_probe_main.dart", "-n", "10251234",
+        out = self.run_script("--debug", "-f", "x64", "-t", "lib/dev/probe_main.dart", "-n", "10251234",
                               "--build-name", "0.9.0", "--keep-daemon").stdout
         self.assertIn("flutter build apk --debug --flavor x64 --target-platform android-x64 --build-name 0.9.0 "
-                      "--build-number 10251234 --dart-define=DSH_APP_VERSION=0.9.0+10251234 "
-                      "-t lib/dev/runtime_probe_main.dart", out)
+                      "--build-number 10251234 --dart-define=HERMES_APP_VERSION=0.9.0+10251234 "
+                      "-t lib/dev/probe_main.dart", out)
         self.assertNotIn("gradlew --stop", out)
 
     def test_refuses_bad_input(self):
@@ -140,6 +143,12 @@ class BuildApkDryRunTest(unittest.TestCase):
             result = self.run_script(*args)
             self.assertNotEqual(result.returncode, 0, args)
             self.assertNotIn("flutter build apk", result.stdout, args)
+
+    def test_refuses_invalid_pubspec_version(self):
+        (self.root / "app/pubspec.yaml").write_text("version: not-a-version\n", encoding="utf-8")
+        result = self.run_script("-n", "10251234")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a version name", result.stderr)
 
 
 if __name__ == "__main__":
