@@ -167,6 +167,10 @@ def _opt_str(args: dict[str, Any], key: str, *, allow_empty: bool = False, max_l
     return value
 
 
+def _utf16_len(value: str) -> int:
+    return len(value.encode("utf-16-le", "surrogatepass")) // 2
+
+
 def _req_int(args: dict[str, Any], key: str, *, minimum: int | None = None,
              maximum: int | None = None) -> int:
     if key not in args:
@@ -946,7 +950,7 @@ class Synthetic:
         if meta.get("secret"):
             _fail("SECRET_FIELD", "密码、验证码或支付输入框拒绝自动填写，请 handoff")
         limit = MAX_BG_BODY if ds["display"] == "background" else MAX_BODY
-        if len(text) > limit:
+        if _utf16_len(text) > limit:
             _invalid("text 过长")
         if ds["display"] == "background" and "\x00" in text:
             _invalid("后台输入不能包含 NUL")
@@ -1322,8 +1326,8 @@ class Synthetic:
                 _invalid("后台屏不支持当前焦点输入")
             if submit:
                 _invalid("当前焦点输入不支持 submit")
-            if not text or len(text) > 500 or any(ord(ch) < 32 or ord(ch) == 0x7F for ch in text):
-                _invalid("当前焦点输入需要 1–500 个单行字符")
+            if not text or _utf16_len(text) > MAX_BODY:
+                _invalid("当前焦点输入需要 1–2000 个 UTF-16 单元")
             ds = self.displays[display]
             info = self._exec_type(ds, self._scene(ds), None, text, False)
         data, _ = self._after(display)
@@ -1474,7 +1478,7 @@ class Synthetic:
             elif name == "type":
                 if "text" not in raw or not isinstance(raw["text"], str):
                     _invalid(f"{path}.type 需要 text")
-                if len(raw["text"]) > (MAX_BG_BODY if display == "background" else MAX_BODY):
+                if _utf16_len(raw["text"]) > (MAX_BG_BODY if display == "background" else MAX_BODY):
                     _invalid(f"{path}.text 过长")
                 step["text"] = raw["text"]
                 step["on"] = selector(raw["on"], f"{path}.on") if "on" in raw else None

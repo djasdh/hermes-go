@@ -507,6 +507,8 @@ class PhoneAcceptanceTests(AcceptanceBase):
         client.ok("tap", {"observation": focused_scene["observation"], "id": focus_input["id"]})
         self.assertEqual(client.ok("type", {"text": "焦点输入文字"})[0]["readback"], "焦点输入文字")
         client.err("type", {"text": "焦点输入", "submit": True})
+        self.assertEqual(client.ok("type", {"text": "x" * 600})[0]["length"], 600)
+        client.err("type", {"text": "x" * 2001})
         client.err("type", {"text": "后台焦点", "display": "background"})
 
         client.ok("open", {"app": "登录测试"})
