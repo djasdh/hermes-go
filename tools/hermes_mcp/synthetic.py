@@ -809,8 +809,20 @@ class Synthetic:
         png = self._render_screen(ds, scene) if mode in ("image", "both") else None
         obs = _Observation(obs_id, display, ds["version"], self.now, self._now(), mode, detail,
                            mode in ("image", "both"), scene["native"], ds["width"], ds["height"], scene, png)
+        previous = self.current_obs[display]
         self.observations[obs_id] = obs
         self.current_obs[display] = obs_id
+        # current_obs 已被新观测取代的旧观测不可能再被 _resolve 或 run 编号选择器
+        # 接受；丢弃它们及其截图，避免无界累积。唯一需要保留的是刚被坐标手势消耗
+        # 的那张：针对它的下一次调用要继续给出 OBSERVATION_CONSUMED 而非 STALE。
+        old_obs = self.observations.get(previous) if previous != obs_id else None
+        keep_consumed = old_obs is not None and old_obs.consumed
+        for stale_id in [
+            oid for oid, item in self.observations.items()
+            if item.display == display and oid != obs_id
+            and not (keep_consumed and oid == previous)
+        ]:
+            del self.observations[stale_id]
         return obs
 
     def _payload(self, obs: _Observation) -> dict[str, Any]:
