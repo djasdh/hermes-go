@@ -17,7 +17,7 @@ class PhonePrompts(
     private val enabled: () -> Boolean,
     private val locked: () -> Boolean,
     private val notifications: NotificationGate,
-    private val reopen: (String?, String?) -> Boolean,
+    private val reopen: () -> Boolean,
     private val displaySelection: PhoneDisplaySelection,
     private val onUserIntervened: (PhoneTasks.Owner) -> Unit = {},
     private val resolveTask: (Long, String?) -> PhoneTasks? = { id, _ -> tasks.takeIf { it.snapshot().id == id } },
@@ -54,7 +54,7 @@ class PhonePrompts(
                 // OPEN is a choice plus a navigation attempt, not proof of OS visibility.
                 // Dispatch the exact route before replying: Dart may immediately cancel
                 // its completed request in finally, and that must not erase a valid OPEN.
-                if (result.outcome == PromptOutcome.OPEN) reopen(request.sessionId, request.host)
+                if (result.outcome == PromptOutcome.OPEN) reopen()
                 reply(result.toMap())
             }
         }
@@ -212,7 +212,7 @@ class PhonePrompts(
             if (!show(ticket, PromptSurface.APP) { PhonePromptUi.showDialog(host, it) }) ticket.unavailable()
             return
         }
-        if (!alreadyLaunching && !reopen(ticket.content.sessionId, ticket.content.host)) {
+        if (!alreadyLaunching && !reopen()) {
             ticket.unavailable(); return
         }
         val deadline = minOf(ticket.deadline, SystemClock.elapsedRealtime() + 3_000)
