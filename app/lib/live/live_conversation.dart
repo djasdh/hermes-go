@@ -1166,11 +1166,12 @@ class LiveConversation {
 
   void _supersedeActiveTurn() {
     // 与原版 onInterrupt 的 busy 条件一致：只有仍在运行的 live 轮次才需要中断。
-    // 仅有 pending 提交（尚无 admission）或已结束的 generation 都不是 live 轮次；
-    // 用 _latestGeneration 兜底会把 interrupt 打到已结束或其他任务上。
+    // 仅有 pending 提交（尚无 admission）或已结束的 generation 都不是 live 轮次。
+    // generation 只取当前轮自己的：未分配时不回退到 _latestGeneration，
+    // 否则 busy 但无 generation 的轮次会把 interrupt 打到旧任务上。
     final turn = _turn;
     if (turn != null && turn.busy && _isCurrentTurn(turn)) {
-      final generation = turn.generation ?? _latestGeneration;
+      final generation = turn.generation;
       if (generation != null) {
         unawaited(
           _sendControl('session.interrupt', <String, dynamic>{

@@ -92,4 +92,54 @@ void main() {
     expect(interrupts, hasLength(1));
     expect(interrupts.single['execution_generation'], 3);
   });
+
+  test('繁忙轮未分配 generation 时不回退到旧 generation 发 interrupt', () async {
+    final requests = <Json>[];
+    var submission = 0;
+    final call = LiveConversation(
+      sessionId: 'chat',
+      nextSubmissionId: () => 's${++submission}',
+      send: (_) {},
+      request: (method, params) async {
+        requests.add(<String, dynamic>{'method': method, ...params});
+        if (params['submission_id'] == 's1') {
+          return <String, dynamic>{
+            'admission_id': 'a',
+            'status': 'started',
+            'execution_generation': 1,
+          };
+        }
+        // 后续 admission 没有分配 generation。
+        return <String, dynamic>{'admission_id': 'a', 'status': 'started'};
+      },
+    );
+    addTearDown(call.dispose);
+
+    void gateway(String type, Json payload) => call.onGatewayEvent(<String, dynamic>{
+      'type': type,
+      'session_id': 'chat',
+      'admission_id': 'a',
+      'execution_generation': 1,
+      'payload': payload,
+    });
+
+    // 旧轮 generation 1 结束，_latestGeneration 仍保留 1。
+    unawaited(call.onLiveEvent(delegate('n1')));
+    await Future<void>.delayed(Duration.zero);
+    gateway('message.complete', <String, dynamic>{'text': 'done'});
+    await Future<void>.delayed(Duration.zero);
+
+    // 新轮 busy，但回执未分配 generation。
+    unawaited(call.onLiveEvent(delegate('n2')));
+    await Future<void>.delayed(Duration.zero);
+    expect(call.busy, isTrue);
+    unawaited(call.onLiveEvent(delegate('n3')));
+    await Future<void>.delayed(Duration.zero);
+
+    expect(
+      requests.where((r) => r['method'] == 'session.interrupt').toList(),
+      isEmpty,
+      reason: '当前 busy 轮没有 generation，不能回退到 _latestGeneration=1 误伤旧任务',
+    );
+  });
 }
