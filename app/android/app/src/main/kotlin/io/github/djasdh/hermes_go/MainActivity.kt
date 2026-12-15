@@ -1,0 +1,201 @@
+package io.github.djasdh.hermes_go
+
+import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.media.AudioManager
+import android.os.Build
+import android.os.Bundle
+import android.view.Display
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import io.github.djasdh.hermes_go.feel.FeelPlugin
+import io.github.djasdh.hermes_go.performance.PerformancePlugin
+import io.github.djasdh.hermes_go.phone.PhoneControl
+import io.github.djasdh.hermes_go.phone.PhonePlugin
+import io.github.djasdh.hermes_go.phone.background.BackgroundControl
+import io.github.djasdh.hermes_go.theme.DynamicColorPlugin
+import java.lang.ref.WeakReference
+import java.util.TimeZone
+
+class MainActivity : FlutterActivity() {
+    private var appChannel: MethodChannel? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Fully transparent system bars, no OEM scrim behind the gesture handle.
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) window.setDecorFitsSystemWindows(false)
+        // The app's sounds follow the media volume (feel/FeelPlugin.kt): Android 8 points idle volume
+        // keys at the ringer, 9 and later already at media.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) volumeControlStream = AudioManager.STREAM_MUSIC
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        cachedMaxMode = null
+    }
+
+    override fun onStop() {
+        super.onStop()
+        PhoneControl.peek()?.onAppVisibilityChanged(resumed = false)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        BackgroundControl.get(applicationContext).restoreKeptChannel()
+        PhoneControl.peek()?.onAppVisibilityChanged(resumed = true)
+        inForeground = true
+        applyRefreshRate()
+    }
+
+    override fun onPause() {
+        inForeground = false
+        applyRefreshRate()
+        super.onPause()
+        PhoneControl.peek()?.onAppVisibilityChanged(resumed = false)
+    }
+
+    /**
+     * The window's preferred display mode, from the in-app refresh-rate setting.
+     *
+     * `preferredDisplayModeId = 0` means "no preference": the system picks, and its own
+     * refresh-rate setting and power saving still decide. Apps that never ask stay at 60 or
+     * 90 Hz on some 120 Hz phones; once an app does ask, those systems show their per-app
+     * switch as an in-app setting.
+     */
+    private fun applyRefreshRate() {
+        val want = if (inForeground && (refreshMode == "max" || (refreshMode != "system" && framesActive))) {
+            maxDisplayMode()
+        } else null
+        val target = want?.modeId ?: 0
+        if (window.attributes.preferredDisplayModeId != target) {
+            window.attributes = window.attributes.apply { preferredDisplayModeId = target }
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val cached = votedView?.get()
+        val view = if (cached != null && cached.isAttachedToWindow) {
+            cached
+        } else {
+            flutterSurfaceView(findViewById<View>(FlutterActivity.FLUTTER_VIEW_ID)) ?: return
+        }
+        if (view !== cached) {
+            votedView = WeakReference(view)
+            view.holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) = applyRefreshRate()
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+                override fun surfaceDestroyed(holder: SurfaceHolder) {}
+            })
+        }
+        val surface = view.holder.surface
+        if (surface.isValid) surface.setFrameRate(want?.refreshRate ?: 0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+    }
+
+    private fun maxDisplayMode(): Display.Mode? {
+        @Suppress("DEPRECATION")
+        val display = windowManager.defaultDisplay
+        val now = display.mode
+        val cached = cachedMaxMode
+        if (cached != null && display.displayId == cachedDisplayId &&
+            now.physicalWidth == cachedWidth && now.physicalHeight == cachedHeight) {
+            return cached
+        }
+        val best = display.supportedModes
+            .filter { it.physicalWidth == now.physicalWidth && it.physicalHeight == now.physicalHeight }
+            .maxByOrNull { it.refreshRate }
+        cachedDisplayId = display.displayId
+        cachedWidth = now.physicalWidth
+        cachedHeight = now.physicalHeight
+        cachedMaxMode = best
+        return best
+    }
+
+    private var cachedMaxMode: Display.Mode? = null
+    private var cachedDisplayId: Int = Display.INVALID_DISPLAY
+    private var cachedWidth: Int = 0
+    private var cachedHeight: Int = 0
+
+    /** Flutter's SurfaceView, which [applyRefreshRate] also votes on. */
+    private var votedView: WeakReference<SurfaceView>? = null
+
+    private fun flutterSurfaceView(view: View?): SurfaceView? {
+        if (view is SurfaceView) return view
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                flutterSurfaceView(view.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        flutterEngine.plugins.add(PhonePlugin())
+        flutterEngine.plugins.add(PerformancePlugin())
+        flutterEngine.plugins.add(DynamicColorPlugin())
+        flutterEngine.plugins.add(FeelPlugin())
+        appChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hermes/app")
+        appChannel!!.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getTimeZoneId" -> result.success(TimeZone.getDefault().id)
+                // 设置 → 性能 → 刷新率: auto | max | system, and whether Flutter is drawing.
+                "setRefreshRateMode" -> {
+                    when (call.argument<String>("mode")) {
+                        "auto", "max", "system" -> refreshMode = call.argument<String>("mode")!!
+                    }
+                    applyRefreshRate()
+                    result.success(null)
+                }
+                "setFrameActive" -> {
+                    framesActive = call.argument<Boolean>("active") ?: framesActive
+                    applyRefreshRate()
+                    result.success(null)
+                }
+                "bringToFront" -> {
+                    startActivity(
+                        Intent(this, MainActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    )
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        appChannel?.setMethodCallHandler(null)
+        appChannel = null
+        votedView = null
+        cachedMaxMode = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    // Back on the home screen sends the app to the background instead of finishing the activity
+    // (Android 12's default for launcher roots): coming back finds it as it was.
+    override fun popSystemNavigator(): Boolean = moveTaskToBack(true)
+
+    /** Flutter produced motion frames recently (owned solely by RefreshRateService in auto mode). */
+    private var framesActive = false
+
+    companion object {
+        /** 设置 → 性能 → 刷新率; the Flutter side owns the stored choice. */
+        private var refreshMode = "auto"
+
+        /** The app is on screen (resumed). */
+        @Volatile var inForeground = false
+            private set
+    }
+}
