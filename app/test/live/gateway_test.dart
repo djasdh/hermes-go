@@ -14,6 +14,13 @@ void main() {
   final gateway = fixture('gateway');
   final callData = desktop['calls'][0];
   final events = (gateway['events'] as List).map((e) => e['params'] as Json).toList();
+  test('原版 GPT-Live 会话请求体与 SDP', () {
+    final startup = gateway['startup'] as Json;
+    expect(
+      buildLiveSessionRequest(sdp: startup['sdp'] as String, history: (startup['history'] as List).cast<Json>()),
+      startup['output'],
+    );
+  });
 
   for (final mode in ['正常', '事件抢先于回执', '提交期间挂断']) {
     test('原版 Gateway 回放：$mode', () async {
