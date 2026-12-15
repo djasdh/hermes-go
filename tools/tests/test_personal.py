@@ -81,6 +81,19 @@ elif mode == "photo_noimage":
     response = {"success": True, "data": {"id": args["id"], "name": "a.jpg", "width": 10, "height": 20, "mime_type": "image/jpeg"}}
 elif mode == "photo":
     response = {"success": True, "data": {"id": args["id"], "name": "a.jpg", "width": 10, "height": 20, "mime_type": "image/jpeg"}, "image": {"type": "image", "data": "aGVsbG8=", "mimeType": "image/jpeg"}}
+elif name == "type":
+    if mode == "type_empty":
+        response = {"success": True, "data": {}}
+    elif mode == "type_false":
+        response = {"success": True, "data": {"entered": False, "submitted": False, "length": 0}}
+    elif mode == "type_contradiction":
+        response = {"success": True, "data": {"entered": False, "submitted": True, "length": 3}}
+    elif mode == "type_malformed":
+        response = {"success": True, "data": {"entered": "true", "submitted": False, "length": 0}}
+    elif mode == "type_error":
+        response = {"success": False, "error": {"code": "NATIVE_FAILED", "message": args["text"], "effect": "possible", "details": {"native_text": args["text"]}}}
+    else:
+        response = {"success": True, "data": {"entered": True, "submitted": bool(args.get("submit")), "length": len(args["text"])}}
 elif name == "notify_user":
     response = {"success": True, "data": {"posted": True, "notification_id": "n-1"}}
 elif name == "reminder":
@@ -368,6 +381,66 @@ class PersonalToolTests(unittest.TestCase):
             self.assertEqual(lookup["status"], "verified")
             self.assertEqual(lookup["applicable_date"], "2026-12-16")
             self.assertEqual(lookup["evidence"][0]["quote"], "正常开放")
+
+    def test_type_receipt_projection(self) -> None:
+        text = "保密输入内容"
+        # 外部命令：真实的 V1 三字段原样投影，不泄露原文或图片。
+        with mock.patch.dict(os.environ, self.host_env(), clear=False):
+            data, image = Backend().call("type", {"text": text, "submit": True})
+        self.assertEqual(data, {"entered": True, "submitted": True, "length": len(text)})
+        self.assertIsNone(image)
+        self.assertNotIn(text, json.dumps(data, ensure_ascii=False))
+        request = self.read_calls()[-1]["request"]
+        self.assertEqual(request["name"], "type")
+        self.assertEqual(request["arguments"]["text"], text)
+
+        # 宿主明确 entered=false/submitted=false：不能按请求 submit=true 改报成功。
+        with mock.patch.dict(os.environ, self.host_env("type_false"), clear=False):
+            data, _ = Backend().call("type", {"text": text, "submit": True})
+        self.assertEqual(data, {"entered": False, "submitted": False, "length": 0})
+
+        # 空、矛盾、畸形回执一律拒绝，且 effect=possible。
+        for mode in ("type_empty", "type_contradiction", "type_malformed"):
+            with self.subTest(mode=mode):
+                with mock.patch.dict(os.environ, self.host_env(mode), clear=False):
+                    error = self.expect("INVALID_RESPONSE", lambda: Backend().call("type", {"text": text}))
+                self.assertEqual(error.effect, "possible")
+                self.assertNotIn(text, error.message)
+
+        # 宿主错误 message 含原文：固定文案，保留安全的 code/effect。
+        with mock.patch.dict(os.environ, self.host_env("type_error"), clear=False):
+            error = self.expect("NATIVE_FAILED", lambda: Backend().call("type", {"text": text}))
+        self.assertEqual(error.effect, "possible")
+        self.assertEqual(error.message, "type 工具执行失败")
+        self.assertNotIn(text, error.message)
+
+        # 兼容桥：明确的普通原生成功回执（非空 text + observation）才投影；
+        # 回执未说 submitted 时，不因请求 submit=true 而声称提交成功。
+        receipt = ({"text": "输入完成", "observation": "s2"}, None)
+        with mock.patch.dict(os.environ, self.local_env(), clear=False):
+            with mock.patch.object(Backend, "_device_call", return_value=receipt):
+                data, image = Backend().call("type", {"text": text, "submit": True})
+        self.assertEqual(data, {"entered": True, "submitted": False, "length": len(text)})
+        self.assertIsNone(image)
+
+        # 空/未知兼容桥回执不伪报成功。
+        for empty in ({}, {"text": ""}, {"text": "未知"}, {"observation": "s2"}):
+            with self.subTest(receipt=empty):
+                with mock.patch.dict(os.environ, self.local_env(), clear=False):
+                    with mock.patch.object(Backend, "_device_call", return_value=(empty, None)):
+                        error = self.expect("INVALID_RESPONSE", lambda: Backend().call("type", {"text": text}))
+                self.assertEqual(error.effect, "possible")
+
+        # 兼容桥失败（含原文 message/details）不伪造成功，文案固定。
+        with mock.patch.dict(os.environ, self.local_env(), clear=False):
+            with mock.patch.object(Backend, "_device_call", side_effect=ToolError(
+                "TIMEOUT", text, effect="possible", details={"native_text": text}
+            )):
+                error = self.expect("TIMEOUT", lambda: Backend().call("type", {"text": text}))
+        self.assertEqual(error.effect, "possible")
+        self.assertEqual(error.message, "type 工具执行失败")
+        self.assertIsNone(error.details)
+        self.assertNotIn(text, error.message)
 
     def test_host_env_excludes_media_and_phone_secrets(self) -> None:
         env = self.host_env("ok", HERMES_MEDIA_ARK_API_KEY="media-secret", HERMES_MEDIA_DOWNLOAD_DIR="/secret", HERMES_PHONE_TOKEN="phone-token", HERMES_PHONE_CONFIG="/secret.json", DSH_PHONE_BRIDGE_CONFIG="/secret2", PHONE_BRIDGE_CONFIG="/secret3")

@@ -487,7 +487,23 @@ class Backend:
                     normalized = phone.validate(name, args)
                 except ToolError as error:
                     raise _param_error(error) from None
+                if name == "type":
+                    try:
+                        data, _image = _run_host(argv, name, normalized)
+                    except ToolError as error:
+                        raise self._type_error(error) from None
+                    return self._type_host_receipt(data)
                 return _run_host(argv, name, normalized)
+            if name == "type":
+                try:
+                    normalized = phone.validate(name, args)
+                except ToolError as error:
+                    raise _param_error(error) from None
+                try:
+                    data, _image = self._device_call(name, args)
+                except ToolError as error:
+                    raise self._type_error(error) from None
+                return self._type_device_receipt(data, normalized)
             return self._device_call(name, args)
         if name in media.TOOLS:
             try:
@@ -495,6 +511,47 @@ class Backend:
             except ToolError as error:
                 raise _param_error(error) from None
         raise ToolError("UNKNOWN_TOOL", f"未知工具：{name}", effect="none")
+
+    @staticmethod
+    def _type_error(error: ToolError) -> ToolError:
+        """底层错误只保留安全的 code/effect，固定文案避免回显原文。"""
+        return ToolError(error.code, "type 工具执行失败", effect=error.effect)
+
+    @staticmethod
+    def _bad_type_receipt() -> ToolError:
+        return ToolError("INVALID_RESPONSE", "type 工具回执无效", effect="possible")
+
+    @staticmethod
+    def _type_host_receipt(data: Any) -> tuple[dict[str, Any], None]:
+        """外部宿主必须给出严格的 V1 三字段并原样投影，不按请求参数补写。"""
+        if not isinstance(data, dict) or set(data) != {"entered", "submitted", "length"}:
+            raise Backend._bad_type_receipt()
+        entered, submitted, length = data["entered"], data["submitted"], data["length"]
+        if type(entered) is not bool or type(submitted) is not bool:
+            raise Backend._bad_type_receipt()
+        if isinstance(length, bool) or not isinstance(length, int) or length < 0:
+            raise Backend._bad_type_receipt()
+        if not entered and submitted:
+            raise Backend._bad_type_receipt()
+        return {"entered": entered, "submitted": submitted, "length": length}, None
+
+    @staticmethod
+    def _type_device_receipt(data: Any, normalized: dict[str, Any]) -> tuple[dict[str, Any], None]:
+        """兼容桥只依据明确的普通原生成功回执投影；空/未知回执不伪报成功。"""
+        if not isinstance(data, dict):
+            raise Backend._bad_type_receipt()
+        observation, text = data.get("observation"), data.get("text")
+        if not isinstance(observation, str) or not observation:
+            raise Backend._bad_type_receipt()
+        if not isinstance(text, str) or not text.strip():
+            raise Backend._bad_type_receipt()
+        submitted = data.get("submitted", False)
+        if type(submitted) is not bool:
+            raise Backend._bad_type_receipt()
+        return (
+            {"entered": True, "submitted": submitted, "length": len(normalized["text"])},
+            None,
+        )
 
     def _device_call(self, name: str, args: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
         device = self._device
