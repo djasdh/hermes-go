@@ -57,6 +57,9 @@ if delay:
     time.sleep(delay)
 request = json.loads(line)
 name, args = request["name"], request["arguments"]
+if mode == "nonfinite":
+    sys.stdout.write('{"success":true,"data":{"v":1e999}}\n')
+    sys.exit(0)
 if mode in ("notices", "notices_image"):
     response = {"success": True, "data": {"notices": [{"id": "n1", "app": "微信", "package": "com.tencent.mm", "posted_at": "2026-01-01T00:00:00Z", "title": "秘密", "text": "正文", "ongoing": False, "extra": "drop"}], "count": 1, "truncated": False, "extra_top": 1}}
     if mode == "notices_image":
@@ -176,7 +179,7 @@ class PersonalToolTests(unittest.TestCase):
         self.assertFalse(self.log.exists())
 
     def test_host_errors_nonzero_and_limits(self) -> None:
-        cases = [("error", "PERMISSION_DENIED", "possible"), ("badjson", "INVALID_RESPONSE", "possible"), ("extra", "INVALID_RESPONSE", "possible"), ("badimage", "INVALID_RESPONSE", "possible"), ("nonzero", "HOST_FAILED", "possible"), ("stderr", "HOST_FAILED", "possible")]
+        cases = [("error", "PERMISSION_DENIED", "possible"), ("badjson", "INVALID_RESPONSE", "possible"), ("extra", "INVALID_RESPONSE", "possible"), ("badimage", "INVALID_RESPONSE", "possible"), ("nonfinite", "INVALID_RESPONSE", "possible"), ("nonzero", "HOST_FAILED", "possible"), ("stderr", "HOST_FAILED", "possible")]
         for mode, code, effect in cases:
             with self.subTest(mode=mode):
                 with mock.patch.dict(os.environ, self.host_env(mode), clear=False):

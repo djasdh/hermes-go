@@ -136,8 +136,14 @@ def _parse_response(raw: bytes) -> tuple[dict[str, Any], dict[str, Any] | None]:
     def reject(_token: str) -> Any:
         raise ValueError("constant")
 
+    def finite_float(token: str) -> float:
+        value = float(token)
+        if not math.isfinite(value):
+            raise ValueError("non-finite number")
+        return value
+
     try:
-        parsed = json.loads(text, parse_constant=reject)
+        parsed = json.loads(text, parse_constant=reject, parse_float=finite_float)
     except (ValueError, RecursionError):
         raise _bad_response() from None
     if not isinstance(parsed, dict) or not isinstance(parsed.get("success"), bool):
