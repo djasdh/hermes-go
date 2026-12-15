@@ -885,7 +885,7 @@ class PrivilegedDisplayCore internal constructor(
             actionDeadline?.check()
             displayCreationAttempted = true
             probeDisplay = purpose == BackgroundDisplayPurpose.INPUT_PROBE
-            val vd = displays.createVirtualDisplay("dsh-background", w, h, 320, ir.surface,
+            val vd = displays.createVirtualDisplay("hermes-background", w, h, 320, ir.surface,
                 flags)
             display = vd; reader = ir; pendingReader = null
             releasingDisplayId = vd.display.displayId
@@ -1266,7 +1266,7 @@ class PrivilegedDisplayCore internal constructor(
         val scopeNow = coordinateScope(shown.identity)
         response.putString(Proto.FG_PKG, pkg)
         response.putBoolean(Proto.PORTRAIT, height >= width)
-        val captureResult = runCatching { tracePhase("dsh.bg.capture") { capture(localVisual || coordinates || coordinatePost != null) } }
+        val captureResult = runCatching { tracePhase("hermes.bg.capture") { capture(localVisual || coordinates || coordinatePost != null) } }
         val captureFailure = captureResult.exceptionOrNull()
         if (captureFailure is InterruptedException ||
             captureFailure is Fault && captureFailure.code == "cancelled") throw captureFailure
@@ -1566,7 +1566,7 @@ class PrivilegedDisplayCore internal constructor(
                             BackgroundFrameReadiness.Next.RETRY -> Unit
                             BackgroundFrameReadiness.Next.READY -> {
                                 val buffer = ByteArrayOutputStream()
-                                tracePhase("dsh.bg.jpeg") {
+                                tracePhase("hermes.bg.jpeg") {
                                     bitmap.compress(Bitmap.CompressFormat.JPEG, 80, buffer)
                                 }
                                 // Reuse the already-copied RGBA buffer only for an active local preview.
@@ -1811,7 +1811,7 @@ class PrivilegedDisplayCore internal constructor(
     private fun readTree(displayId: Int, pkg: String, scanOtherWindows: Boolean = false, inspectVisual: Boolean = false, targetEvidence: SelfCheckTargetEvidence? = null, coordinates: Boolean = false, captureSources: Boolean = false, captureCoverage: Boolean = false): TreeRead {
         val vd = display ?: throw Fault("displayMissing")
         return withTreeConnection(vd.display, pkg, "treeUnavailable") { automation ->
-            tracePhase("dsh.bg.treeRead") {
+            tracePhase("hermes.bg.treeRead") {
                 readTree(automation, displayId, pkg, scanOtherWindows = scanOtherWindows, inspectVisual = inspectVisual, targetEvidence = targetEvidence, coordinates = coordinates, captureSources = captureSources, captureCoverage = captureCoverage)
             }
         }

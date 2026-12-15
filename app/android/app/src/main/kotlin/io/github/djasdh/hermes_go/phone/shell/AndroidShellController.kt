@@ -193,6 +193,6 @@ class AndroidShellController(context: Context, private val onChanged: () -> Unit
         Thread({
             runCatching { link.call(mapOf("op" to "cancel", "jobId" to lease.id)) }
                 .onFailure { link.close() }
-        }, "dsh-shell-cancel").apply { isDaemon = true; start() }
+        }, "hermes-shell-cancel").apply { isDaemon = true; start() }
     }
 }

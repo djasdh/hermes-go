@@ -758,7 +758,7 @@ internal class OverlayScreen(
     }
 
     companion object {
-        private const val TAG = "DshA11y"
+        private const val TAG = "HermesA11y"
         private const val K_SIDE = "screenSide"
         private const val K_Y = "screenY"
         private const val K_LARGE = "screenLarge"

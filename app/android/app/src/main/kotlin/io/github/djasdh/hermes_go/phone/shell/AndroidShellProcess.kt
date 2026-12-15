@@ -99,13 +99,13 @@ object AndroidShellJobMain {
         fun killOwnedGroup() { runCatching { Os.kill(-pid, OsConstants.SIGKILL) }; exitProcess(125) }
         Thread({
             try { Thread.sleep(timeout); killOwnedGroup() } catch (_: InterruptedException) { }
-        }, "dsh-shell-child-deadline").apply { isDaemon = true; start() }
+        }, "hermes-shell-child-deadline").apply { isDaemon = true; start() }
         if (System.`in`.read() != 1) exitProcess(125)
         // EOF on the ownership pipe also cancels if the privileged host is killed unexpectedly.
         Thread({
             runCatching { while (System.`in`.read() >= 0) { } }
             killOwnedGroup()
-        }, "dsh-shell-parent-watch").apply { isDaemon = true; start() }
+        }, "hermes-shell-parent-watch").apply { isDaemon = true; start() }
         val child = ProcessBuilder("/system/bin/sh", "-c", args[1]).apply {
             environment().clear()
             environment().putAll(shellEnvironment())

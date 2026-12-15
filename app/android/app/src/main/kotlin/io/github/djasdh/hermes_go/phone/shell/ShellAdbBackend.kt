@@ -20,7 +20,7 @@ internal class ShellAdbBackend(private val context: Context, private val onChang
         init { setApi(Build.VERSION.SDK_INT); setTimeout(8, TimeUnit.SECONDS) }
         override fun getPrivateKey(): PrivateKey = keys.privateKey()
         override fun getCertificate(): Certificate = keys.certificate()
-        override fun getDeviceName(): String = "dsh-app"
+        override fun getDeviceName(): String = "hermes-app"
     }
     private val guard = Object()
     private var generation = 0L
@@ -161,6 +161,6 @@ internal class ShellAdbBackend(private val context: Context, private val onChang
             runCatching { manager.disconnect() }
             synchronized(guard) { busy = false; cleanup = false }
             onChanged()
-        }, "dsh-shell-adb-stop").apply { isDaemon = true; start() }
+        }, "hermes-shell-adb-stop").apply { isDaemon = true; start() }
     }
 }

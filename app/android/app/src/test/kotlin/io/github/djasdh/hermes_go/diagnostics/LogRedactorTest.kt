@@ -65,16 +65,9 @@ class LogRedactorTest {
         val begin = "-----BEGIN " + "PRIVATE KEY-----"
         assertEquals(begin, stream.line(begin))
         repeat(127) { assertEquals("•••", stream.line("SYNTHETIC-PRIVATE-MATERIAL")) }
-        val fatal = "dsh: startup failed: readable after an unfinished block"
+        val fatal = "readable after an unfinished block"
         assertEquals(fatal, stream.line(fatal))
-        assertEquals(FailureKind.STARTUP_FAILED, CrashClassifier.classify(1, null, 1, 1, listOf(fatal), false).kind)
         assertEquals(begin, stream.line(begin))
         assertEquals("•••", stream.line("SYNTHETIC-PRIVATE-MATERIAL"))
-    }
-
-    @Test fun failureSummaryMasksProviderKeysAndAssignments() {
-        val failure = CrashClassifier.classify(1, null, 1, 1,
-            listOf("dsh: startup failed: API_KEY=SYNTHETIC_VALUE password=synthetic"), false)
-        assertEquals("startup failed: API_KEY=••• password=•••", failure.summary)
     }
 }

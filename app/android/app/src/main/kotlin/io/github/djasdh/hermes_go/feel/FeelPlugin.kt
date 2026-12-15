@@ -22,7 +22,7 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * 声音与触感: MethodChannel `dsh/feel` (lib/feel/feel.dart).
+ * 声音与触感: MethodChannel `hermes/feel` (lib/feel/feel.dart).
  *
  * Every haptic is a few beats (lib/feel/feel_patterns.dart): when, how strong, how sharp, and for a
  * swell how long it builds. `patterns` hands them all over once; `haptic` plays one by name, built
@@ -417,7 +417,7 @@ class FeelPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     companion object {
         private const val CHANNEL = "hermes/feel"
-        private const val TAG = "DshFeel"
+        private const val TAG = "HermesFeel"
 
         /** How late a sound asked for while decoding may still start, ms. */
         private const val LATE_MS = 300L

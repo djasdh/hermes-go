@@ -625,7 +625,6 @@ class PhoneStatus {
     this.statusRevisionPresent = false,
     this.error,
     this.enabled = false,
-    this.bridgeListening = false,
     this.a11y = const PhoneA11yStatus(),
     this.a11yKeeper = const A11yKeeperStatus(),
     this.overlay = false,
@@ -648,7 +647,6 @@ class PhoneStatus {
       statusRevision = null,
       statusRevisionPresent = false,
       enabled = false,
-      bridgeListening = false,
       a11y = const PhoneA11yStatus(),
       a11yKeeper = const A11yKeeperStatus(),
       overlay = false,
@@ -668,7 +666,6 @@ class PhoneStatus {
     statusRevision: m['statusRevision'] is int && (m['statusRevision'] as int) > 0 ? m['statusRevision'] as int : null,
     statusRevisionPresent: m.containsKey('statusRevision'),
     enabled: _flag(m['enabled']),
-    bridgeListening: _flag(m['bridgeListening']),
     a11y: PhoneA11yStatus.fromMap(_map(m['a11y'])),
     a11yKeeper: A11yKeeperStatus.fromMap(_map(m['a11yKeeper'])),
     overlay: _flag(m['overlay']),
@@ -703,7 +700,6 @@ class PhoneStatus {
 
   /// The master switch 「手机操控」.
   final bool enabled;
-  final bool bridgeListening;
   final PhoneA11yStatus a11y;
   final A11yKeeperStatus a11yKeeper;
   final bool overlay;
@@ -736,7 +732,6 @@ class PhoneStatus {
     statusRevision: statusRevision,
     statusRevisionPresent: statusRevisionPresent,
     enabled: enabled ?? this.enabled,
-    bridgeListening: bridgeListening,
     a11y: a11y,
     a11yKeeper: a11yKeeper,
     overlay: overlay,
@@ -1638,36 +1633,6 @@ class PhoneChannel {
     'edgeGlow': ?edgeGlow,
     'systemIsland': ?systemIsland,
   });
-
-  /// Whether this phone has its own island the task can show in (HyperOS 超级岛,
-  /// ColorOS 流体云, MagicOS): `vendor`; and whether it does now (`shows`: the
-  /// live activity is on and the system promotes it). False without the native side.
-  /// Installed apps' names and icons (PNG) by package; apps not installed are left out.
-  Future<Map<String, ({String label, Uint8List icon})>> appInfo(List<String> packages) async {
-    if (packages.isEmpty) return const {};
-    try {
-      final map = await _methods.invokeMapMethod<String, Object?>('appInfo', {'packages': packages});
-      return {
-        for (final MapEntry(:key, :value) in (map ?? const {}).entries)
-          if (value case {'label': final String label, 'icon': final Uint8List icon}) key: (label: label, icon: icon),
-      };
-    } on MissingPluginException {
-      return const {};
-    } on PlatformException {
-      return const {};
-    }
-  }
-
-  Future<({bool vendor, bool shows})> systemIsland() async {
-    try {
-      final map = await _methods.invokeMapMethod<Object?, Object?>('systemIsland');
-      return (vendor: map?['vendor'] == true, shows: map?['shows'] == true);
-    } on MissingPluginException {
-      return (vendor: false, shows: false);
-    } on PlatformException {
-      return (vendor: false, shows: false);
-    }
-  }
 
   Future<PhoneOverlayPrefs?> _overlay(String method, [Object? args]) async {
     try {

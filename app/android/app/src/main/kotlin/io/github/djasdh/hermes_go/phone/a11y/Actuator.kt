@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit
 internal val injectGuard = InjectionWindow(SystemClock::uptimeMillis)
 
 internal class Actuator(private val service: AccessibilityService, private val overlay: ControlOverlay) {
-    private val gestureThread = HandlerThread("dsh-a11y-gesture").apply { start() }
+    private val gestureThread = HandlerThread("hermes-a11y-gesture").apply { start() }
     private val gestureHandler = Handler(gestureThread.looper)
     private val main = Handler(Looper.getMainLooper())
 

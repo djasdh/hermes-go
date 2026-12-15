@@ -7,7 +7,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
 /**
- * Wallpaper colours for 设置 › 外观 › 跟随壁纸: MethodChannel `dsh/dynamic_color`
+ * Wallpaper colours for 设置 › 外观 › 跟随壁纸: MethodChannel `hermes/dynamic_color`
  * (see lib/state/appearance_state.dart).
  *
  * `palette` answers the system's Monet tones (`system_accent1_*`, `system_neutral1_500`) on

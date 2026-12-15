@@ -79,7 +79,7 @@ class TargetStateTest {
         state.destroyed(activity, true, false)
         state.teardownCompleted(activity)
         assertFalse(empty(state, task = 13))
-        assertFalse(empty(state, marker = "dsh-selfcheck-c1:another-run"))
+        assertFalse(empty(state, marker = "hermes-selfcheck-c1:another-run"))
         assertFalse(state.observeTask(state.taskReadStamp(), 12, "another.Activity", TargetContract.identifier(run), 7, false, 0, true))
         assertFalse(state.facts().closed)
     }

@@ -178,7 +178,7 @@ class PhoneA11yService : AccessibilityService() {
     }
 
     companion object {
-        private const val TAG = "DshA11y"
+        private const val TAG = "HermesA11y"
 
         internal fun invalidatesVisual(eventType: Int, ownOverlay: () -> Boolean): Boolean =
             (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||

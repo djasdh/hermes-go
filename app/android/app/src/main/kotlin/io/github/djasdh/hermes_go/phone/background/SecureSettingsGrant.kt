@@ -10,7 +10,7 @@ import io.github.djasdh.hermes_go.R
 object SecureSettingsGrant {
     const val PERMISSION = "android.permission.WRITE_SECURE_SETTINGS"
 
-    // `a11yKeeper.path` in the `dsh/phone` status.
+    // `a11yKeeper.path` in the `hermes/phone` status.
     const val GRANTED = "granted"
 
     /** Shizuku runs and has let us in: the tap grants. */

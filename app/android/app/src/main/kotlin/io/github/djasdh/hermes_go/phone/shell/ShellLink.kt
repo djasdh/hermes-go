@@ -20,7 +20,7 @@ internal class ShellLink(
     private val closed = AtomicBoolean(false)
     private val serial = Any()
     private val worker = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "dsh-shell-rpc").apply { isDaemon = true }
+        Thread(task, "hermes-shell-rpc").apply { isDaemon = true }
     }
     @Volatile var uid: Int = -1
         private set
@@ -58,7 +58,7 @@ internal class ShellLink(
     fun close() {
         if (!closed.compareAndSet(false, true)) return
         worker.shutdownNow()
-        Thread({ runCatching { retire() } }, "dsh-shell-retire").apply { isDaemon = true; start() }
+        Thread({ runCatching { retire() } }, "hermes-shell-retire").apply { isDaemon = true; start() }
     }
 
     companion object {

@@ -26,7 +26,7 @@ internal class ShellJobCore(private val launch: (String, Long) -> ShellOwnedProc
     private var current: Job? = null
     private val retired = LinkedHashSet<String>()
     private val timer = Executors.newSingleThreadScheduledExecutor { runnable ->
-        Thread(runnable, "dsh-shell-deadline").apply { isDaemon = true }
+        Thread(runnable, "hermes-shell-deadline").apply { isDaemon = true }
     }
 
     private class Job(val id: String) {
@@ -58,7 +58,7 @@ internal class ShellJobCore(private val launch: (String, Long) -> ShellOwnedProc
         val job = Job(id)
         current = job
         job.deadline = timer.schedule({ stop(job, timedOut = true) }, timeoutMs, TimeUnit.MILLISECONDS)
-        Thread({ run(job, command, timeoutMs) }, "dsh-shell-job").apply { isDaemon = true; start() }
+        Thread({ run(job, command, timeoutMs) }, "hermes-shell-job").apply { isDaemon = true; start() }
         snapshot(job).map()
     }
 
@@ -133,7 +133,7 @@ internal class ShellJobCore(private val launch: (String, Long) -> ShellOwnedProc
             readers.forEach { reader -> runCatching { reader.join(500) } }
             val incomplete = readers.any { it.isAlive }
             // Some escaped daemon may retain a pipe. Closing must not make the RPC host hang.
-            val closer = Thread({ runCatching { process?.close() } }, "dsh-shell-pipe-close").apply {
+            val closer = Thread({ runCatching { process?.close() } }, "hermes-shell-pipe-close").apply {
                 isDaemon = true; start()
             }
             runCatching { closer.join(250) }
@@ -172,7 +172,7 @@ internal class ShellJobCore(private val launch: (String, Long) -> ShellOwnedProc
             } catch (_: Exception) {
                 // Closing owned pipes after cancellation/exit is expected.
             }
-        }, if (stdout) "dsh-shell-out" else "dsh-shell-err").apply { isDaemon = true; start() }
+        }, if (stdout) "hermes-shell-out" else "hermes-shell-err").apply { isDaemon = true; start() }
 
     private fun snapshot(job: Job) = ShellSnapshot(
         job.id, job.started, job.done, decode(job.stdout), decode(job.stderr),

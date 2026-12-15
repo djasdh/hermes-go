@@ -22,7 +22,7 @@ import io.github.djasdh.hermes_go.phone.PhoneControl
  * task starts or needs the main screen, and on [PhoneControl]'s 2-second tick.
  */
 object A11yKeeper {
-    private const val TAG = "DshA11yKeeper"
+    private const val TAG = "HermesA11yKeeper"
 
     /** Between taking the service out and putting it back: the system must see both. */
     private const val REBIND_GAP_MS = 1_000L
@@ -96,7 +96,7 @@ object A11yKeeper {
                 } finally {
                     pending.finish()
                 }
-            }, "dsh-a11y-keeper").start()
+            }, "hermes-a11y-keeper").start()
         }
     }
 }

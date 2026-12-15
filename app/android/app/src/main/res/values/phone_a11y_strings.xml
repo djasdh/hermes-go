@@ -3,7 +3,7 @@
      modules' string edits never collide with it. English here, Chinese in values-zh/. -->
 <resources>
     <string name="phone_a11y_label">Hermes Phone Control</string>
-    <string name="phone_a11y_description">Works only when you ask Hermes to do something on your phone: it reads the text on the current screen (and takes a screenshot when needed), then taps, types and swipes as you ask. Screen content is sent to the DeepSeek model you chose in Hermes. While it works, a bar at the top of the screen lets you pause, stop or steer at any time; actions like sending, paying or deleting ask you first. Hermes never fills in passwords or verification codes, never pays for you, and never changes system settings or permissions.</string>
+    <string name="phone_a11y_description">Phone control can read screen text, capture screenshots when needed, and perform taps, typing and swipes. Pause or stop tasks in the overlay, or disable phone control in Hermes Go.</string>
     <!-- The control: ball, capsule and card (phone/a11y/OverlayBall.kt, OverlayCapsule.kt); docs/design/phone-control.md. -->
     <string name="overlay_ball_running">Hermes is using your phone. Tap to expand, hold to stop</string>
     <string name="overlay_ball_paused">Paused. Tap to expand, hold to stop</string>
@@ -19,7 +19,7 @@
     <string name="overlay_back_description">Back to Hermes Go</string>
     <string name="overlay_stop_row">Stop</string>
     <string name="overlay_step">Step %1$d</string>
-    <string name="overlay_dsh_working">Hermes at work</string>
+    <string name="overlay_hermes_working">Hermes at work</string>
     <string name="overlay_screen_view">Background screen, view only. Tap to resize</string>
     <string name="overlay_screen_minimize">Minimize the background screen</string>
     <string name="overlay_screen_restore">Background screen minimized. Tap to expand</string>

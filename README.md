@@ -24,7 +24,7 @@ tooling/build-apk.sh --debug -f arm64
 ## 边界
 
 - `app/lib/phone/` 定义任务状态和原生通道契约，`app/lib/ui/phone/` 负责设置和权限入口。`hermes/phone` 发送请求，`hermes/phone/events` 推送状态。状态版本号避免旧查询覆盖新任务，停止操作绑定具体任务 ID。
-- `app/android/app/src/main/` 实现 Android 宿主、无障碍服务、本地文字识别、后台操控与用户授权。手机操控由用户主动开启；无障碍授权和 Shizuku 或无线调试连接各自独立。后台能力取决于设备和 Android 版本。
+- `app/android/app/src/main/` 实现 Android 宿主、无障碍服务、本地文字识别、后台操控与用户授权。详见[手机操控基础设施](docs/design/phone-control.md)。
 - `app/test/phone/` 用原生通道替身测试授权、错误降级和状态时序。`app/android/app/src/test/` 覆盖原生逻辑。真实服务连接、读屏以及后台显示需在设备上验证。
 - `tooling/` 管理环境、版本号、打包、调试和手机测量数据。`app/tool/` 管理 Flutter 工程内的生成和测试工具。
 

@@ -13,7 +13,7 @@ internal data class DeviceFrame(val windows: List<UiWindow>, val keyboard: Boole
         ScreenFormat.observationKeys(windows))
 
     companion object {
-        const val PACKAGE = "org.dsh.benchmark.fixture"
+        const val PACKAGE = "org.hermes.benchmark.fixture"
         const val LABEL = "Benchmark"
         val DISPLAY = Box(0, 0, 400, 800)
     }

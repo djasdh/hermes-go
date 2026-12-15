@@ -22,9 +22,9 @@ import io.github.djasdh.hermes_go.phone.PhoneNotificationMarker
  * android.app APIs only (minSdk 26), so no extra support-library dependency.
  */
 object AdbPairingNotification {
-    const val CHANNEL_ID = "dsh_phone_pairing"
+    const val CHANNEL_ID = "hermes_phone_pairing"
     const val NOTIFICATION_ID = 0x05D4
-    const val CODE_KEY = "dsh_pairing_code"
+    const val CODE_KEY = "hermes_pairing_code"
     private const val ACTION_SUBMIT = "io.github.djasdh.hermes_go.PHONE_ADB_PAIR_CODE"
 
     fun show(context: Context) {
@@ -88,7 +88,7 @@ object AdbPairingNotification {
     class Receiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val code = codeFrom(intent) ?: return
-            Log.i("DshAdbPairing", "notification: received")
+            Log.i("HermesAdbPairing", "notification: received")
             // Pairing opens a socket, which the main thread may not (NetworkOnMainThreadException).
             BackgroundControl.get(context.applicationContext).adbPairFromNotification(code)
         }

@@ -15,7 +15,7 @@ internal class MlKitLocalOcr private constructor(context: Context) : LocalOcr {
     private var active: Job? = null
     // Never shut down on driver retirement or OFF: the original SDK Task may finish later.
     private val cleanup = Executors.newSingleThreadExecutor { work ->
-        Thread(work, "dsh-local-ocr-close").apply { isDaemon = true }
+        Thread(work, "hermes-local-ocr-close").apply { isDaemon = true }
     }
 
     private class Generation {
@@ -258,7 +258,7 @@ internal class MlKitLocalOcr private constructor(context: Context) : LocalOcr {
     }
 
     companion object {
-        internal const val PREFS = "dsh_phone_local_ocr"
+        internal const val PREFS = "hermes_phone_local_ocr"
         internal const val KEY = "enabled"
         private const val MAX_COPY_BYTES = 32L * 1024 * 1024
         private const val MAX_PIXELS = MAX_COPY_BYTES / 4

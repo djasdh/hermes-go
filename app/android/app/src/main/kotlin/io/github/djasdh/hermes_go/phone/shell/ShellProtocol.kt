@@ -2,8 +2,8 @@ package io.github.djasdh.hermes_go.phone.shell
 
 /** Deliberately independent of the virtual-display protocol. */
 object ShellProtocol {
-    const val REVISION = "dsh.android-shell.v1"
-    const val TAG = "dsh.android-shell"
+    const val REVISION = "hermes.android-shell.v1"
+    const val TAG = "hermes.android-shell"
     const val DEFAULT_TIMEOUT_MS = 30_000L
     const val MAX_TIMEOUT_MS = 60_000L
     const val MAX_OUTPUT_BYTES = 64 * 1024

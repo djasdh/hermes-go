@@ -507,14 +507,8 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         return sessions.finish(record, expected)
     }
 
-    /**
-     * Brings the app forward on [sessionId] (just the app when null) after a finished task; Dart
-     * takes a companion task's `companion:` id to her room or leaves the app as it was, never a chat. Started
-     * from the accessibility service when bound. This is a best-effort start under Android's
-     * background-start restrictions, not a guarantee. False when start threw; the caller must
-     * separately observe its ActivityAware host resumed (some vendors block silently).
-     */
-    fun reopen(sessionId: String?, host: String?): Boolean {
+    /** 尝试返回宿主页面；系统仍可能限制后台启动。 */
+    fun reopen(): Boolean {
         val intent = Intent(app, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
         val from: Context = PhoneA11yService.instance ?: app

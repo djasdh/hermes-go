@@ -193,7 +193,7 @@ internal object PhonePromptUi {
                 Thread({
                     try { control.takeOverBackgroundTask(takeover.owner.taskId, takeover) { reply -> main.post { answered(reply) } } }
                     catch (_: Exception) { main.post { answered(null) } }
-                }, "dsh-take-over").apply { isDaemon = true }.start()
+                }, "hermes-take-over").apply { isDaemon = true }.start()
             }
         }
         return button

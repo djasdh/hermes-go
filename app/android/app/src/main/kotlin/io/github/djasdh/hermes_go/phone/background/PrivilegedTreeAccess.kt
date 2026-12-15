@@ -15,14 +15,14 @@ import java.lang.reflect.Proxy
 internal class PrivilegedTreeAccess(private val context: Context) {
     class Failure(val code: String) : Exception()
     private val transactions = TreeTransactions<TreeConnection> { connection ->
-        tracePhase("dsh.bg.treeClose") { connection.close() }
+        tracePhase("hermes.bg.treeClose") { connection.close() }
     }
     fun isIdle(): Boolean = transactions.isIdle()
     fun ready(): Boolean = transactions.ready()
     fun closeOwned(scope: Any): Boolean = transactions.closeOwned(scope)
     fun <T> read(scope: Any, display: Display, pkg: String, unavailable: String, body: (UiAutomation) -> T): T = try {
         transactions.read(scope, { TreeConnection(context, pkg) }) { connection ->
-            val automation = try { tracePhase("dsh.bg.treeConnect") { connection.open(display) } }
+            val automation = try { tracePhase("hermes.bg.treeConnect") { connection.open(display) } }
                 catch (_: Throwable) { throw Failure(unavailable) }
             body(automation)
         }
@@ -56,7 +56,7 @@ internal class PrivilegedTreeAccess(private val context: Context) {
                     // reply fails. The registration retains the client independently of this wait.
                     "connect" -> { runCatching { register(args!![0]!!) }; null }
                     "disconnect" -> { registration.unregister(); null }
-                    "toString" -> "DshTreeConnection"
+                    "toString" -> "HermesTreeConnection"
                     "hashCode" -> System.identityHashCode(proxy)
                     "equals" -> proxy === args?.get(0)
                     else -> throw UnsupportedOperationException("node only")

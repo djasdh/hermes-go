@@ -476,7 +476,7 @@ half4 main(float2 xy) {
     }
 
     companion object {
-        private const val TAG = "DshA11y"
+        private const val TAG = "HermesA11y"
         private const val ALPHA_FLOOR = 0.004f
     }
 }

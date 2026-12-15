@@ -7,7 +7,6 @@ const phoneEvents = EventChannel('hermes/phone/events');
 /// A `status` map as the native module sends it.
 Map<String, Object?> phoneStatus({
   bool enabled = true,
-  bool bridgeListening = true,
   bool a11y = false,
   bool? serviceConnected,
   bool notifications = true,
@@ -30,7 +29,6 @@ Map<String, Object?> phoneStatus({
   Map<String, Object?>? device = const {'manufacturer': 'vivo', 'sdkInt': 35, 'sideloaded': true},
 }) => {
   'enabled': enabled,
-  'bridgeListening': bridgeListening,
   'a11y': {'enabled': a11y, 'serviceConnected': serviceConnected ?? a11y},
   'overlay': a11y,
   'notifications': notifications,
@@ -200,9 +198,6 @@ class FakePhoneNative {
   /// The 悬浮条 settings as the native side keeps them.
   Map<String, Object?> overlay = {'idleOpacity': 0.7, 'autoCollapse': false};
 
-  /// Whether the phone has its own island (`systemIsland`): none by default.
-  Map<String, Object?> systemIsland = {'vendor': false, 'shows': false};
-
   /// Replies for `{ok, reason}` methods, by method name (default ok).
   final results = <String, Map<String, Object?>>{};
 
@@ -345,8 +340,6 @@ class FakePhoneNative {
       case 'setOverlayPrefs':
         overlay = {...overlay, ...args};
         return overlay;
-      case 'systemIsland':
-        return systemIsland;
       case 'finishTask':
         onFinish?.call();
         final reopen = args['reopen'] == true;

@@ -127,9 +127,8 @@ class PhonePrompts(
         }
     }
 
-    /** A chat's id says which conversation asks; her `companion:` run id is no chat and means nothing to the person. */
     private fun labelled(sessionId: String?, text: String) =
-        if (sessionId == null || sessionId.startsWith("companion:")) text else "[$sessionId]\n$text"
+        if (sessionId == null) text else "[$sessionId]\n$text"
 
     /** One UI arbiter, but every native ticket retains its own task and conversation. */
     fun scoped(task: PhoneTasks, sessionId: String?, enabled: () -> Boolean = this.enabled): UserGate = object : UserGate {

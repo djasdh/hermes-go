@@ -65,8 +65,7 @@ class PerformancePlugin : FlutterPlugin, EventChannel.StreamHandler {
                 } ?: run { listenerError = "power_manager_unavailable" }
             }.onFailure { listenerError = it.javaClass.simpleName }
         }
-        ThermalRuntime.lightweight = if (listener != null) thermal.lightweight else null
-        worker = Executors.newSingleThreadExecutor { r -> Thread(r, "dsh-performance").apply { isDaemon = true } }
+        worker = Executors.newSingleThreadExecutor { r -> Thread(r, "hermes-performance").apply { isDaemon = true } }
         worker!!.execute {
             val facts = runCatching { DevicePerformance.read(app) }.getOrElse { DeviceProfile(sdkInt = Build.VERSION.SDK_INT) }
             main.post {
@@ -90,7 +89,6 @@ class PerformancePlugin : FlutterPlugin, EventChannel.StreamHandler {
     )
 
     private fun publish() {
-        ThermalRuntime.lightweight = if (listener != null) thermal.lightweight else null
         sequence++
         sink?.success(snapshot())
     }
@@ -109,7 +107,6 @@ class PerformancePlugin : FlutterPlugin, EventChannel.StreamHandler {
         if (Build.VERSION.SDK_INT >= 29) listener?.let { runCatching { power?.removeThermalStatusListener(it) } }
         listener = null
         power = null
-        ThermalRuntime.lightweight = null
         methods?.setMethodCallHandler(null)
         events?.setStreamHandler(null)
         methods = null

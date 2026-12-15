@@ -2407,7 +2407,7 @@ internal class MainScreenDriver(private val service: PhoneA11yService, private v
 
     companion object {
         private const val OWN_NOTIFICATION = "这是 Hermes 自己的通知或回复框，请由用户操作。" // l10n:keep agent result
-        private const val TAG = "DshA11y"
+        private const val TAG = "HermesA11y"
         // l10n:keep agent screen result
         private const val ACTION_DEADLINE = "本次操作已到截止时间，没有继续派发新的动作。"
         // Identity records this exact cause at an existing cancellation checkpoint.

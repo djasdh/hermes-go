@@ -49,7 +49,6 @@ android {
 
     defaultConfig {
         applicationId = "io.github.djasdh.hermes_go"
-        manifestPlaceholders["appLabel"] = "Hermes Go"
         minSdk = 26
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode.takeIf { it > 1 } ?: buildMinuteVersionCode()

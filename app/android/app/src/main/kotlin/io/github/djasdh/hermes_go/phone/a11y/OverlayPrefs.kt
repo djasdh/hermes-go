@@ -10,7 +10,7 @@ import kotlin.math.roundToInt
  * turns it on), 「屏幕边缘光效」 (the glow round the screen's edge, [EdgeBeam]; on unless turned off)
  * and 「用系统灵动岛显示」 (where the phone's own island shows the task, no floating bar; on unless
  * turned off), in the overlay's own preferences file (with the ball's dock and the capsule's
- * [CapsuleSpot]). The settings page writes them through `dsh/phone` (`setOverlayPrefs`); a showing
+ * [CapsuleSpot]). The settings page writes them through `hermes/phone` (`setOverlayPrefs`); a showing
  * overlay picks changes up at once through [SharedPreferences.OnSharedPreferenceChangeListener].
  */
 data class OverlayPrefs(
@@ -24,7 +24,7 @@ data class OverlayPrefs(
     )
 
     companion object {
-        const val FILE = "dsh_phone_overlay"
+        const val FILE = "hermes_phone_overlay"
         const val K_OPACITY = "idleOpacity"
         const val K_AUTO_FOLD = "autoFold"
         const val K_EDGE_GLOW = "edgeGlow"

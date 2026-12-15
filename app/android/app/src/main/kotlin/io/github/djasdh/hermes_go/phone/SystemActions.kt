@@ -392,7 +392,7 @@ class SystemActions(private val app: Context) : SystemApi {
     }
 
     companion object {
-        private const val TAG = "dsh-phone-sys"
-        const val CHANNEL_NOTIFY = "dsh-phone-notify"
+        private const val TAG = "hermes-phone-sys"
+        const val CHANNEL_NOTIFY = "hermes-phone-notify"
     }
 }

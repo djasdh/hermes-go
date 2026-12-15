@@ -10,8 +10,7 @@ const redactionMark = '•••';
 /// Longest line kept whole.
 const maxLineLength = 2000;
 
-/// The launch-token mask the native side applies to every engine log line
-/// (`CrashClassifier.redact`): `token=•••`.
+/// 与 Android 的 TokenRedactor 保持相同的令牌脱敏规则。
 // Singular token names are credentials except explicit counts and pagination cursors.
 const _tokenName =
     r'(?!(?:[A-Za-z0-9_.-]*[_.-])?'

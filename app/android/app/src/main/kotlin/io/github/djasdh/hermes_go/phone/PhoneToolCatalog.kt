@@ -1,13 +1,6 @@
 package io.github.djasdh.hermes_go.phone
 
-/**
- * The FIXED tool set the bridge serves. The model sees `mcp__phone__<name>`.
- *
- * Never make this depend on permission state: names, descriptions and schemas enter every
- * request, and any change invalidates DeepSeek's KV cache from the first changed token.
- * A call that can't run right now returns an actionable explanation instead. Tests cover the
- * fixed schema served through MCP and its actual Core parsing; change it only on purpose.
- */
+/** 固定的原生手机操作契约，权限状态只影响执行结果。 */
 object PhoneToolCatalog {
     const val APPS = "apps"
     const val OPEN = "open"

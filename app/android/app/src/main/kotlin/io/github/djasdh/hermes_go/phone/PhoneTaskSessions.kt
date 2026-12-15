@@ -1215,7 +1215,7 @@ class PhoneTaskSessions(
         // An implementation memory bound, not a measured throughput limit. Never evict a fence.
         const val MAX_RUNS_PER_LAUNCH = 256
         // l10n:keep agent lifecycle capacity result
-        const val CAPACITY_MESSAGE = "本次引擎保留的手机任务生命周期已达上限，不能安全接收新任务。请重启本地引擎后重试；已有任务仍可结束。"
+        const val CAPACITY_MESSAGE = "手机任务数量已达上限，不能接收新任务。已有任务仍可结束。"
     }
 
 }

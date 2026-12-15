@@ -439,7 +439,7 @@ class PhonePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
                 PhoneTaskReturn(
                     current = { attached && promptOwner === pluginOwner && waitingOwner != null && taskId != null && control.taskOwnerCurrent(taskId, waitingOwner) },
                     visible = control.prompts::appResumed,
-                    launch = { control.reopen(returnSession, host) },
+                    launch = { control.reopen() },
                     notify = { taskId != null && control.notificationGate.notifyFinished(taskId, returnSession, host) },
                     schedule = { delay, block -> main.postDelayed(block, delay) },
                     clock = SystemClock::elapsedRealtime,

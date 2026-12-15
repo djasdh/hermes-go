@@ -57,7 +57,7 @@ class ShizukuStarter(
     private val serviceVersion = context.packageManager.getPackageInfo(context.packageName, 0).versionCode
     private val args0: Shizuku.UserServiceArgs
         get() = Shizuku.UserServiceArgs(ComponentName(context, PrivilegedDisplayService::class.java))
-            .tag("dsh.vdisplay").processNameSuffix("vdisplay").version(serviceVersion).daemon(false)
+            .tag("hermes.vdisplay").processNameSuffix("vdisplay").version(serviceVersion).daemon(false)
 
     private fun appInstalled(): Boolean =
         runCatching { context.packageManager.getApplicationInfo(PACKAGE, 0); true }.getOrDefault(false)

@@ -89,7 +89,7 @@ class LogRedactor {
         // Explicit credential names do not use value length or numeric content as a proxy.
         // Use the live log's token-name rule, including its count/cursor exclusions.
         private val CREDENTIAL_KEY = Regex(
-            """(?:.*[_.-])?(?:api[_-]?key|access[_-]?key|private[_-]?key)|${CrashClassifier.TOKEN_NAME}""",
+            """(?:.*[_.-])?(?:api[_-]?key|access[_-]?key|private[_-]?key)|${TokenRedactor.TOKEN_NAME}""",
             RegexOption.IGNORE_CASE,
         )
 
@@ -126,7 +126,7 @@ class LogRedactor {
                 }
                 text = out.append(text, at, text.length).toString()
             }
-            text = CrashClassifier.redact(text)
+            text = TokenRedactor.redact(text)
             text = AUTH.replace(text) { "${it.groupValues[1]} $MARK" }
             return assignments(text)
         }

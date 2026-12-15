@@ -19,7 +19,7 @@ import java.io.OutputStream
 object Proto {
     const val NAVIGATION = "navigation"
     // A running service whose revision differs is refused at connect and replaced (see the starters).
-    const val REVISION = "dsh-vdisplay-12"
+    const val REVISION = "hermes-vdisplay-12"
 
     // request keys
     const val OP = "op"

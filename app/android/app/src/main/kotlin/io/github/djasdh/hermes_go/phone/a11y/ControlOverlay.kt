@@ -725,7 +725,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         if (live != null && live.id != timedTask) { timedTask = live.id; taskStartedAt = now() }
         val stepsDone = steps.count
         val sub = listOfNotNull(app, if (stepsDone > 0) s(R.string.overlay_step, stepsDone) else null).joinToString(sep)
-            .ifEmpty { s(R.string.overlay_dsh_working) }
+            .ifEmpty { s(R.string.overlay_hermes_working) }
         val icon = app?.let(::iconFor)
         val state = CapsuleState(
             line = text,
@@ -1127,7 +1127,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
     }
 
     /**
-     * 回到 Hermes Go: the chat (or companion room) this task belongs to. A task on the person's own screen is paused first —
+     * 回到 Hermes Go: A task on the person's own screen is paused first —
      * Hermes would otherwise go on tapping in whatever app is in front, now Hermes Go itself; one on the
      * background screen goes on.
      */
@@ -1135,8 +1135,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         if (!stoppedNote && !paused && !onBackground()) togglePause()
         endEditing()
         val control = PhoneControl.peek()
-        val session = control?.liveTask()?.id?.let { control.taskSession(it) }
-        if (control == null || !control.reopen(session, null)) {
+        if (control == null || !control.reopen()) {
             val intent = service.packageManager.getLaunchIntentForPackage(service.packageName)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try { if (intent != null) service.startActivity(intent) } catch (e: Exception) { Log.w(TAG, "back to app: ${e.javaClass.simpleName}") }
         }
@@ -1491,7 +1490,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
             Thread({
                 try { control.takeOverBackgroundTask(takeover.owner.taskId, takeover) { reply -> main.post { answered(reply) } } }
                 catch (_: Exception) { main.post { answered(null) } }
-            }, "dsh-take-over").apply { isDaemon = true }.start()
+            }, "hermes-take-over").apply { isDaemon = true }.start()
         }
         return button
     }
@@ -2058,7 +2057,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
     private fun dp(v: Int) = service.dp(v)
 
     companion object {
-        private const val TAG = "DshA11y"
+        private const val TAG = "HermesA11y"
         private const val ARM_MS = 600L
 
         /** The app's page link for 解除限制 (lib/ui/settings/index/spots.dart). */

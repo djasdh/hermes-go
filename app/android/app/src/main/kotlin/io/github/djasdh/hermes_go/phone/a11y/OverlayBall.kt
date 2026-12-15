@@ -566,7 +566,7 @@ internal class OverlayBall(
     }
 
     companion object {
-        private const val TAG = "DshA11y"
+        private const val TAG = "HermesA11y"
         private const val PREFS = OverlayPrefs.FILE
         private const val K_SIDE = "ballSide"
         private const val K_Y = "ballY"

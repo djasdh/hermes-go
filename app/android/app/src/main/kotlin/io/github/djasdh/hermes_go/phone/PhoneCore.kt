@@ -264,7 +264,7 @@ class PhoneCore(
         }
         if (!env.enabled()) {
             // l10n:keep agent tool result
-            return ToolOutput("手机操控已在 Hermes 设置里关闭。请用户在 设置 → 手机操控 里打开后重启引擎。", isError = true)
+            return ToolOutput("手机操控已在 Hermes 设置里关闭。请用户在 Hermes Go 中开启手机操控。", isError = true)
         }
         return null
     }

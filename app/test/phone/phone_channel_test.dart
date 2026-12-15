@@ -115,7 +115,6 @@ void main() {
     expect(native.methods, ['status']);
     expect(s.ready, isTrue);
     expect(s.enabled, isTrue);
-    expect(s.bridgeListening, isTrue);
     expect(s.a11y.ok, isTrue);
     expect(s.notifications, isFalse);
     expect(s.background.mode, PhoneBackgroundMode.shizuku);
