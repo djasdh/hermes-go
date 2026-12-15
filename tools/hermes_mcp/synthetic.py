@@ -1792,9 +1792,11 @@ class Synthetic:
             if not (-90 <= float(lat) <= 90 and -180 <= float(lng) <= 180):
                 _invalid("经纬度超出范围")
             destination = {"lat": lat, "lng": lng}
-        map_name = _opt_enum(args, "map", MAPS, default="amap")
+        map_name = _opt_enum(args, "map", MAPS, default="system")
         mode = _opt_enum(args, "mode", MAP_MODES, default="search")
         assert map_name is not None and mode is not None
+        if map_name in ("amap", "baidu") and mode == "search":
+            _fail("UNAVAILABLE", "原生 Device 不支持指定地图的搜索模式")
         package = {"amap": "com.autonavi.minimap", "baidu": "com.baidu.BaiduMap",
                    "system": "com.android.intentresolver"}[map_name]
         uri = (f"geo:0,0?q={quote_plus(str(destination['address']))}" if map_name == "system" and "address" in destination

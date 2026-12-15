@@ -672,6 +672,10 @@ class PersonalAcceptanceTests(AcceptanceBase):
         client.err("map_open", {})
         client.err("map_open", {"lat": 91, "lng": 0})
         client.err("map_open", {"address": "北京", "map": "google"})
+        client.err("map_open", {"address": "北京", "map": "amap", "mode": "search"}, "UNAVAILABLE")
+        client.err("map_open", {"address": "北京", "map": "baidu"}, "UNAVAILABLE")
+        default_map = client.ok("map_open", {"address": "北京"})[0]
+        self.assertEqual((default_map["map"], default_map["package"]), ("system", "com.android.intentresolver"))
 
         created, _ = client.ok("reminder", {"action": "create", "text": "合成提醒",
                                             "time": "2026-10-27T08:00:00+08:00", "timezone": "Asia/Shanghai"})
