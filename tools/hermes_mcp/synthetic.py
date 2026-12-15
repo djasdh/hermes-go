@@ -1861,6 +1861,8 @@ class Synthetic:
                 _invalid("update 至少需要 text、time 或 timezone 中的一项")
             if record is None:
                 _fail("NOT_FOUND", f"没有这个提醒：{rid}")
+            if record["status"] == "fired":
+                _fail("ALREADY_FIRED", f"提醒已经触发，不能{action}")
             if record["status"] == "cancelled":
                 _fail("ALREADY_CANCELLED", "这条提醒已经取消")
             new_text = _req_str(args, "text", max_len=1000) if "text" in args else str(record["text"])
@@ -1882,6 +1884,8 @@ class Synthetic:
         _fields(args, {"action", "id"})
         if record is None:
             _fail("NOT_FOUND", f"没有这个提醒：{rid}")
+        if record["status"] == "fired":
+            _fail("ALREADY_FIRED", f"提醒已经触发，不能{action}")
         if record["status"] == "cancelled":
             _fail("ALREADY_CANCELLED", "这条提醒已经取消")
         record["status"] = "cancelled"

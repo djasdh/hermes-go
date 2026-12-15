@@ -687,7 +687,13 @@ class PersonalAcceptanceTests(AcceptanceBase):
         self.assertTrue({rid, rid2} <= {item["id"] for item in listing["reminders"]})
         self.assertTrue(all(set(item) == {"id", "text", "time", "timezone", "status"} for item in listing["reminders"]))
         past = client.ok("reminder", {"action": "create", "text": "过去提醒", "time": "2026-10-23T08:00:00+08:00"})[0]
+        past_id = past["reminder"]["id"]
         self.assertEqual(past["reminder"]["status"], "fired")
+        client.err("reminder", {"action": "update", "id": past_id, "text": "复活"}, "ALREADY_FIRED")
+        client.err("reminder", {"action": "update", "id": past_id,
+                                "time": "2099-01-01T09:00:00+08:00"}, "ALREADY_FIRED")
+        client.err("reminder", {"action": "cancel", "id": past_id}, "ALREADY_FIRED")
+        self.assertNotIn(past_id, {item["id"] for item in client.ok("reminder", {"action": "list"})[0]["reminders"]})
         self.assertEqual(client.ok("reminder", {"action": "update", "id": rid, "text": "已改提醒"})[0]["reminder"]["text"], "已改提醒")
         moved = client.ok("reminder", {"action": "update", "id": rid, "time": "2026-10-29T10:00:00+08:00"})[0]
         self.assertIn("2026-10-29T10:00:00+08:00", moved["reminder"]["time"])
