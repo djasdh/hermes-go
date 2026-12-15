@@ -5,6 +5,8 @@ void registerPhoneLicenses() {
   LicenseRegistry.addLicense(
     () => Stream<LicenseEntry>.fromIterable(const [
       LicenseEntryWithLineBreaks(['Phase'], _phaseNotice),
+      LicenseEntryWithLineBreaks(['DSHA'], 'MIT License\n\nCopyright (c) 2026 qiannianhuanxiang\n\n$_mitTerms'),
+      LicenseEntryWithLineBreaks(['PiPilot'], 'MIT License\n\nCopyright (c) 2026 CikeSeven\n\n$_mitTerms'),
       LicenseEntryWithLineBreaks(['Shizuku-API'], _shizukuMit),
       LicenseEntryWithLineBreaks(['libadb-android'], _libadbNotice + _apache2),
       LicenseEntryWithLineBreaks(['spake2-android'], '$_spake2Notice$_lgpl3\n$_gpl3'),

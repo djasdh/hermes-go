@@ -43,6 +43,10 @@ used under the MIT License with the author's permission.
 | 许可 | MIT |
 | 用途 | 通用组件与主题的结构和部分实现 |
 
+### DSHA（MIT）
+
+后台操控的 `phone/background/PrivilegedDisplayEntry.kt` 包含来自 [DSHA](https://github.com/DSH-APP/DSHA) 的 `app_process` 入口。
+
 ## Android 原生依赖
 
 以下库作为 Gradle 依赖打包进 APK，未复制进源码。
@@ -64,6 +68,7 @@ used under the MIT License with the author's permission.
 ```text
 Copyright (c) 2026 CikeSeven                                   (PiPilot)
 Copyright (c) 2026 CikeSeven                                   (Phase)
+Copyright (c) 2026 qiannianhuanxiang                           (DSHA)
 Copyright (c) 2021 RikkaW                                      (Shizuku-API)
 ```
 

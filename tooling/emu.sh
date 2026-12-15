@@ -8,12 +8,14 @@
 #   tooling/emu.sh text <string>     type text into the focused field
 #   tooling/emu.sh wait-boot         block until the emulator finished booting
 set -euo pipefail
-source "$(dirname "$0")/env.sh"
+if ! command -v adb >/dev/null; then
+  source "$(dirname "$0")/env.sh"
+fi
 PKG=io.github.djasdh.hermes_go
 SHOTS="$(dirname "$0")/shots"
 
 case "${1:-}" in
-  install) adb install -r -g "$2" ;;
+  install) adb install -r "$2" ;;
   launch) adb shell monkey -p "$PKG" -c android.intent.category.LAUNCHER 1 >/dev/null ;;
   stop) adb shell am force-stop "$PKG" ;;
   shot)
