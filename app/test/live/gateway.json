@@ -1,0 +1,88 @@
+{
+  "commit": "caafe5389ae585ef77387a962aee05b1bcf17029",
+  "receipt": {
+    "admission_id": "a",
+    "ref": {
+      "profile_id": "default",
+      "session_id": "chat"
+    },
+    "sequence": 1,
+    "status": "started",
+    "outcome": null,
+    "authority_epoch": 1,
+    "execution_generation": 1
+  },
+  "events": [
+    {
+      "jsonrpc": "2.0",
+      "method": "event",
+      "params": {
+        "admission_id": "a",
+        "execution_generation": 1,
+        "authority_epoch": 1,
+        "type": "message.start",
+        "session_id": "chat",
+        "payload": {},
+        "replay_epoch": "0123456789abcdef0123456789abcdef",
+        "seq": 1
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "event",
+      "params": {
+        "admission_id": "a",
+        "execution_generation": 1,
+        "authority_epoch": 1,
+        "type": "tool.start",
+        "session_id": "chat",
+        "payload": {
+          "tool_name": "search",
+          "tool_call_id": "t"
+        },
+        "replay_epoch": "0123456789abcdef0123456789abcdef",
+        "seq": 2
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "event",
+      "params": {
+        "admission_id": "a",
+        "execution_generation": 1,
+        "authority_epoch": 1,
+        "type": "tool.complete",
+        "session_id": "chat",
+        "payload": {
+          "tool_name": "search",
+          "tool_call_id": "t",
+          "is_error": false
+        },
+        "replay_epoch": "0123456789abcdef0123456789abcdef",
+        "seq": 3
+      }
+    },
+    {
+      "jsonrpc": "2.0",
+      "method": "event",
+      "params": {
+        "admission_id": "a",
+        "execution_generation": 1,
+        "authority_epoch": 1,
+        "type": "message.complete",
+        "session_id": "chat",
+        "payload": {
+          "text": "**车次**： [详情](https://example.org) 🚄"
+        },
+        "replay_epoch": "0123456789abcdef0123456789abcdef",
+        "seq": 4
+      }
+    }
+  ],
+  "surface": {
+    "surface_v1": {
+      "surface": "voice-live",
+      "voice_context": "User: 去上海\nVoice assistant: 什么时候？\nUser: 明天 上午。"
+    }
+  }
+}

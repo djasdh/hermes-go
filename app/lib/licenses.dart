@@ -16,6 +16,7 @@ void registerAppLicenses() {
       LicenseEntryWithLineBreaks(['Phosphor Icons'], 'MIT License\n\nCopyright (c) 2023 Phosphor Icons\n\n$_mitTerms'),
       LicenseEntryWithLineBreaks(['DeepSeek'], 'MIT License\n\nCopyright (c) 2026 DeepSeek\n\n$_mitTerms'),
       LicenseEntryWithLineBreaks(['Phase'], _phaseNotice),
+      LicenseEntryWithLineBreaks(['Hermes Agent'], 'MIT License\n\nCopyright (c) 2025 Nous Research\n\n$_mitTerms'),
       LicenseEntryWithLineBreaks(['DSHA'], 'MIT License\n\nCopyright (c) 2026 qiannianhuanxiang\n\n$_mitTerms'),
       LicenseEntryWithLineBreaks(['PiPilot'], 'MIT License\n\nCopyright (c) 2026 CikeSeven\n\n$_mitTerms'),
       LicenseEntryWithLineBreaks(['Shizuku-API'], _shizukuMit),
