@@ -1322,18 +1322,17 @@ class Synthetic:
             info = self._exec_type(self.displays[display], obs.scene, str(meta["key"]), text, submit)
         else:
             display = display_arg or "main"
-            if display == "background":
-                _invalid("后台屏不支持当前焦点输入")
-            if submit:
-                _invalid("当前焦点输入不支持 submit")
+            # 与 V1 一致：省略 observation/id 时使用当前焦点，并保留 submit；生产
+            # device.py 把这一路径映射为 run 的 type 步骤。无焦点、敏感字段与后台
+            # 无焦点的拒绝仍由 _exec_type 负责，不在此无条件收紧参数。
             if not text or _utf16_len(text) > MAX_BODY:
                 _invalid("当前焦点输入需要 1–2000 个 UTF-16 单元")
             ds = self.displays[display]
-            info = self._exec_type(ds, self._scene(ds), None, text, False)
-        data, _ = self._after(display)
-        data.update({"entered": True, "submitted": info["submitted"], "length": len(text),
-                     "readback": info["readback"], "changed": True})
-        return data, None
+            info = self._exec_type(ds, self._scene(ds), None, text, submit)
+        # 输入改变了屏幕内容：让输入前的观测失效，但不生成新屏、不回传原文或截图。
+        # 只递增版本号，_resolve 的 version 检查会拒绝旧观测，调用方需重新 screen。
+        self.displays[display]["version"] += 1
+        return {"entered": True, "submitted": info["submitted"], "length": len(text)}, None
 
     def _tool_scroll(self, args: dict[str, Any]) -> ToolResult:
         _fields(args, {"direction", "display", "observation", "id"}, ("direction",))

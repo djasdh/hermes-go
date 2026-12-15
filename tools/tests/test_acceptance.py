@@ -493,23 +493,40 @@ class PhoneAcceptanceTests(AcceptanceBase):
         self.assertTrue(any("张三" in el.get("text", "") for el in thread["elements"]))
         input_el = _find(thread["elements"], view_id="messages:input")
         typed, _ = client.ok("type", {"observation": thread["observation"], "id": input_el["id"], "text": "你好，合成测试"})
+        self.assertEqual(set(typed), {"entered", "submitted", "length"})
         self.assertEqual((typed["entered"], typed["submitted"], typed["length"]), (True, False, len("你好，合成测试")))
-        self.assertTrue(any(el.get("text") == "你好，合成测试" for el in typed["elements"]))
-        sent, _ = client.ok("type", {"observation": typed["observation"], "id": input_el["id"], "text": "已发送内容", "submit": True})
+        # 输入后未再次 screen 就复用输入前的观测必须失败（只失效，不生成新屏）。
+        client.err("type", {"observation": thread["observation"], "id": input_el["id"],
+                            "text": "复用旧图"}, "STALE_OBSERVATION")
+        typed_scene = client.ok("screen", {"detail": True})[0]
+        self.assertTrue(any(el.get("text") == "你好，合成测试" for el in typed_scene["elements"]))
+        sent, _ = client.ok("type", {"observation": typed_scene["observation"], "id": input_el["id"], "text": "已发送内容", "submit": True})
+        self.assertEqual(set(sent), {"entered", "submitted", "length"})
         self.assertEqual((sent["entered"], sent["submitted"], sent["length"]), (True, True, len("已发送内容")))
-        self.assertTrue(any(el.get("text") == "我：已发送内容" for el in sent["elements"]))
-        client.err("type", {"observation": sent["observation"], "id": input_el["id"]})
-        client.err("type", {"observation": sent["observation"], "text": "缺 id"})
-        client.err("type", {"observation": sent["observation"], "id": 1, "text": "非输入框"})
+        sent_scene = client.ok("screen", {"detail": True})[0]
+        self.assertTrue(any(el.get("text") == "我：已发送内容" for el in sent_scene["elements"]))
+        client.err("type", {"observation": sent_scene["observation"], "id": input_el["id"]})
+        client.err("type", {"observation": sent_scene["observation"], "text": "缺 id"})
+        client.err("type", {"observation": sent_scene["observation"], "id": 1, "text": "非输入框"})
 
         focused_scene = client.ok("screen", {"detail": True})[0]
         focus_input = _find(focused_scene["elements"], view_id="messages:input")
         client.ok("tap", {"observation": focused_scene["observation"], "id": focus_input["id"]})
-        self.assertEqual(client.ok("type", {"text": "焦点输入文字"})[0]["readback"], "焦点输入文字")
-        client.err("type", {"text": "焦点输入", "submit": True})
+        focused_typed, _ = client.ok("type", {"text": "焦点输入文字"})
+        self.assertEqual(set(focused_typed), {"entered", "submitted", "length"})
+        self.assertEqual((focused_typed["entered"], focused_typed["submitted"]), (True, False))
+        focus_scene = client.ok("screen", {"detail": True})[0]
+        self.assertTrue(any(el.get("text") == "焦点输入文字" for el in focus_scene["elements"]))
+        focus_sent, _ = client.ok("type", {"text": "焦点提交", "submit": True})
+        self.assertEqual((focus_sent["entered"], focus_sent["submitted"]), (True, True))
+        client.err("type", {"observation": focus_scene["observation"], "id": focus_input["id"],
+                            "text": "复用旧图"}, "STALE_OBSERVATION")
+        focus_sent_scene = client.ok("screen", {"detail": True})[0]
+        self.assertTrue(any(el.get("text") == "我：焦点提交" for el in focus_sent_scene["elements"]))
         self.assertEqual(client.ok("type", {"text": "x" * 600})[0]["length"], 600)
         client.err("type", {"text": "x" * 2001})
-        client.err("type", {"text": "后台焦点", "display": "background"})
+        # 后台没有焦点时由 _exec_type 拒绝，而不是在入口无条件收紧参数。
+        client.err("type", {"text": "后台焦点", "display": "background"}, "NO_FOCUS")
 
         client.ok("open", {"app": "登录测试"})
         login = client.ok("screen", {"detail": True})[0]
@@ -517,7 +534,10 @@ class PhoneAcceptanceTests(AcceptanceBase):
             field = _find(login["elements"], description=label)
             client.err("type", {"observation": login["observation"], "id": field["id"], "text": "secret"}, "SECRET_FIELD")
         account = _find(login["elements"], description="账号")
-        self.assertEqual(client.ok("type", {"observation": login["observation"], "id": account["id"], "text": "demo"})[0]["readback"], "demo")
+        account_typed, _ = client.ok("type", {"observation": login["observation"], "id": account["id"], "text": "demo"})
+        self.assertEqual(set(account_typed), {"entered", "submitted", "length"})
+        account_scene = client.ok("screen", {"detail": True})[0]
+        self.assertTrue(any(el.get("text") == "demo" for el in account_scene["elements"]))
 
         home, _ = client.ok("key", {"key": "home"})
         self.assertEqual((home["package"], home["dispatched"]), ("com.android.launcher3", True))
