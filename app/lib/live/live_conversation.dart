@@ -52,6 +52,8 @@ class _ActiveTurn {
     required this.submittedAt,
     this.admissionId,
     this.generation,
+    this.authorityEpoch,
+    this.authorityGeneration,
     this.busy = false,
     this.turnObserved = false,
   });
@@ -62,6 +64,13 @@ class _ActiveTurn {
   final DateTime submittedAt;
   String? admissionId;
   int? generation;
+
+  // Gateway Session Authority 的内部印记状态（对齐 execution-authority.ts）：
+  // 一次受理固定一个 authority_epoch/execution_generation，迟到或倒退的帧被隔离。
+  String? authorityEpoch;
+  int? authorityGeneration;
+  bool authorityTerminal = false;
+  final Set<String> retiredAuthorityEpochs = <String>{};
 
   bool busy;
   bool turnObserved;
@@ -256,6 +265,82 @@ class LiveConversation {
     if (current == null || generation >= current) {
       _latestGeneration = generation;
     }
+  }
+
+  // 上游 execution-authority.ts 把数值 epoch 归一化成字符串身份，印记只在
+  // epoch 与 generation 同时存在时才成立（只有 generation 不算带印记）。
+  static String? _authorityEpochOf(Object? value) {
+    if (value is String && value.isNotEmpty) {
+      return value;
+    }
+    if (value is int) {
+      return value.toString();
+    }
+    if (value is num && value.isFinite && value == value.roundToDouble()) {
+      return value.toInt().toString();
+    }
+    return null;
+  }
+
+  static ({String epoch, int generation})? _authorityStampOf(Map<String, dynamic> event) {
+    final epoch = _authorityEpochOf(event['authority_epoch']);
+    if (epoch == null) {
+      return null;
+    }
+    final generation = _nonNegativeInt(event['execution_generation']);
+    return generation == null ? null : (epoch: epoch, generation: generation);
+  }
+
+  /// 按上游 SessionEvents 的权威印记隔离事件：带印记的帧必须属于当前 execution，
+  /// 只有 session.info / message.start 能建立新 epoch，迟到的完成帧不能。
+  bool _acceptAuthorityEvent(
+    _ActiveTurn turn,
+    String type,
+    Map<String, dynamic> event,
+    Map<String, dynamic> payload,
+    int? payloadGeneration,
+  ) {
+    final currentEpoch = turn.authorityEpoch;
+    final currentGeneration = turn.authorityGeneration;
+    if (currentEpoch == null || currentGeneration == null) {
+      return true; // 回执无印记：保持未带 authority 的后端原有行为。
+    }
+    final stamp = _authorityStampOf(event) ??
+        (type == 'session.info' ? _authorityStampOf(payload) : null);
+    if (stamp == null) {
+      return true;
+    }
+    if (turn.retiredAuthorityEpochs.contains(stamp.epoch)) {
+      return false;
+    }
+    const lifecycleTypes = <String>{'session.info', 'message.start', 'message.complete', 'message.error'};
+    if (!lifecycleTypes.contains(type)) {
+      // 输出类帧只能跟随当前 execution，且该 execution 尚未终结。
+      return stamp.epoch == currentEpoch &&
+          stamp.generation == currentGeneration &&
+          !turn.authorityTerminal;
+    }
+    if (stamp.epoch == currentEpoch) {
+      if (stamp.generation < currentGeneration) {
+        return false;
+      }
+      if (stamp.generation == currentGeneration &&
+          turn.authorityTerminal &&
+          (type == 'message.start' || payload['running'] == true)) {
+        return false;
+      }
+    } else {
+      if (type != 'session.info' && type != 'message.start') {
+        return false;
+      }
+      turn.retiredAuthorityEpochs.add(currentEpoch);
+      turn.authorityEpoch = stamp.epoch;
+    }
+    turn.authorityGeneration = stamp.generation;
+    if (type == 'message.complete' || type == 'message.error' || payload['running'] == false) {
+      turn.authorityTerminal = true;
+    }
+    return true;
   }
 
   /// 最近一段对话字幕（按时间窗口与条数裁剪），对应原 `contextWindow()`。
@@ -656,6 +741,8 @@ class LiveConversation {
       submittedAt: pending.submittedAt,
       admissionId: admissionId,
       generation: generation,
+      authorityEpoch: _authorityEpochOf(receipt['authority_epoch']),
+      authorityGeneration: generation,
       busy: receipt['status'] == 'started',
       turnObserved: receipt['status'] == 'started',
     );
@@ -813,16 +900,15 @@ class LiveConversation {
 
     final topGeneration = _nonNegativeInt(event['execution_generation']);
     final payloadGeneration = _nonNegativeInt(payload['execution_generation']);
+    if (!_acceptAuthorityEvent(turn, type, event, payload, payloadGeneration)) {
+      return;
+    }
     if (payloadGeneration != null) {
       _noteGeneration(payloadGeneration);
     }
     if (topGeneration != null) {
       _noteGeneration(topGeneration);
-      if (turn.generation == null) {
-        turn.generation = topGeneration;
-      } else if (turn.generation != topGeneration) {
-        return;
-      }
+      turn.generation = topGeneration;
     }
 
     switch (type) {
