@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../runtime/hermes_chat_controller.dart';
 import '../../runtime/hermes_runtime_client.dart';
+import 'hermes_connection_sheet.dart';
 import 'hermes_markdown.dart';
 
 class HermesChatPage extends StatefulWidget {
@@ -56,16 +57,18 @@ class _HermesChatPageState extends State<HermesChatPage> {
   }
 
   String _statusText(HermesRuntimeStatus status) {
+    final remote = _controller.connectionConfig.isRemote;
+    final label = remote ? '服务器 Hermes' : '本机 Hermes';
     final progress = status.installProgress;
     return switch (status.phase) {
-      HermesRuntimePhase.notInstalled => '本机运行时未安装',
-      HermesRuntimePhase.installing => progress == null ? '正在安装本机运行时' : '正在安装 $progress%',
-      HermesRuntimePhase.starting => '正在启动本机 Hermes',
+      HermesRuntimePhase.notInstalled => remote ? 'Bridge 运行时未安装' : '本机运行时未安装',
+      HermesRuntimePhase.installing => progress == null ? '正在安装运行时' : '正在安装 $progress%',
+      HermesRuntimePhase.starting => remote ? '正在连接服务器 Hermes' : '正在启动本机 Hermes',
       HermesRuntimePhase.running =>
-        status.connection == 'connected' ? '本机 Hermes · 已连接' : '本机 Hermes · 连接中',
+        status.connection == 'connected' ? '$label · 已连接' : '$label · 连接中',
       HermesRuntimePhase.stopping => '正在停止',
-      HermesRuntimePhase.stopped => '本机 Hermes 已停止',
-      HermesRuntimePhase.error => status.error ?? '本机 Hermes 错误',
+      HermesRuntimePhase.stopped => '$label 已停止',
+      HermesRuntimePhase.error => status.error ?? '$label 错误',
     };
   }
 
@@ -113,6 +116,13 @@ class _HermesChatPageState extends State<HermesChatPage> {
                         ],
                       ),
                     ),
+                    IconButton(
+                      tooltip: '连接设置',
+                      onPressed: _controller.starting
+                          ? null
+                          : () => showHermesConnectionSheet(context, _controller),
+                      icon: const Icon(Icons.tune),
+                    ),
                     if (status.phase == HermesRuntimePhase.installing ||
                         status.phase == HermesRuntimePhase.starting)
                       const SizedBox(
@@ -123,8 +133,8 @@ class _HermesChatPageState extends State<HermesChatPage> {
                     else
                       IconButton(
                         tooltip: status.phase == HermesRuntimePhase.running
-                            ? '停止本机 Hermes'
-                            : '启动本机 Hermes',
+                            ? '停止 Hermes'
+                            : '启动 Hermes',
                         onPressed: _controller.starting
                             ? null
                             : () async {
@@ -226,7 +236,9 @@ class _HermesChatPageState extends State<HermesChatPage> {
             const Text('Hermes Go', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
             Text(
-              '本机 Hermes 运行在手机内部，可以读取工作区、执行命令和调用工具。',
+              _controller.connectionConfig.isRemote
+                  ? '已连接远程 Hermes 服务器，可以读取服务器工作区、执行命令和调用工具。'
+                  : '本机 Hermes 运行在手机内部，可以读取工作区、执行命令和调用工具。',
               textAlign: TextAlign.center,
               style: TextStyle(color: scheme.onSurfaceVariant, height: 1.5),
             ),

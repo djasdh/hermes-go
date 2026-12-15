@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'hermes_connection_config.dart';
 import 'hermes_runtime_client.dart';
 
 enum HermesChatRole { user, assistant, tool, error, notice }
@@ -68,6 +69,7 @@ class HermesChatController extends ChangeNotifier {
   final List<HermesChatMessage> messages = [];
 
   HermesRuntimeStatus status = const HermesRuntimeStatus();
+  HermesConnectionConfig connectionConfig = const HermesConnectionConfig();
   HermesPendingPrompt? pendingPrompt;
   String? error;
   bool starting = false;
@@ -92,7 +94,37 @@ class HermesChatController extends ChangeNotifier {
         notifyListeners();
       },
     );
+    try {
+      connectionConfig =
+          HermesConnectionConfig.fromMap(await _client.connectionConfig());
+    } catch (_) {
+      // Keep the built-in local default when native config is unavailable.
+    }
     await refreshStatus();
+  }
+
+  /// Switches the Bridge between local PRoot Hermes and a remote server, then
+  /// resets the conversation because session ids belong to the old backend.
+  Future<void> configure(HermesConnectionConfig next) async {
+    if (next.isRemote && next.connectUrl.isEmpty) {
+      throw const HermesRuntimeException('INVALID_CONFIG', '服务器地址无效');
+    }
+    await _client.saveConnectionConfig(next.toMap());
+    connectionConfig = next;
+    _sessionId = null;
+    _executionGeneration = null;
+    _assistantId = null;
+    pendingPrompt = null;
+    turnRunning = false;
+    error = null;
+    messages.clear();
+    _add(
+      HermesChatRole.notice,
+      next.isRemote
+          ? '已切换到服务器 Hermes（${next.displayTarget}）'
+          : '已切换到本机 Hermes',
+    );
+    notifyListeners();
   }
 
   Future<void> refreshStatus() async {
@@ -243,6 +275,12 @@ class HermesChatController extends ChangeNotifier {
       status = await _client.status();
       notifyListeners();
       if (status.connection == 'connected') return;
+      if (status.connection == 'error') {
+        throw HermesRuntimeException(
+          'CONNECT_FAILED',
+          status.error ?? '连接 Hermes 失败',
+        );
+      }
       if (status.phase == HermesRuntimePhase.error) {
         throw HermesRuntimeException(
           'RUNTIME_ERROR',
@@ -260,6 +298,12 @@ class HermesChatController extends ChangeNotifier {
       status = await _client.status();
       notifyListeners();
       if (status.connection == 'connected') return;
+      if (status.connection == 'error') {
+        throw HermesRuntimeException(
+          'CONNECT_FAILED',
+          status.error ?? '连接 Hermes 失败',
+        );
+      }
       if (status.phase == HermesRuntimePhase.error) {
         throw HermesRuntimeException(
           'RUNTIME_ERROR',
@@ -273,12 +317,12 @@ class HermesChatController extends ChangeNotifier {
 
   Future<void> _ensureSession() async {
     if (_sessionId != null) return;
+    final params = <String, Object?>{'source': 'gui'};
+    final cwd = connectionConfig.effectiveCwd;
+    if (cwd.isNotEmpty) params['cwd'] = cwd;
     final result = await _client.bridgeCall('gateway.request', {
       'method': 'session.create',
-      'params': {
-        'source': 'gui',
-        'cwd': '/root/workspace',
-      },
+      'params': params,
     });
     final map = _map(result);
     final id = _text(map['session_id']);

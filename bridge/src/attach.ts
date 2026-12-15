@@ -34,12 +34,17 @@ export class DirectAttachProvider implements GatewayAttachProvider {
   constructor(private readonly options: DirectAttachOptions) {}
 
   async attach(): Promise<GatewayConnection> {
+    // An explicit empty list means "dial without a WebSocket subprotocol".
+    // Remote Webapp token gateways accept the socket without echoing
+    // `hermes-gateway-v1`, and Node's `ws` fails the handshake with
+    // "Server sent no subprotocol" whenever one was offered but not selected.
+    // Omitting `protocols` keeps the canonical local-attach default.
     return {
       url: this.options.url,
       protocols:
-        this.options.protocols && this.options.protocols.length > 0
-          ? [...this.options.protocols]
-          : ['hermes-gateway-v1'],
+        this.options.protocols === undefined
+          ? ['hermes-gateway-v1']
+          : [...this.options.protocols],
       profile_id: this.options.profileId ?? 'default',
       instance_id: this.options.instanceId ?? 'hermes-go-bridge',
     }

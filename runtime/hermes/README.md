@@ -287,4 +287,53 @@ rootfs resolvers: 198.18.0.2, 114.114.114.114, 223.5.5.5
 `auth.json` 只保存凭据指纹，真正的 key 必须在 `.env` 里（例如
 `DEEPSEEK_API_KEY=...`），否则 Gateway 能启动但无法推理。
 
+## 远程服务器连接（2026-12-16）
+
+对话页右上角的调节图标打开“连接方式”，可选 **本机** 或 **服务器**：
+
+- 本机：`connect {mode:"local"}`，沿用 PRoot 内的 `hermes gateway attach`。
+- 服务器：填服务器地址（`http://host:9120`、`https://host/prefix`、
+  `wss://…` 或裸 `host:port`）和会话令牌。`resolveGatewayUrl` 会把地址规范化成
+  `ws(s)://host[:port][/prefix]/api/ws?token=<token>`，原生侧以
+  `connect {mode:"direct", url, protocols: [], profileId, instanceId}` 直拨。
+
+服务器端（Hermes v1.0.4，官方 “Remote machine” 方式）：
+
+```bash
+# ~/.hermes/.env
+HERMES_DASHBOARD_SESSION_TOKEN=<随机长令牌>
+# 非 loopback 绑定会自动启用鉴权门，token 插件随之注册
+hermes webapp --host 0.0.0.0 --port 9120 --no-open
+```
+
+协议要点：远程 token 网关接受 WebSocket 时不会回显 `hermes-gateway-v1`
+子协议，而 Node `ws` 在客户端提供了子协议、服务端却没选时会以
+`Server sent no subprotocol` 握手失败（表现为 1006）。因此远程模式显式传
+`protocols: []` 表示不带子协议拨号；`DirectAttachProvider` 保留显式空数组，
+只有省略 `protocols` 时才默认 `hermes-gateway-v1`。本机 attach grant 自带的
+子协议列表（含一次性 ticket）不变。
+
+原生侧改动：
+
+- `HermesConnectionConfig`（`hermes_connection` SharedPreferences）保存
+  mode/url/connectUrl/token/cwd/profileId；
+- `HermesRuntimePlugin` 增加 `getConnectionConfig` / `setConnectionConfig`；
+- `HermesRuntimeController.connectWithConfig()` 按模式构造 `connect` 参数，
+  配置变更时 `disconnect` → 重新 `connect`；
+- 远程模式 `session.create` 不传 `cwd`（除非用户显式填写），本机仍默认
+  `/root/workspace`。
+
+真机验证（2026-12-16）：手机（192.168.31.100）连接 Windows 上
+`hermes webapp --host 0.0.0.0 --port 9120`（`token_auth_success`）→
+Bridge `connected=true, canonical=true` → 发送 `run hostname`，服务器
+terminal 工具返回 `LAPTOP-A083P6KS` 并流式回复；再切回本机后 `run date`
+正常。切换时输入 token 只存在应用私有配置里，日志中的连接 URL 已去掉 query。
+
+同一轮重建了 rootfs 资产以带上修复后的 `bridge.cjs`（112.0 MiB，
+archiveBytes 117,433,404，sha256
+`35f848a7335f9aa0762a96003a87d02132ea88cb096ddff58e72e6a2c65be8af`），
+并修复 `ensureInstalled`：此前已安装时直接返回、不比较 `version.json` 的
+`archiveSha256`，导致升级 APK 后新的 rootfs 资产不会生效；现在摘要不一致会
+重新解压（实测 ~25s），`.hermes` 配置保留。
+
 

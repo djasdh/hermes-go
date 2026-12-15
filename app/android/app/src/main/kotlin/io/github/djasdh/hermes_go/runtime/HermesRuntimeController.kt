@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.ArrayDeque
 import java.util.concurrent.Executors
@@ -55,6 +56,7 @@ class HermesRuntimeController private constructor(private val app: Context) {
     @Volatile private var status = HermesRuntimeStatus(
         phase = if (paths.installed) HermesRuntimePhase.STOPPED else HermesRuntimePhase.NOT_INSTALLED,
     )
+    @Volatile private var config = HermesConnectionConfig.load(app)
     @Volatile private var process: HermesBridgeProcess? = null
     @Volatile private var expectedStop = false
 
@@ -62,6 +64,80 @@ class HermesRuntimeController private constructor(private val app: Context) {
     fun removeSink(sink: EventSink) = synchronized(sinks) { sinks -= sink }
 
     fun statusMap(): Map<String, Any?> = status.toMap()
+
+    fun connectionConfigMap(): Map<String, Any?> = config.toMap()
+
+    /**
+     * Persist a new connection target and, when the Bridge is already up,
+     * move the existing Gateway socket to it (disconnect + connect).
+     */
+    fun saveConnectionConfig(next: HermesConnectionConfig) {
+        worker.execute {
+            val previous = config
+            config = next
+            next.save(app)
+            appendLog(
+                if (next.isRemote) "connection mode: remote (${next.resolvedUrl.substringBefore('?')})"
+                else "connection mode: local",
+                "system",
+            )
+            if (previous == next) return@execute
+            reconnectNow()
+        }
+    }
+
+    private fun reconnectNow() {
+        val target = process
+        if (target == null || !target.alive || !status.bridgeReady) return
+        target.call("disconnect", null) { outcome ->
+            if (outcome.isFailure) {
+                Log.i(TAG, "disconnect before reconnect failed: ${outcome.exceptionOrNull()?.message}")
+            }
+            worker.execute { connectWithConfig() }
+        }
+    }
+
+    private fun connectWithConfig() {
+        val target = process ?: return
+        val params = if (config.isRemote) {
+            val url = config.resolvedUrl
+            if (url.isEmpty()) {
+                appendLog("remote gateway connect skipped: no server URL configured", "system")
+                return
+            }
+            JSONObject()
+                .put("mode", "direct")
+                .put("url", url)
+                .put("protocols", JSONArray())
+                .put("profileId", config.profileId.ifBlank { "default" })
+                .put("instanceId", "hermes-go-bridge")
+                .put("timeoutMs", 30_000)
+        } else {
+            JSONObject()
+                .put("mode", "local")
+                .put("timeoutMs", 120_000)
+                .put("startupTimeoutMs", 120_000)
+                .apply { if (config.profileId.isNotBlank()) put("profile", config.profileId) }
+        }
+        val label = if (config.isRemote) "remote" else "local"
+        target.call("connect", params) { outcome ->
+            outcome.fold(
+                onSuccess = {
+                    Log.i(TAG, "$label gateway connected: $it")
+                    appendLog("$label gateway connected", "system")
+                },
+                onFailure = { error ->
+                    val message = if (error is HermesBridgeProcess.Failure && error.data != null) {
+                        "${error.code}: ${error.message} ${error.data}"
+                    } else {
+                        error.message ?: "connect failed"
+                    }
+                    Log.i(TAG, "$label gateway connect failed: $message")
+                    appendLog("$label gateway connect failed: $message", "system")
+                },
+            )
+        }
+    }
 
     fun logs(limit: Int = 100): List<String> = synchronized(logs) {
         val count = limit.coerceIn(1, LOG_LIMIT)
@@ -90,7 +166,7 @@ class HermesRuntimeController private constructor(private val app: Context) {
     }
 
     private fun ensureInstalled(): Boolean {
-        if (paths.installed) return true
+        if (paths.installed && installer.isCurrent()) return true
         update(
             status.copy(
                 phase = HermesRuntimePhase.INSTALLING,
@@ -190,25 +266,7 @@ class HermesRuntimeController private constructor(private val app: Context) {
                 emit(bridgeEvent)
             }
             if (event.name == "bridge.ready") {
-                autoConnectLocal()
-            }
-        }
-
-        private fun autoConnectLocal() {
-            val target = process ?: return
-            target.call(
-                "connect",
-                JSONObject()
-                    .put("mode", "local")
-                    .put("timeoutMs", 120_000)
-                    .put("startupTimeoutMs", 120_000),
-            ) { outcome ->
-                outcome.fold(
-                    onSuccess = { Log.i(TAG, "local gateway connected: $it") },
-                    onFailure = { error ->
-                        appendLog("local gateway connect failed: ${error.message}", "system")
-                    },
-                )
+                worker.execute { connectWithConfig() }
             }
         }
 

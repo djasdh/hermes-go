@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import {
   buildAttachArgs,
   connectionFromAttachPayload,
+  DirectAttachProvider,
   parseLastJsonLine,
 } from '../src/attach.ts'
 
@@ -62,3 +63,13 @@ test('buildAttachArgs uses --start for first attach and --recover for recovery',
     ['gateway', 'attach', '--json', '--timeout', '6'],
   )
 })
+
+
+test('direct attach keeps an explicit empty protocol list for remote token gateways', async () => {
+  const provider = new DirectAttachProvider({ url: 'ws://example.test/api/ws', protocols: [] })
+  const connection = await provider.attach()
+  assert.deepEqual(connection.protocols, [])
+  const defaulted = await new DirectAttachProvider({ url: 'ws://example.test/api/ws' }).attach()
+  assert.deepEqual(defaulted.protocols, ['hermes-gateway-v1'])
+})
+
