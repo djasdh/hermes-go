@@ -24,11 +24,7 @@ void main() {
         if (method == 'prompt.submit' && params['submission_id'] == 's2') {
           return stalled.future;
         }
-        return <String, dynamic>{
-          'admission_id': 'a',
-          'status': 'started',
-          'execution_generation': 1,
-        };
+        return <String, dynamic>{'admission_id': 'a', 'status': 'started', 'execution_generation': 1};
       },
     );
     addTearDown(call.dispose);
@@ -73,11 +69,7 @@ void main() {
       send: (_) {},
       request: (method, params) async {
         requests.add(<String, dynamic>{'method': method, ...params});
-        return <String, dynamic>{
-          'admission_id': 'a',
-          'status': 'started',
-          'execution_generation': 3,
-        };
+        return <String, dynamic>{'admission_id': 'a', 'status': 'started', 'execution_generation': 3};
       },
     );
     addTearDown(call.dispose);
@@ -103,11 +95,7 @@ void main() {
       request: (method, params) async {
         requests.add(<String, dynamic>{'method': method, ...params});
         if (params['submission_id'] == 's1') {
-          return <String, dynamic>{
-            'admission_id': 'a',
-            'status': 'started',
-            'execution_generation': 1,
-          };
+          return <String, dynamic>{'admission_id': 'a', 'status': 'started', 'execution_generation': 1};
         }
         // 后续 admission 没有分配 generation。
         return <String, dynamic>{'admission_id': 'a', 'status': 'started'};

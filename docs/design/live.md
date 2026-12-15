@@ -23,9 +23,12 @@
 ```sh
 node tooling/capture_live.mjs /opt/hermes-agent
 /opt/hermes-agent/venv/bin/python -B tooling/capture_live_gateway.py /opt/hermes-agent
+node tooling/capture_live_segment.mjs /opt/hermes-agent
+node tooling/authority_probe.mjs /opt/hermes-agent | diff - tooling/authority_probe_output.txt
 git diff -- app/test/live/*.json
 ```
 
 - `app/test/live/desktop.json` 保存参与录制的原版 TypeScript 文件散列与输入输出。在内存中执行原版会话、委托 hook、朗读清洗、停止词和 `submitParams`，用模拟媒体通道与聊天状态替代浏览器、React 和真实服务。按输入显式触发回复调度，不测真实定时精度。
 - `app/test/live/gateway.json` 保存原版 `AdmissionReceipt`、`admit_surface` 结果和 `SessionEvents.publish` 实际产生的信封。固定任务标识和回放周期，工具与回答为合成输入。`gateway_test.dart` 额外模拟乱序、跨任务事件与挂断；这些扰动是测试条件，不是上游的录制输出。
+- `gateway.json` 的 `startup` 由原版 `create_webrtc_session` 生成，替换凭证与 HTTP 发送函数后截取请求体。`segment_identity.json` 保存原版分段去重、封口及语音回传结果；中间文本由采样器按气泡组装。`tooling/authority_probe_output.txt` 保存原版 `acceptExecutionEvent` 对迟到事件的判定。
 - 在 `app/` 执行 `flutter test --no-pub test/live`。只通过公开入口比对可观测输出，测试不调用内部实现。比对范围是录制覆盖的离线行为，不包括网络、音频质量和真人通话。

@@ -19,11 +19,7 @@ void main() {
         send: sent.add,
         request: (method, params) async {
           expect(method, 'prompt.submit');
-          return <String, dynamic>{
-            'admission_id': 'a',
-            'status': 'started',
-            'execution_generation': 1,
-          };
+          return <String, dynamic>{'admission_id': 'a', 'status': 'started', 'execution_generation': 1};
         },
       );
       addTearDown(call.dispose);
@@ -60,8 +56,11 @@ void main() {
           });
         }
         // 终稿可能掩盖流式重复，complete 前先核对累积回复文本。
-        expect(call.pendingResponseText, pendingTexts[index],
-            reason: '${row['name']} 第 ${index + 1} 步的 pendingResponseText');
+        expect(
+          call.pendingResponseText,
+          pendingTexts[index],
+          reason: '${row['name']} 第 ${index + 1} 步的 pendingResponseText',
+        );
       }
       gateway('message.complete', <String, dynamic>{'text': row['finalText']});
 
