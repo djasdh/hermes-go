@@ -247,6 +247,40 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         task?.active == true && task.id == taskId && !isLocked()
     }, ::emitStatus)
 
+    /** 手机端点的最小接口：仅转发准入、执行和精确 run 结束，不绕过授权/主开关/停止。 */
+    internal val phoneCallHost: PhoneCallHost = object : PhoneCallHost {
+        override fun beginLaunch() {
+            sessions.beginCallerLaunch()
+        }
+
+        override fun admit(caller: PhoneCaller): PhoneCallAdmission {
+            val admission = sessions.admit(caller)
+            return PhoneCallAdmission { name, args -> sessions.run(admission, name, args) }
+        }
+
+        override fun endRun(sessionId: String, runId: String, completion: String): String? {
+            val task = try {
+                sessions.admitEnd(sessionId, runId, completion)
+            } catch (_: PhoneTaskSessions.CapacityExceeded) {
+                return PhoneTaskSessions.CAPACITY_MESSAGE
+            }
+            if (task != null) {
+                cleanupIo.execute {
+                    try {
+                        background.sealTask(task.tasks.snapshot().id)
+                    } finally {
+                        sessions.settleEnd(task)
+                    }
+                }
+            }
+            return null
+        }
+
+        override fun endLaunch() {
+            sessions.retire()
+        }
+    }
+
     internal val selfCheck = PhoneSelfCheck(sessions, background, SystemClock::elapsedRealtime,
         unavailable = {
             when {

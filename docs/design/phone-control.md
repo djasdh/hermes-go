@@ -8,3 +8,11 @@ Flutter 的 `PhonePanel` 通过 `PhoneChannel` 查询和更新本机配置。And
 - **调度**：[执行计划](phone-runtime.md)由原生解析器与解释器处理。测试数据来自 `app/android/app/src/test/` 的本地驱动和时钟。
 
 验证时先在未授权的模拟器上确认默认关闭、系统设置导航和取消行为。真机再分别验证无障碍服务连接、OCR 开关、后台通道断开及任务停止。JVM 模拟驱动的结果不能证明设备授权成功。
+
+## 本机 Hermes 工具调用
+
+ARM64 构建将 `tools/hermes_plugin`、`tools/hermes_mcp` 的生产分发代码及 `runtime/hermes/guest/phone_bootstrap.py` 打成独立的 `assets/hermes-phone.zip`。已有完整运行时的手机覆盖安装后，重启运行时即可更新插件，无需重新解压 Ubuntu。首次部署将 `hermes-phone` 加入当前配置的 `plugins.enabled`，保留用户已有的禁用项与同名自建插件。
+
+Hermes 通过 `ctx.register_tool()` 注册 `phone` 工具集，默认用于本地 CLI 配置平台（含 GUI 会话）。`phone_*` 直接调用 `Backend.call()`；`tool_execution` 中间件传递会话、回合和调用标识。每个回合有独立的连接及观测缓存。`Device` 通过同 UID、令牌认证的抽象 Unix 套接字调用 `HermesPhoneEndpoint`，再由 `PhoneTaskSessions` 交给 `PhoneCore`。应用内不需要配置 `mcp_servers`，外部 stdio 服务的用法见 [工具说明](../../tools/README.md)。
+
+验收时可在已配置模型的对话中要求“只用 phone_apps 查找系统设置，不要打开”，确认返回真实包名；关闭手机操控后重试应收到明确拒绝。读屏和点击还需用户在系统设置中授权无障碍服务。设备测试 `HermesPhoneEndpointDeviceTest` 在隔离模拟器中验证主开关、应用查询及已结束回合的拒绝行为。

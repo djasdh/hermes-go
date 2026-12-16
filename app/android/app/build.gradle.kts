@@ -8,6 +8,31 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// 手机插件随 APK 更新，已解压的 Ubuntu 也能使用新工具。仅打包运行所需源码。
+val phonePlugin = tasks.register<Zip>("packageHermesPhonePlugin") {
+    archiveFileName.set("hermes-phone.zip")
+    destinationDirectory.set(layout.buildDirectory.dir("generated/hermesPhoneAssets"))
+    from("../../../runtime/hermes/guest/phone_bootstrap.py") { rename { "__main__.py" } }
+    from("../../../tools/hermes_plugin") {
+        into("hermes-phone")
+        include("*.py", "plugin.yaml")
+    }
+    from("../../../tools/hermes_mcp") {
+        into("hermes_mcp")
+        include("*.py")
+        exclude("synthetic.py", "__main__.py", "server.py")
+    }
+}
+
+androidComponents {
+    onVariants(selector().withFlavor("abi" to "arm64")) { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(phonePlugin) { it.destinationDirectory }
+        // Zip 的输出是归档文件，AGP 无法从其父目录推导生产任务。
+        val mergeAssets = "merge${variant.name.replaceFirstChar { it.uppercaseChar() }}Assets"
+        tasks.matching { it.name == mergeAssets }.configureEach { dependsOn(phonePlugin) }
+    }
+}
+
 val keyProps = Properties().apply {
     rootProject.file("key.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
@@ -49,6 +74,7 @@ android {
 
     defaultConfig {
         applicationId = "io.github.djasdh.hermes_go"
+        testInstrumentationRunner = "android.test.InstrumentationTestRunner"
         minSdk = 26
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode.takeIf { it > 1 } ?: buildMinuteVersionCode()

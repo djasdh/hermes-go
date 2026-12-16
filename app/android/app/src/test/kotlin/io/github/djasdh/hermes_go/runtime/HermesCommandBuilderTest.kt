@@ -40,6 +40,12 @@ class HermesCommandBuilderTest {
         assertTrue(command.argv.contains("/opt/hermes-go/bin/node"))
         assertTrue(command.argv.contains("/opt/hermes-go/bridge/bridge.cjs"))
         assertTrue(command.argv.contains("HERMES_HOME=/root/.hermes"))
+        assertTrue(command.argv.contains("${paths.phone.absolutePath}:/opt/hermes-go/phone"))
+        assertEquals(listOf(
+            "/opt/hermes-go/python/bin/python3.14", "/opt/hermes-go/phone/hermes-phone.zip",
+            paths.guestNode, HermesRuntimePaths.GUEST_BRIDGE,
+        ), command.argv.takeLast(4))
+        assertTrue(command.argv.single { it.startsWith("PYTHONPATH=") }.endsWith(":/opt/hermes-go/phone/hermes-phone.zip"))
         assertEquals(File(native, "libproot-loader.so").absolutePath, command.environment["PROOT_LOADER"])
         assertEquals(paths.home, command.workingDirectory)
     }
