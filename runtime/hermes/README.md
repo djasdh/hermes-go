@@ -289,7 +289,7 @@ rootfs resolvers: 198.18.0.2, 114.114.114.114, 223.5.5.5
 
 ## 远程服务器连接（2026-12-16）
 
-对话页右上角的调节图标打开“连接方式”，可选 **本机** 或 **服务器**：
+对话页右上角的调节图标打开“设置”面板（「连接」/「模型」/「授权」三页）；对话页底部还有模型条与 `＋` 命令按钮。详细控制 UI 见下一节。连接页可选 **本机** 或 **服务器**：
 
 - 本机：`connect {mode:"local"}`，沿用 PRoot 内的 `hermes gateway attach`。
 - 服务器：填服务器地址（`http://host:9120`、`https://host/prefix`、
@@ -335,5 +335,94 @@ archiveBytes 117,433,404，sha256
 并修复 `ensureInstalled`：此前已安装时直接返回、不比较 `version.json` 的
 `archiveSha256`，导致升级 APK 后新的 rootfs 资产不会生效；现在摘要不一致会
 重新解压（实测 ~25s），`.hermes` 配置保留。
+
+## 控制 UI：模型 / API Key、命令面板、授权（2026-12-16）
+
+对话页不再需要用户手输 slash 命令：底部有模型条和 `＋` 命令面板，右上角设置分
+「连接 / 模型 / 授权」三页。控制状态仍全部走官方 Gateway RPC（本机 PRoot 与远程
+服务器共用一套）。实现文件：
+
+- `app/lib/runtime/hermes_control_models.dart`：RPC 返回值的类型化投影与脱敏；
+- `app/lib/runtime/hermes_chat_controller.dart`：模型、命令、审批状态机；
+- `app/lib/ui/hermes/hermes_model_sheet.dart`、`hermes_command_sheet.dart`、
+  `hermes_settings_sheet.dart`、`hermes_chat_page.dart`。
+
+### 模型与 API Key
+
+- 模型条显示当前模型，点开面板时调用
+  `model.options {include_unconfigured:true, session_id?}`；已配置服务商展开可选模型，
+  未配置的 `api_key` 服务商可搜索、展开并填写 API Key，`oauth`/`aws` 等只提示去
+  Hermes 端登录后刷新，不伪造 Key 输入。
+- `model.save_key {slug, api_key}` 把 Key 写入**当前连接的 Hermes**（手机 PRoot 或
+  服务器 `.hermes/.env`）；Key 只存在于输入框与这次 WS 请求中，不写入 Flutter
+  配置、不进日志，失败提示不回显 Key。移除凭据用 `model.disconnect`（二次确认）。
+- 切换当前会话模型用 `session.mutate {operation:"model", payload:{model, provider}}`。
+  Hermes v1.0.4 canonical owner 会拒绝 `config.set key=model`
+  （`use_session_mutation_model`）。控制器维护 `expected_revision` /
+  `expected_generation`，遇到 `revision_conflict` / `stale_generation` 自动刷新 fence
+  并重试一次；遇到 `confirmation_required` 时弹出价格/风险确认，再用 `confirm` 令牌重试。
+- “同时设为默认模型”通过 `profiles.list` 找到默认 profile 后调用
+  `profiles.configure {name, model, provider}` 持久化到 `config.yaml`；失败时保留
+  会话内切换并提示“仅本次会话”。
+- 注意 v1.0.4 中 `model.options` 返回的是规范化模型名（如 `deepseek-v4-pro`），默认
+  `deepseek/deepseek-chat` 是别名；切换器的还原值以 `session.mutate` 返回的
+  `model/provider` 为准。
+
+### 命令面板
+
+- `＋` 打开底部面板，固定快捷操作：新建会话、停止任务、切换模型、压缩上下文、设置
+  会话标题。其余命令来自 `commands.catalog {session_id?}`，按类别折叠并支持搜索；
+  过滤 `desktop` 为 `terminal`/`messaging` 的命令和由客户端接管的命令
+  （`/new` `/reset` `/stop` `/model` `/compress` `/compact` `/title`
+  `/approvals` `/yolo` `/approve` `/deny` 等）。
+- 专用映射：`/new` 本地重置会话（旧的 session 事件会被忽略，下一次发送自动
+  `session.create`）；`/stop` → `session.interrupt`；`/compress` →
+  `session.mutate operation=compress`（v1.0.4 对 `slash.exec /compress` 返回
+  `unsupported_command`）；`/title` → `session.mutate operation=rename`（该服务端
+  没有 `session.title` 方法）。
+- 其余命令按 `commands.catalog` 的 `slash_exec` 元数据选择 `slash.exec` 或
+  `command.dispatch`，遇到 `4018` 或 `unsupported_command` 时在两者间回退。返回结果
+  统一处理：`exec`/`plugin` 渲染成可折叠命令结果卡；`prefill` 回填输入框；
+  `send`/`skill` 用 `message` 提交、用 `display` 作为气泡文本；`alias` 解析目标后
+  重跑（最多 4 层）。
+- 输入框仍只发送自然语言。以 `/` 开头时会在输入框上方提示使用命令面板；如果命中
+  已知命令，直接点发送会被拦截并打开命令面板预填搜索，避免误把 slash 文本当提示词。
+
+### 授权
+
+- 支持两条来源：`gateway.server_request`（`approval.request` / `clarify.request`，
+  通过 `gateway.respond` 回复）和 `gateway.event`（`approval.request` /
+  `clarify.request`，通过 `approval.respond` / `clarify.respond` 回复）。待处理请求
+  进入队列，显示在输入框上方，带命令代码块、描述、path/access、host、工具名、风险
+  标记与复制命令按钮。
+- 授权按钮由服务端 `choices` 决定：`once` 允许一次、`session` 本会话允许、`always`
+  始终允许、`deny` 拒绝；拒绝可展开选填原因。提交中禁用按钮，失败在卡片内显示；
+  `approval.settled` / `clarify.settled` / 取消事件只移除匹配 prompt。重连时
+  `approval.pending` 补拉未决审批并与本地队列-backed 审批对账，同时发送
+  `approval.received` 启动队列计时。
+- 设置→授权页：`config.set {key:"approvals.mode", value:"manual|smart|off"}` 写全局
+  审批模式；“本会话自动批准（YOLO）”用
+  `config.set {session_id, key:"yolo", value:"on|off"}`。**不要传 `scope`**：实测
+  v1.0.4 传 `scope` 会走全局 yolo 分支并改写 `approvals.mode`（`off`/`manual`），
+  而 session 级 yolo 走 `gateway.session_busy_controls.yolo_config`，不改变全局模式。
+  YOLO 在新建会话、切换连接或重启后恢复关闭。`/approve`、`/deny`、`/yolo`、
+  `/approvals` 不在命令面板出现，分别由授权卡与设置页提供。
+
+### 验证记录
+
+- `flutter analyze --no-pub`：无问题。
+- `HERMES_TEST_FONT_DIR=... flutter test test/runtime/hermes_control_ui_test.dart
+  test/runtime/hermes_connection_config_test.dart
+  test/runtime/hermes_runtime_status_test.dart`：19 项通过（模型/命令/审批解析、
+  `session.mutate` + `profiles.configure` 默认模型流程、Key 不泄露、审批队列与对账、
+  `/new` 旧事件隔离、命令结果/prefill、相同连接保存不丢会话、YOLO 无 scope 等）。
+- Windows Hermes v1.0.4 Webapp 探针验证了 `model.options`、`session.mutate`
+  `model`/`rename`/`compress preview`、`profiles.configure`、`commands.catalog`、
+  `approval.pending`、`config.set approvals.mode` 以及 session YOLO 不传 scope 的返回。
+- 真机 OPPO PKB110（build `2026121618`，本机模式）已验证：模型面板加载
+  `deepseek/deepseek-chat` + DeepSeek、切换到 `deepseek-v4-pro`（同时设为默认）后
+  模型条更新且面板关闭、API Key 服务商搜索/展开/空值校验。
+- 受测试期间 ADB 断开限制，**命令面板、授权卡片和远程模式的新 UI 尚未完成真机复测**；
+  最终已包含 review 修复的 APK 为 build `2026121619`，待设备重新连接后补测。
 
 
