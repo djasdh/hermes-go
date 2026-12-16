@@ -1,0 +1,916 @@
+{
+  "authority": [
+    {
+      "input": {
+        "type": "session.info",
+        "session_id": "shared",
+        "payload": {
+          "stored_session_id": "shared",
+          "pending": [
+            {
+              "admission_id": "18a08054e76d4b2f983351b834e068d5",
+              "ref": {
+                "profile_id": "p",
+                "session_id": "shared"
+              },
+              "sequence": 1,
+              "status": "queued",
+              "outcome": null,
+              "authority_epoch": 1,
+              "execution_generation": null,
+              "input_id": "epoch1",
+              "text": "epoch1"
+            }
+          ],
+          "desktop_protocol": "hermes-gateway-v1",
+          "running": false,
+          "execution_generation": 0,
+          "revision": 0
+        },
+        "replay_epoch": "8aba8ea3b220447e97d3914a386a3c80",
+        "seq": 1
+      },
+      "accepted": true,
+      "admission": null
+    },
+    {
+      "input": {
+        "authority_epoch": 1,
+        "execution_generation": 1,
+        "admission_id": "18a08054e76d4b2f983351b834e068d5",
+        "type": "message.start",
+        "session_id": "shared",
+        "payload": {},
+        "replay_epoch": "8aba8ea3b220447e97d3914a386a3c80",
+        "seq": 2
+      },
+      "accepted": true,
+      "admission": "18a08054e76d4b2f983351b834e068d5"
+    },
+    {
+      "input": {
+        "authority_epoch": 1,
+        "execution_generation": 1,
+        "admission_id": "18a08054e76d4b2f983351b834e068d5",
+        "type": "session.info",
+        "session_id": "shared",
+        "payload": {
+          "stored_session_id": "shared",
+          "pending": [
+            {
+              "admission_id": "18a08054e76d4b2f983351b834e068d5",
+              "ref": {
+                "profile_id": "p",
+                "session_id": "shared"
+              },
+              "sequence": 1,
+              "status": "started",
+              "outcome": null,
+              "authority_epoch": 1,
+              "execution_generation": 1,
+              "input_id": "epoch1",
+              "text": "epoch1"
+            }
+          ],
+          "desktop_protocol": "hermes-gateway-v1",
+          "running": true,
+          "execution_generation": 1,
+          "revision": 0
+        },
+        "replay_epoch": "8aba8ea3b220447e97d3914a386a3c80",
+        "seq": 3
+      },
+      "accepted": true,
+      "admission": "18a08054e76d4b2f983351b834e068d5"
+    },
+    {
+      "input": {
+        "authority_epoch": 1,
+        "execution_generation": 1,
+        "admission_id": "18a08054e76d4b2f983351b834e068d5",
+        "type": "message.complete",
+        "session_id": "shared",
+        "payload": {
+          "text": "answer:epoch1",
+          "content": "answer:epoch1",
+          "admission_id": "18a08054e76d4b2f983351b834e068d5",
+          "outcome": "completed",
+          "status": "complete"
+        },
+        "replay_epoch": "8aba8ea3b220447e97d3914a386a3c80",
+        "seq": 4
+      },
+      "accepted": true,
+      "admission": "18a08054e76d4b2f983351b834e068d5"
+    },
+    {
+      "input": {
+        "authority_epoch": 1,
+        "execution_generation": 1,
+        "admission_id": "18a08054e76d4b2f983351b834e068d5",
+        "type": "session.info",
+        "session_id": "shared",
+        "payload": {
+          "stored_session_id": "shared",
+          "pending": [],
+          "desktop_protocol": "hermes-gateway-v1",
+          "running": false,
+          "execution_generation": 1,
+          "revision": 1
+        },
+        "replay_epoch": "8aba8ea3b220447e97d3914a386a3c80",
+        "seq": 5
+      },
+      "accepted": true,
+      "admission": "18a08054e76d4b2f983351b834e068d5"
+    },
+    {
+      "input": {
+        "type": "session.info",
+        "session_id": "shared",
+        "payload": {
+          "stored_session_id": "shared",
+          "pending": [
+            {
+              "admission_id": "a382bc01bdc04a5fb4d65e4c132cb3f4",
+              "ref": {
+                "profile_id": "p",
+                "session_id": "shared"
+              },
+              "sequence": 2,
+              "status": "queued",
+              "outcome": null,
+              "authority_epoch": 2,
+              "execution_generation": null,
+              "input_id": "epoch2",
+              "text": "epoch2"
+            }
+          ],
+          "desktop_protocol": "hermes-gateway-v1",
+          "running": false,
+          "execution_generation": 1,
+          "revision": 1
+        },
+        "replay_epoch": "4a4cd7cb29f84e46b0b2741ed0bcbb1b",
+        "seq": 1
+      },
+      "accepted": true,
+      "admission": null
+    },
+    {
+      "input": {
+        "authority_epoch": 2,
+        "execution_generation": 2,
+        "admission_id": "a382bc01bdc04a5fb4d65e4c132cb3f4",
+        "type": "message.start",
+        "session_id": "shared",
+        "payload": {},
+        "replay_epoch": "4a4cd7cb29f84e46b0b2741ed0bcbb1b",
+        "seq": 2
+      },
+      "accepted": true,
+      "admission": "a382bc01bdc04a5fb4d65e4c132cb3f4"
+    },
+    {
+      "input": {
+        "authority_epoch": 2,
+        "execution_generation": 2,
+        "admission_id": "a382bc01bdc04a5fb4d65e4c132cb3f4",
+        "type": "session.info",
+        "session_id": "shared",
+        "payload": {
+          "stored_session_id": "shared",
+          "pending": [
+            {
+              "admission_id": "a382bc01bdc04a5fb4d65e4c132cb3f4",
+              "ref": {
+                "profile_id": "p",
+                "session_id": "shared"
+              },
+              "sequence": 2,
+              "status": "started",
+              "outcome": null,
+              "authority_epoch": 2,
+              "execution_generation": 2,
+              "input_id": "epoch2",
+              "text": "epoch2"
+            }
+          ],
+          "desktop_protocol": "hermes-gateway-v1",
+          "running": true,
+          "execution_generation": 2,
+          "revision": 1
+        },
+        "replay_epoch": "4a4cd7cb29f84e46b0b2741ed0bcbb1b",
+        "seq": 3
+      },
+      "accepted": true,
+      "admission": "a382bc01bdc04a5fb4d65e4c132cb3f4"
+    },
+    {
+      "input": {
+        "authority_epoch": 2,
+        "execution_generation": 2,
+        "admission_id": "a382bc01bdc04a5fb4d65e4c132cb3f4",
+        "type": "message.complete",
+        "session_id": "shared",
+        "payload": {
+          "text": "answer:epoch2",
+          "content": "answer:epoch2",
+          "admission_id": "a382bc01bdc04a5fb4d65e4c132cb3f4",
+          "outcome": "completed",
+          "status": "complete"
+        },
+        "replay_epoch": "4a4cd7cb29f84e46b0b2741ed0bcbb1b",
+        "seq": 4
+      },
+      "accepted": true,
+      "admission": "a382bc01bdc04a5fb4d65e4c132cb3f4"
+    },
+    {
+      "input": {
+        "authority_epoch": 2,
+        "execution_generation": 2,
+        "admission_id": "a382bc01bdc04a5fb4d65e4c132cb3f4",
+        "type": "session.info",
+        "session_id": "shared",
+        "payload": {
+          "stored_session_id": "shared",
+          "pending": [],
+          "desktop_protocol": "hermes-gateway-v1",
+          "running": false,
+          "execution_generation": 2,
+          "revision": 2
+        },
+        "replay_epoch": "4a4cd7cb29f84e46b0b2741ed0bcbb1b",
+        "seq": 5
+      },
+      "accepted": true,
+      "admission": "a382bc01bdc04a5fb4d65e4c132cb3f4"
+    },
+    {
+      "input": {
+        "type": "session.updated",
+        "session_id": "shared",
+        "payload": {
+          "session_id": "shared",
+          "revision": 3,
+          "operation": "rename",
+          "title": "Renamed while idle"
+        },
+        "replay_epoch": "4a4cd7cb29f84e46b0b2741ed0bcbb1b",
+        "seq": 6
+      },
+      "accepted": true,
+      "admission": null
+    },
+    {
+      "input": {
+        "type": "session.info",
+        "session_id": "shared",
+        "payload": {
+          "stored_session_id": "shared",
+          "pending": [
+            {
+              "admission_id": "081b0a8ffa494f5f8eaf1f57993138cf",
+              "ref": {
+                "profile_id": "p",
+                "session_id": "shared"
+              },
+              "sequence": 3,
+              "status": "queued",
+              "outcome": null,
+              "authority_epoch": 2,
+              "execution_generation": null,
+              "input_id": "queued",
+              "text": "queued"
+            }
+          ],
+          "desktop_protocol": "hermes-gateway-v1",
+          "running": false,
+          "execution_generation": 2,
+          "revision": 3
+        },
+        "replay_epoch": "4a4cd7cb29f84e46b0b2741ed0bcbb1b",
+        "seq": 7
+      },
+      "accepted": true,
+      "admission": null
+    },
+    {
+      "input": {
+        "type": "session.info",
+        "session_id": "shared",
+        "payload": {
+          "stored_session_id": "shared",
+          "pending": [],
+          "desktop_protocol": "hermes-gateway-v1",
+          "running": false,
+          "execution_generation": 2,
+          "revision": 3
+        },
+        "replay_epoch": "4a4cd7cb29f84e46b0b2741ed0bcbb1b",
+        "seq": 8
+      },
+      "accepted": true,
+      "admission": null
+    },
+    {
+      "input": {
+        "authority_epoch": 2,
+        "admission_id": "081b0a8ffa494f5f8eaf1f57993138cf",
+        "type": "message.complete",
+        "session_id": "shared",
+        "payload": {
+          "text": "",
+          "content": "",
+          "admission_id": "081b0a8ffa494f5f8eaf1f57993138cf",
+          "outcome": "cancelled"
+        },
+        "replay_epoch": "4a4cd7cb29f84e46b0b2741ed0bcbb1b",
+        "seq": 9
+      },
+      "accepted": false,
+      "admission": null
+    },
+    {
+      "input": {
+        "authority_epoch": 1,
+        "execution_generation": 1,
+        "admission_id": "18a08054e76d4b2f983351b834e068d5",
+        "type": "message.start",
+        "session_id": "shared",
+        "payload": {},
+        "replay_epoch": "8aba8ea3b220447e97d3914a386a3c80",
+        "seq": 2
+      },
+      "accepted": false,
+      "admission": "18a08054e76d4b2f983351b834e068d5"
+    },
+    {
+      "input": {
+        "authority_epoch": 1,
+        "execution_generation": 1,
+        "admission_id": "18a08054e76d4b2f983351b834e068d5",
+        "type": "session.info",
+        "session_id": "shared",
+        "payload": {
+          "stored_session_id": "shared",
+          "pending": [
+            {
+              "admission_id": "18a08054e76d4b2f983351b834e068d5",
+              "ref": {
+                "profile_id": "p",
+                "session_id": "shared"
+              },
+              "sequence": 1,
+              "status": "started",
+              "outcome": null,
+              "authority_epoch": 1,
+              "execution_generation": 1,
+              "input_id": "epoch1",
+              "text": "epoch1"
+            }
+          ],
+          "desktop_protocol": "hermes-gateway-v1",
+          "running": true,
+          "execution_generation": 1,
+          "revision": 0
+        },
+        "replay_epoch": "8aba8ea3b220447e97d3914a386a3c80",
+        "seq": 3
+      },
+      "accepted": false,
+      "admission": "18a08054e76d4b2f983351b834e068d5"
+    },
+    {
+      "input": {
+        "authority_epoch": 1,
+        "execution_generation": 1,
+        "admission_id": "18a08054e76d4b2f983351b834e068d5",
+        "type": "message.complete",
+        "session_id": "shared",
+        "payload": {
+          "text": "answer:epoch1",
+          "content": "answer:epoch1",
+          "admission_id": "18a08054e76d4b2f983351b834e068d5",
+          "outcome": "completed",
+          "status": "complete"
+        },
+        "replay_epoch": "8aba8ea3b220447e97d3914a386a3c80",
+        "seq": 4
+      },
+      "accepted": false,
+      "admission": "18a08054e76d4b2f983351b834e068d5"
+    },
+    {
+      "input": {
+        "authority_epoch": 1,
+        "execution_generation": 1,
+        "admission_id": "18a08054e76d4b2f983351b834e068d5",
+        "type": "session.info",
+        "session_id": "shared",
+        "payload": {
+          "stored_session_id": "shared",
+          "pending": [],
+          "desktop_protocol": "hermes-gateway-v1",
+          "running": false,
+          "execution_generation": 1,
+          "revision": 1
+        },
+        "replay_epoch": "8aba8ea3b220447e97d3914a386a3c80",
+        "seq": 5
+      },
+      "accepted": false,
+      "admission": "18a08054e76d4b2f983351b834e068d5"
+    }
+  ],
+  "segments": [
+    [
+      {
+        "type": "message.delta",
+        "payload": {
+          "text": "Commentary",
+          "segment": 0,
+          "offset": 0,
+          "turn_id": "turn-a"
+        },
+        "output": {
+          "text": "Commentary",
+          "segment": 0,
+          "offset": 0,
+          "turn_id": "turn-a"
+        }
+      },
+      {
+        "type": "message.delta",
+        "payload": {
+          "text": " before the tool, streamed once.",
+          "segment": 0,
+          "offset": 10,
+          "turn_id": "turn-a"
+        },
+        "output": {
+          "text": " before the tool, streamed once.",
+          "segment": 0,
+          "offset": 10,
+          "turn_id": "turn-a"
+        }
+      },
+      {
+        "type": "message.interim",
+        "payload": {
+          "text": "Commentary before the tool, streamed once.",
+          "segment": 0,
+          "already_streamed": true,
+          "turn_id": "turn-a"
+        },
+        "output": {
+          "text": "Commentary before the tool, streamed once.",
+          "segment": 0,
+          "already_streamed": true,
+          "turn_id": "turn-a"
+        }
+      },
+      {
+        "type": "message.delta",
+        "payload": {
+          "text": "Commentary",
+          "segment": 0,
+          "offset": 0,
+          "turn_id": "turn-a"
+        },
+        "output": null
+      },
+      {
+        "type": "message.delta",
+        "payload": {
+          "text": " before the tool, streamed once.",
+          "segment": 0,
+          "offset": 10,
+          "turn_id": "turn-a"
+        },
+        "output": null
+      },
+      {
+        "type": "message.interim",
+        "payload": {
+          "text": "Commentary before the tool, streamed once.",
+          "segment": 0,
+          "already_streamed": true,
+          "turn_id": "turn-a"
+        },
+        "output": null
+      },
+      {
+        "type": "message.delta",
+        "payload": {
+          "text": "A different final answer.",
+          "segment": 1,
+          "offset": 0,
+          "turn_id": "turn-a"
+        },
+        "output": {
+          "text": "A different final answer.",
+          "segment": 1,
+          "offset": 0,
+          "turn_id": "turn-a"
+        }
+      }
+    ],
+    [
+      {
+        "type": "message.delta",
+        "payload": {
+          "text": "Commentary before the tool, streamed once.",
+          "segment": 0,
+          "offset": 0,
+          "turn_id": "turn-a"
+        },
+        "output": {
+          "text": "Commentary before the tool, streamed once.",
+          "segment": 0,
+          "offset": 0,
+          "turn_id": "turn-a"
+        }
+      },
+      {
+        "type": "message.interim",
+        "payload": {
+          "text": "Commentary before the tool, streamed once.",
+          "segment": 0,
+          "already_streamed": true,
+          "turn_id": "turn-a"
+        },
+        "output": {
+          "text": "Commentary before the tool, streamed once.",
+          "segment": 0,
+          "already_streamed": true,
+          "turn_id": "turn-a"
+        }
+      },
+      {
+        "type": "message.delta",
+        "payload": {
+          "text": "Commentary before the tool, streamed once.",
+          "segment": 1,
+          "offset": 0,
+          "turn_id": "turn-a"
+        },
+        "output": {
+          "text": "Commentary before the tool, streamed once.",
+          "segment": 1,
+          "offset": 0,
+          "turn_id": "turn-a"
+        }
+      },
+      {
+        "type": "message.interim",
+        "payload": {
+          "text": "Commentary before the tool, streamed once.",
+          "segment": 1,
+          "already_streamed": true,
+          "turn_id": "turn-a"
+        },
+        "output": {
+          "text": "Commentary before the tool, streamed once.",
+          "segment": 1,
+          "already_streamed": true,
+          "turn_id": "turn-a"
+        }
+      },
+      {
+        "type": "message.delta",
+        "payload": {
+          "text": "A different final answer.",
+          "segment": 2,
+          "offset": 0,
+          "turn_id": "turn-a"
+        },
+        "output": {
+          "text": "A different final answer.",
+          "segment": 2,
+          "offset": 0,
+          "turn_id": "turn-a"
+        }
+      }
+    ],
+    [
+      {
+        "type": "message.delta",
+        "payload": {
+          "text": "🍃早",
+          "segment": 0,
+          "offset": 0,
+          "turn_id": "turn-a"
+        },
+        "output": {
+          "text": "🍃早",
+          "segment": 0,
+          "offset": 0,
+          "turn_id": "turn-a"
+        }
+      },
+      {
+        "type": "message.delta",
+        "payload": {
+          "text": "早安",
+          "segment": 0,
+          "offset": 2,
+          "turn_id": "turn-a"
+        },
+        "output": {
+          "text": "安",
+          "segment": 0,
+          "offset": 2,
+          "turn_id": "turn-a"
+        }
+      },
+      {
+        "type": "message.delta",
+        "payload": {
+          "text": "🍃早安",
+          "segment": 0,
+          "offset": 0,
+          "turn_id": "turn-a"
+        },
+        "output": null
+      }
+    ]
+  ],
+  "snapshots": [
+    {
+      "profile": "alpha",
+      "value": {
+        "session_id": "same",
+        "revision": 4,
+        "execution_generation": 2,
+        "prompts": [
+          {
+            "kind": "approval",
+            "prompt_id": "same-prompt-id",
+            "execution_generation": 2
+          }
+        ],
+        "pending": [
+          {
+            "admission_id": "same-admission-id",
+            "status": "unknown",
+            "execution_generation": 1
+          }
+        ]
+      }
+    },
+    {
+      "profile": "beta",
+      "value": {
+        "session_id": "same",
+        "revision": 20,
+        "execution_generation": 9,
+        "prompts": [
+          {
+            "kind": "approval",
+            "prompt_id": "same-prompt-id",
+            "execution_generation": 9
+          }
+        ],
+        "pending": [
+          {
+            "admission_id": "same-admission-id",
+            "status": "unknown",
+            "execution_generation": 8
+          }
+        ]
+      }
+    }
+  ],
+  "requests": [
+    {
+      "method": "session.title",
+      "params": {
+        "session_id": "same",
+        "profile": "alpha",
+        "title": "next"
+      },
+      "wire": "session.mutate",
+      "prepared": {
+        "session_id": "same",
+        "request_id": "request-0",
+        "expected_revision": 4,
+        "operation": "rename",
+        "payload": {
+          "title": "next"
+        },
+        "profile": "alpha"
+      }
+    },
+    {
+      "method": "session.interrupt",
+      "params": {
+        "session_id": "same",
+        "profile": "alpha"
+      },
+      "wire": "session.interrupt",
+      "prepared": {
+        "session_id": "same",
+        "profile": "alpha",
+        "execution_generation": 2
+      }
+    },
+    {
+      "method": "approval.respond",
+      "params": {
+        "session_id": "same",
+        "profile": "alpha",
+        "prompt_id": "same-prompt-id",
+        "choice": "once"
+      },
+      "wire": "approval.respond",
+      "prepared": {
+        "session_id": "same",
+        "execution_generation": 2,
+        "prompt_id": "same-prompt-id",
+        "choice": "once",
+        "profile": "alpha"
+      }
+    },
+    {
+      "method": "prompt.resolve_unknown",
+      "params": {
+        "session_id": "same",
+        "profile": "alpha",
+        "admission_id": "same-admission-id"
+      },
+      "wire": "prompt.resolve_unknown",
+      "prepared": {
+        "session_id": "same",
+        "admission_id": "same-admission-id",
+        "execution_generation": 1,
+        "profile": "alpha"
+      }
+    },
+    {
+      "method": "session.title",
+      "params": {
+        "session_id": "same",
+        "profile": "beta",
+        "title": "next"
+      },
+      "wire": "session.mutate",
+      "prepared": {
+        "session_id": "same",
+        "request_id": "request-1",
+        "expected_revision": 20,
+        "operation": "rename",
+        "payload": {
+          "title": "next"
+        },
+        "profile": "beta"
+      }
+    },
+    {
+      "method": "session.interrupt",
+      "params": {
+        "session_id": "same",
+        "profile": "beta"
+      },
+      "wire": "session.interrupt",
+      "prepared": {
+        "session_id": "same",
+        "profile": "beta",
+        "execution_generation": 9
+      }
+    },
+    {
+      "method": "approval.respond",
+      "params": {
+        "session_id": "same",
+        "profile": "beta",
+        "prompt_id": "same-prompt-id",
+        "choice": "once"
+      },
+      "wire": "approval.respond",
+      "prepared": {
+        "session_id": "same",
+        "execution_generation": 9,
+        "prompt_id": "same-prompt-id",
+        "choice": "once",
+        "profile": "beta"
+      }
+    },
+    {
+      "method": "prompt.resolve_unknown",
+      "params": {
+        "session_id": "same",
+        "profile": "beta",
+        "admission_id": "same-admission-id"
+      },
+      "wire": "prompt.resolve_unknown",
+      "prepared": {
+        "session_id": "same",
+        "admission_id": "same-admission-id",
+        "execution_generation": 8,
+        "profile": "beta"
+      }
+    },
+    {
+      "method": "session.title",
+      "params": {
+        "session_id": "same",
+        "profile": "alpha",
+        "title": "next"
+      },
+      "wire": "session.mutate",
+      "prepared": {
+        "session_id": "same",
+        "request_id": "request-0",
+        "expected_revision": 4,
+        "operation": "rename",
+        "payload": {
+          "title": "next"
+        },
+        "profile": "alpha"
+      }
+    },
+    {
+      "method": "session.interrupt",
+      "params": {
+        "session_id": "same",
+        "profile": "alpha"
+      },
+      "wire": "session.interrupt",
+      "prepared": {
+        "session_id": "same",
+        "profile": "alpha",
+        "execution_generation": 2
+      }
+    },
+    {
+      "method": "approval.respond",
+      "params": {
+        "session_id": "same",
+        "profile": "alpha",
+        "prompt_id": "same-prompt-id",
+        "choice": "once"
+      },
+      "wire": "approval.respond",
+      "prepared": {
+        "session_id": "same",
+        "execution_generation": 2,
+        "prompt_id": "same-prompt-id",
+        "choice": "once",
+        "profile": "alpha"
+      }
+    },
+    {
+      "method": "prompt.resolve_unknown",
+      "params": {
+        "session_id": "same",
+        "profile": "alpha",
+        "admission_id": "same-admission-id"
+      },
+      "wire": "prompt.resolve_unknown",
+      "prepared": {
+        "session_id": "same",
+        "admission_id": "same-admission-id",
+        "execution_generation": 1,
+        "profile": "alpha"
+      }
+    }
+  ],
+  "flights": {
+    "inputs": [
+      [
+        "backend-a",
+        "stored-shared"
+      ],
+      [
+        "backend-a",
+        "stored-shared"
+      ],
+      [
+        "backend-b",
+        "stored-shared"
+      ],
+      [
+        "backend-a",
+        "stored-b"
+      ]
+    ],
+    "results": [
+      {
+        "session_id": "rt-1"
+      },
+      {
+        "session_id": "rt-1"
+      },
+      {
+        "session_id": "rt-2"
+      },
+      {
+        "session_id": "rt-3"
+      }
+    ],
+    "count": 3
+  }
+}
