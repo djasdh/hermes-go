@@ -35,6 +35,8 @@ export class FakeHermesGateway {
 
   readonly requests: FakeGatewayRequest[] = []
   readonly connections: WebSocket[] = []
+  /** 由场景注入应答，可在 RPC 返回前发送真实 WebSocket 帧。 */
+  reply?: (request: FakeGatewayRequest) => unknown
   url = ''
 
   async start(): Promise<void> {
@@ -112,6 +114,11 @@ export class FakeHermesGateway {
     if (message.method === undefined || message.id === undefined) return
     const params = message.params ?? {}
     this.requests.push({ method: message.method, params })
+    const response = this.reply?.({ method: message.method, params })
+    if (response !== undefined) {
+      this.respond(ws, message.id, response)
+      return
+    }
 
     switch (message.method) {
       case 'runtime.describe':

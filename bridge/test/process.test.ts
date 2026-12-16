@@ -112,6 +112,30 @@ test('built dist/bridge.cjs: JSON Lines stdio process end-to-end', async () => {
     )
     assert.deepEqual(echo.result, { from: 'process' })
 
+    // 在最终单文件产物里跑 Desktop 变更翻译和流式重放，避免仅在源码模式下生效。
+    gateway.reply = ({ method, params }) => method === 'session.mutate'
+      ? { session_id: params.session_id, revision: 1, execution_generation: 2 } : undefined
+    send({ type: 'call', id: 'create', method: 'desktop.request', params: { method: 'session.create', params: {} } })
+    const created = await waitFor(m => m.id === 'create', 'Desktop 创建')
+    assert.equal(created.type, 'result')
+    const session_id = 'sess-test'
+    send({ type: 'call', id: 'rename', method: 'desktop.request',
+      params: { method: 'session.title', params: { session_id, title: '移动端' } } })
+    const renamed = await waitFor(m => m.id === 'rename', 'Desktop 重命名')
+    assert.equal(renamed.type, 'result')
+    assert.equal(gateway.requests.at(-1)?.params.operation, 'rename')
+    assert.equal(gateway.requests.at(-1)?.params.expected_revision, 0)
+    const stamp = { session_id, execution_generation: 2, authority_epoch: 1 }
+    gateway.emitEvent({ ...stamp, type: 'message.start', payload: { turn_id: 'a' } })
+    for (const entry of ['早', '早', '早安']) {
+      gateway.emitEvent({ ...stamp, type: 'message.delta', payload: { text: entry, turn_id: 'a', segment: 0, offset: 0 } })
+    }
+    gateway.emitEvent({ ...stamp, type: 'message.complete', payload: { text: '早安' } })
+    const events = () => parsedLines.filter(m => m.event === 'gateway.event')
+      .map(m => m.data as { type: string; payload: { text: string } })
+    await waitFor(m => m.event === 'gateway.event' && (m.data as { type: string }).type === 'message.complete', 'Desktop 终态')
+    assert.deepEqual(events().filter(e => e.type === 'message.delta').map(e => e.payload.text), ['早', '安'])
+
     send({ type: 'call', id: '3', method: 'disconnect' })
     const disconnected = await waitFor(
       (message) => message.type === 'result' && message.id === '3',

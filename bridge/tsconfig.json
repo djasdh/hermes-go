@@ -10,5 +10,5 @@
     "resolveJsonModule": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "../third_party/hermes-shared/src/**/*.ts"]
+  "include": ["src/**/*.ts", "test/**/*.ts", "scripts/record-desktop.mts", "../third_party/hermes-shared/src/**/*.ts"]
 }

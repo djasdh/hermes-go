@@ -9,7 +9,8 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "pretest": "node scripts/build.mjs",
+    "pretest": "node scripts/build.mjs && node --import tsx scripts/record-desktop.mts",
+    "desktop:record": "node --import tsx scripts/record-desktop.mts --write",
     "test": "node --test --import tsx test/*.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "smoke:local": "node scripts/smoke-local.mjs",
