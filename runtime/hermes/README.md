@@ -515,10 +515,27 @@ archiveBytes 117,433,404，sha256
   用 preview/source/model/cwd 等本地字段产生与 stored 行不一致的结果；`loadMore`
   遇到失效 cursor（`invalid_params` 指向 cursor 等）会自动清空 cursor 并重载第一页。
 
+### 会话导出分享、幂等删除与日期分组（2026-12-17）
+
+- **导出与分享**：历史面板卡片菜单新增「导出」，命令面板新增 `/export`「导出会话」。
+  控制器 `exportSession` 调用 canonical `session.export {session_id, format:"md", redact:false}`；
+  当前会话直接用 runtime id，非当前 stored 行走 `session.resume → session.export → session.detach`。
+  `hermes_share.dart` 通过 `hermes/app` 的 `shareText`（`Intent.ACTION_SEND` + 系统分享面板）
+  分享 Markdown，分享不可用时回退到剪贴板并提示；旧网关返回「不支持导出会话」，
+  空会话/空内容给出明确错误。
+- **幂等删除**：`deleteSession` 把 `not_found`（reason/code 4001/4007/404）视为已删除，
+  清理本地行与当前会话状态（当前会话回退到临时草稿并提示「会话已删除」）。
+- **运行中删除保护**：非当前行 `running:true` 时直接拒绝并提示
+  「会话正在运行，请先停止任务再删除会话」，不触发 `session.resume`。
+- **历史分组**：历史列表按「置顶 / 今天 / 昨天 / 7 天内 / 30 天内 / 更早」显示分组标题，
+  置顶行单独成组排在前面；卡片菜单的「置顶」与分组标题不再产生歧义。
+
 ### 验证记录
 
 - `flutter analyze --no-pub`：无问题。
-- 全量 Flutter 测试：**772 项全部通过**。本轮新增/更新 21 项：
+- 全量 Flutter 测试：**780 项全部通过**（批 2 新增 8 项：`hermes_export_delete_test.dart` 7 项
+  覆盖导出当前/非当前会话、空会话与旧网关、删除幂等与运行中拦截；`hermes_history_sheet_test.dart`
+  在原有 7 项上补充分组标题断言与导出分享 1 项）。其余批 1 新增/更新 21 项：
   - `test/runtime/hermes_advanced_history_test.dart` 14 项：picker 搜索口径、
     失效 cursor 自动重载、置顶排序与 `sidebar` 变更、`session.updated` 跨会话
     更新与当前 revision 单调采纳、临时草稿与 `session.title` 重命名/回退、运行中
@@ -539,8 +556,9 @@ archiveBytes 117,433,404，sha256
   - `test/runtime/hermes_session_summary_test.dart` 15 项：canonical/legacy 会话行解析、显示标题/预览、来源映射（含 `local` → 本机）、时间戳秒/毫秒兼容、搜索匹配（含映射后的来源标签）、`copyWith`；
   - `test/ui/hermes_history_sheet_test.dart` 5 项：列表渲染与「当前」徽标、搜索防抖、点击恢复、菜单重命名、删除确认。
 - 既有验证覆盖仍通过：模型/命令/审批解析、`session.mutate` + `profiles.configure` 默认模型流程、Key 不泄露、审批队列与对账、`/new` 旧事件隔离、命令结果/prefill、相同连接保存不丢会话、YOLO 无 scope 等。
-- Android debug（arm64）构建成功：build `2026121700`（versionCode `12170041`），产物
-  `app/build/app/outputs/flutter-apk/app-arm64-debug.apk`。
+- Android debug（arm64）构建成功：批 2 为 build `2026121700`（versionCode `12170110`），已安装到
+  Xiaomi Mi 10 Pro（Android 13）并启动到对话页；产物
+  `app/build/app/outputs/flutter-apk/app-arm64-debug.apk`（批 1 为 versionCode `12170041`）。
 - Windows Hermes v1.0.4 Webapp 探针验证了 `model.options`、`session.mutate`
   `model`/`rename`/`compress preview`、`profiles.configure`、`commands.catalog`、
   `approval.pending`、`config.set approvals.mode` 以及 session YOLO 不传 scope 的返回。

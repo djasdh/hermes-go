@@ -6,6 +6,7 @@ import '../../runtime/hermes_chat_controller.dart';
 import '../../runtime/hermes_control_models.dart';
 import 'hermes_history_sheet.dart';
 import 'hermes_model_sheet.dart';
+import 'hermes_share.dart';
 
 /// Bottom sheet that exposes Hermes slash commands as buttons. Typing `/...`
 /// is never required.
@@ -270,6 +271,23 @@ class _CommandSheetState extends State<_CommandSheet> {
           if (title == null || title.isEmpty || !mounted) return;
           _closeSheet();
           await controller.runSetTitle(title);
+        },
+      ),
+      _PinnedAction(
+        command: '/export',
+        title: '导出会话',
+        subtitle: '导出为 Markdown 并分享',
+        icon: Icons.ios_share_outlined,
+        onRun: () async {
+          _closeSheet();
+          final target = controller.storedSessionId ?? controller.sessionId;
+          final host = widget.hostContext;
+          if (!host.mounted) return;
+          if (target == null) {
+            ScaffoldMessenger.of(host).showSnackBar(const SnackBar(content: Text('当前还没有会话，先发送一条消息再导出')));
+            return;
+          }
+          await shareSessionExport(host, controller, sessionId: target, title: controller.sessionTitle);
         },
       ),
     ];

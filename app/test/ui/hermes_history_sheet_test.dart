@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hermes_go/runtime/hermes_chat_controller.dart';
 import 'package:hermes_go/runtime/hermes_runtime_client.dart';
@@ -309,6 +310,8 @@ void main() {
     expect(find.text('预览 A'), findsOneWidget);
     expect(find.text('新建会话'), findsOneWidget);
     expect(find.text('当前'), findsOneWidget);
+    expect(find.text('置顶'), findsOneWidget);
+    expect(find.text('更早'), findsOneWidget);
     final firstCard = find.byKey(const ValueKey<String>('hermes-session-stored-1'));
     expect(find.descendant(of: firstCard, matching: find.text('当前')), findsOneWidget);
     expect(find.descendant(of: firstCard, matching: find.textContaining('12 条消息')), findsOneWidget);
@@ -519,8 +522,9 @@ void main() {
     await tester.ensureVisible(find.text('历史会话 B'));
     await tester.tap(_rowMenu('stored-2'));
     await tester.pumpAndSettle();
-    expect(find.text('置顶'), findsOneWidget);
-    await tester.tap(find.text('置顶'));
+    final pinItem = find.widgetWithText(PopupMenuItem<String>, '置顶');
+    expect(pinItem, findsOneWidget);
+    await tester.tap(pinItem);
     await tester.pumpAndSettle();
 
     final mutate = client.gatewayParamsFor('session.mutate').single;
@@ -532,5 +536,59 @@ void main() {
     expect(row.pinned, isTrue);
     expect(controller.sessions.first.pinned, isTrue);
     expect(find.byTooltip('已置顶'), findsNWidgets(2));
+  });
+
+  testWidgets('export menu renders markdown through session.export and opens native share', (tester) async {
+    final setup = await _setUpHistory();
+    final client = setup.client;
+    final controller = setup.controller;
+    addTearDown(() async {
+      controller.dispose();
+      await client.close();
+    });
+
+    final gateway = _HistoryGateway();
+    client.onGateway = (method, params) async {
+      if (method == 'session.export') {
+        return {
+          'format': 'md',
+          'filename': 'hermes_session_stored-1.md',
+          'content': '# 历史会话 A\n\n导出正文',
+        };
+      }
+      return gateway.call(method, params);
+    };
+    expect(await controller.resumeSession('stored-1'), isTrue);
+    Map<Object?, Object?>? sharedArgs;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('hermes/app'),
+      (call) async {
+        if (call.method == 'shareText') {
+          sharedArgs = (call.arguments as Map?)?.cast<Object?, Object?>();
+          return true;
+        }
+        return null;
+      },
+    );
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('hermes/app'),
+        null,
+      );
+    });
+
+    await _pumpPanel(tester, controller);
+    client.calls.clear();
+    await tester.tap(_rowMenu('stored-1'));
+    await tester.pumpAndSettle();
+    final exportItem = find.widgetWithText(PopupMenuItem<String>, '导出');
+    expect(exportItem, findsOneWidget);
+    await tester.tap(exportItem);
+    await tester.pumpAndSettle();
+
+    final request = client.gatewayParamsFor('session.export').single;
+    expect(request, {'session_id': 'runtime-1', 'format': 'md', 'redact': false});
+    expect(sharedArgs?['subject'], 'hermes_session_stored-1.md');
+    expect(sharedArgs?['text'], contains('导出正文'));
   });
 }

@@ -81,6 +81,15 @@ class HermesQueuedPrompt {
   }
 }
 
+/// Rendered `/save` transcript returned by `session.export`.
+class HermesSessionExport {
+  const HermesSessionExport({required this.format, required this.filename, required this.content});
+
+  final String format;
+  final String filename;
+  final String content;
+}
+
 enum HermesPromptKind { approval, clarify }
 
 class HermesPendingPrompt {
@@ -1694,8 +1703,9 @@ class HermesChatController extends ChangeNotifier {
   Future<bool> deleteSession(String sessionId) async {
     if (sessionBusy) return false;
     final wasCurrent = _isCurrentHistoryId(sessionId);
-    if (wasCurrent && turnRunning) {
-      sessionActionError = '当前任务正在运行，请先停止任务再删除会话';
+    final row = _findLocalSession(sessionId);
+    if ((wasCurrent && turnRunning) || (!wasCurrent && row?.running == true)) {
+      sessionActionError = '会话正在运行，请先停止任务再删除会话';
       _notify();
       return false;
     }
@@ -1733,41 +1743,125 @@ class HermesChatController extends ChangeNotifier {
       } else {
         await _gatewayRequest('session.delete', {'session_id': sessionId});
       }
-      _removeLocalSession(sessionId);
-      sessionsNextCursor = null;
-      if (wasCurrent) {
-        final runtimeId = _sessionId;
-        if (runtimeId != null) _retiredSessionIds.add(runtimeId);
-        _sessionSwitchSeq++;
-        _sessionId = null;
-        _storedSessionId = null;
-        _sessionTitle = null;
-        _subscriptionId = null;
-        _sessionRevision = null;
-        _executionGeneration = null;
-        _assistantId = null;
-        turnRunning = false;
-        sessionYolo = false;
-        modelConfirmation = null;
-        _sessionNeedsReattach = false;
-        _pendingPrompts.clear();
-        _respondingPromptKeys.clear();
-        _promptErrors.clear();
-        prefillText = null;
-        pendingImages = const [];
-        sendingImages = false;
-        queuedPrompts = const [];
-        _cancellingQueuedIds.clear();
-        messages.clear();
-        error = null;
-        _autoRestoreDone = true;
-        _autoRestoreSuppressed = true;
-        _add(HermesChatRole.notice, '会话已删除');
-      }
+      _completeLocalDelete(sessionId, wasCurrent: wasCurrent);
       return true;
     } catch (failure) {
+      if (_isNotFoundFailure(failure)) {
+        // Already deleted elsewhere: treat as idempotent success and drop the
+        // stale local row instead of leaving a ghost behind.
+        _completeLocalDelete(sessionId, wasCurrent: wasCurrent);
+        return true;
+      }
       sessionActionError = _describe(failure);
       return false;
+    } finally {
+      _finishSessionAction();
+      _notify();
+    }
+  }
+
+  void _completeLocalDelete(String sessionId, {required bool wasCurrent}) {
+    _removeLocalSession(sessionId);
+    sessionsNextCursor = null;
+    if (!wasCurrent) return;
+    final runtimeId = _sessionId;
+    if (runtimeId != null) _retiredSessionIds.add(runtimeId);
+    _sessionSwitchSeq++;
+    _sessionId = null;
+    _storedSessionId = null;
+    _sessionTitle = null;
+    _subscriptionId = null;
+    _sessionRevision = null;
+    _executionGeneration = null;
+    _assistantId = null;
+    turnRunning = false;
+    sessionYolo = false;
+    modelConfirmation = null;
+    _sessionNeedsReattach = false;
+    _pendingPrompts.clear();
+    _respondingPromptKeys.clear();
+    _promptErrors.clear();
+    prefillText = null;
+    pendingImages = const [];
+    sendingImages = false;
+    queuedPrompts = const [];
+    _cancellingQueuedIds.clear();
+    messages.clear();
+    error = null;
+    _autoRestoreDone = true;
+    _autoRestoreSuppressed = true;
+    _add(HermesChatRole.notice, '会话已删除');
+  }
+
+  HermesSessionSummary? _findLocalSession(String sessionId) {
+    for (final row in sessions) {
+      if (row.id == sessionId || row.sessionId == sessionId || row.resolvedId == sessionId) return row;
+    }
+    return null;
+  }
+
+  bool _isNotFoundFailure(Object failure) {
+    final reason = _rpcReason(failure).toLowerCase();
+    final code = _rpcCode(failure);
+    if (reason == 'not_found' || reason.contains('not found') || reason.contains('session not found')) return true;
+    if (code == 4001 || code == 4007 || code == 404) return true;
+    return false;
+  }
+
+  /// Renders a session transcript via the canonical `session.export` RPC
+  /// (format `md`/`json`/`html`). Stored rows are briefly attached for the
+  /// call and detached afterwards; the client is responsible for saving or
+  /// sharing the returned content.
+  Future<HermesSessionExport?> exportSession(String sessionId, {String format = 'md', bool redact = false}) async {
+    if (sessionBusy) return null;
+    _beginSessionAction();
+    sessionActionError = null;
+    _notify();
+    try {
+      await _ensureConnected();
+      if (status.canonical == false) {
+        throw const HermesRuntimeException('UNSUPPORTED', '当前 Hermes 连接不支持导出会话');
+      }
+      if (sessionId.trim().isEmpty) {
+        throw const HermesRuntimeException('SESSION_NOT_FOUND', '当前还没有会话，先发送一条消息再导出');
+      }
+      final isCurrent = _isCurrentHistoryId(sessionId);
+      String? runtimeId;
+      String? detachId;
+      String? subscriptionId;
+      if (isCurrent) {
+        final id = _sessionId;
+        if (id == null) {
+          throw const HermesRuntimeException('SESSION_NOT_FOUND', '当前还没有会话，先发送一条消息再导出');
+        }
+        runtimeId = id;
+      } else {
+        final snapshot = await _gatewayRequest('session.resume', {'session_id': sessionId});
+        runtimeId = _text(snapshot['session_id']) ?? sessionId;
+        detachId = runtimeId;
+        subscriptionId = _text(snapshot['subscription_id']);
+      }
+      try {
+        final result = await _gatewayRequest('session.export', {
+          'session_id': runtimeId,
+          'format': format,
+          'redact': redact,
+        });
+        final content = _text(result['content']) ?? '';
+        if (content.isEmpty) {
+          throw const HermesRuntimeException('EXPORT_EMPTY', '导出的会话内容为空');
+        }
+        return HermesSessionExport(
+          format: _text(result['format']) ?? format,
+          filename: _text(result['filename']) ?? 'hermes_session.$format',
+          content: content,
+        );
+      } finally {
+        if (detachId != null) await _detachSessionAttachment(detachId, subscriptionId);
+      }
+    } catch (failure) {
+      sessionActionError = _isNotFoundFailure(failure) ? '会话不存在或尚未落库，无法导出' : _describe(failure);
+      return null;
     } finally {
       _finishSessionAction();
       _notify();

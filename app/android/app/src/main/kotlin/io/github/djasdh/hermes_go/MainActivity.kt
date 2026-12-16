@@ -192,6 +192,26 @@ class MainActivity : FlutterActivity() {
                     )
                     result.success(null)
                 }
+                "shareText" -> {
+                    val text = call.argument<String>("text").orEmpty()
+                    if (text.isEmpty()) {
+                        result.success(false)
+                    } else {
+                        try {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, text)
+                                call.argument<String>("subject")?.takeIf { it.isNotBlank() }?.let {
+                                    putExtra(Intent.EXTRA_SUBJECT, it)
+                                }
+                            }
+                            startActivity(Intent.createChooser(send, call.argument<String>("chooserTitle") ?: "分享"))
+                            result.success(true)
+                        } catch (error: Exception) {
+                            result.error("UNAVAILABLE", "无法打开分享面板", error.message)
+                        }
+                    }
+                }
                 else -> result.notImplemented()
             }
         }

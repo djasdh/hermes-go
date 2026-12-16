@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../runtime/hermes_chat_controller.dart';
 import '../../runtime/hermes_control_models.dart';
+import 'hermes_share.dart';
 
 /// Opens the Hermes session history sheet, where previous conversations can be
 /// searched, resumed, renamed or deleted.
@@ -179,6 +180,19 @@ class _HermesHistoryPanelState extends State<HermesHistoryPanel> {
     setState(() => _busyId = row.targetId);
     try {
       await controller.setSessionPinned(row.targetId, !row.pinned);
+    } catch (_) {
+      // The controller reports failures through sessionActionError.
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
+  }
+
+  Future<void> _export(HermesSessionSummary row) async {
+    final controller = widget.controller;
+    if (controller.sessionBusy) return;
+    setState(() => _busyId = row.targetId);
+    try {
+      await shareSessionExport(context, controller, sessionId: row.targetId, title: row.displayTitle);
     } catch (_) {
       // The controller reports failures through sessionActionError.
     } finally {
@@ -455,12 +469,53 @@ class _HermesHistoryPanelState extends State<HermesHistoryPanel> {
     );
   }
 
+  String _dateBucket(DateTime? timestamp, DateTime today) {
+    if (timestamp == null) return '更早';
+    final local = timestamp.toLocal();
+    final date = DateTime(local.year, local.month, local.day);
+    final days = today.difference(date).inDays;
+    if (days <= 0) return '今天';
+    if (days == 1) return '昨天';
+    if (days < 7) return '7 天内';
+    if (days < 30) return '30 天内';
+    return '更早';
+  }
+
+  List<({String? header, HermesSessionSummary? row})> _buildEntries(HermesChatController controller) {
+    final entries = <({String? header, HermesSessionSummary? row})>[];
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final pinned = <HermesSessionSummary>[];
+    final grouped = <String, List<HermesSessionSummary>>{};
+    const order = ['今天', '昨天', '7 天内', '30 天内', '更早'];
+    for (final row in controller.sessions) {
+      if (row.pinned) {
+        pinned.add(row);
+      } else {
+        grouped.putIfAbsent(_dateBucket(row.lastActiveDateTime, today), () => []).add(row);
+      }
+    }
+    void addGroup(String label, List<HermesSessionSummary> rows) {
+      if (rows.isEmpty) return;
+      entries.add((header: label, row: null));
+      for (final row in rows) {
+        entries.add((header: null, row: row));
+      }
+    }
+
+    addGroup('置顶', pinned);
+    for (final label in order) {
+      addGroup(label, grouped[label] ?? const []);
+    }
+    return entries;
+  }
+
   Widget _buildList(HermesChatController controller) {
-    final rows = controller.sessions;
+    final entries = _buildEntries(controller);
     final showProvisional = controller.hasProvisionalSession;
     final hasMore = controller.sessionsNextCursor != null && !controller.sessionsLoading;
     final headerCount = showProvisional ? 2 : 1;
-    final itemCount = headerCount + rows.length + (hasMore ? 1 : 0);
+    final itemCount = headerCount + entries.length + (hasMore ? 1 : 0);
     return ListView.builder(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
       itemCount: itemCount,
@@ -484,9 +539,14 @@ class _HermesHistoryPanelState extends State<HermesHistoryPanel> {
             ),
           );
         }
-        final rowIndex = index - headerCount;
-        if (rowIndex < rows.length) {
-          final row = rows[rowIndex];
+        final entryIndex = index - headerCount;
+        if (entryIndex < entries.length) {
+          final entry = entries[entryIndex];
+          final header = entry.header;
+          if (header != null) {
+            return _SectionHeader(label: header);
+          }
+          final row = entry.row!;
           return Padding(
             padding: const EdgeInsets.only(bottom: 10),
             child: _SessionCard(
@@ -499,6 +559,7 @@ class _HermesHistoryPanelState extends State<HermesHistoryPanel> {
               onTap: () => unawaited(_resume(row)),
               onRename: () => unawaited(_rename(row)),
               onTogglePin: () => unawaited(_togglePin(row)),
+              onExport: () => unawaited(_export(row)),
               onDelete: () => unawaited(_delete(row)),
             ),
           );
@@ -514,6 +575,24 @@ class _HermesHistoryPanelState extends State<HermesHistoryPanel> {
           ),
         );
       },
+    );
+  }
+}
+
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 4, 4, 6),
+      child: Text(
+        label,
+        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: scheme.onSurfaceVariant),
+      ),
     );
   }
 }
@@ -643,6 +722,7 @@ class _SessionCard extends StatelessWidget {
     required this.onTap,
     required this.onRename,
     required this.onTogglePin,
+    required this.onExport,
     required this.onDelete,
   });
 
@@ -654,6 +734,7 @@ class _SessionCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback onRename;
   final VoidCallback onTogglePin;
+  final VoidCallback onExport;
   final VoidCallback onDelete;
 
   String _metaLabel() {
@@ -784,6 +865,8 @@ class _SessionCard extends StatelessWidget {
                     onRename();
                   } else if (value == 'pin') {
                     onTogglePin();
+                  } else if (value == 'export') {
+                    onExport();
                   } else if (value == 'delete') {
                     onDelete();
                   }
@@ -804,6 +887,17 @@ class _SessionCard extends StatelessWidget {
                         Icon(session.pinned ? Icons.push_pin : Icons.push_pin_outlined, size: 18),
                         const SizedBox(width: 8),
                         Text(session.pinned ? '取消置顶' : '置顶'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'export',
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.ios_share_outlined, size: 18, color: scheme.onSurface),
+                        const SizedBox(width: 8),
+                        Text('导出', style: TextStyle(color: scheme.onSurface)),
                       ],
                     ),
                   ),
