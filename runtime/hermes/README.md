@@ -546,27 +546,38 @@ archiveBytes 117,433,404，sha256
   以及 `hermesRpcCode` / `hermesRpcReason` / `hermesRpcData` 错误提取。
 - **域 Facade `HermesRuntimeApi`**（`app/lib/runtime/hermes_runtime_api.dart`）：
   `sessions`、`models`、`profiles`、`config`、`tools`、`commands`、`approvals`、`cron`、`projects`、
-  `rollback`、`subagents`、`attachments`、`plugins`、`info`，全部只是参数映射并返回原始 JSON，
+  `rollback`、`subagents`、`attachments`、`plugins`、`vault`、`learning`、`info`，全部只是参数映射并返回原始 JSON，
   不复制 Hermes 行为；`plugins.call` 按 `runtime.describe` 的 `plugin-rpc-v1` 能力门控，
-  `call` / `callRaw` 作为任意 RPC（含插件命名空间）的兜底入口。
+  `call` / `callRaw` 作为任意 RPC（含插件命名空间）的兜底入口。Facade 覆盖会话后台/旁问/分支/回滚/附件、
+  MCP 全生命周期（增删、测试、状态、API Key、OAuth）、定时任务增删改查、项目文件夹、档案资产、
+  文件/PDF/媒体附件、凭证库 vault、学习图谱 learning 等本地基础能力。
 - **聊天控制器接入**：`HermesChatController._gatewayRequest` 与 `gateway.respond` 已改走
   `HermesGatewayClient`，原有聊天/历史/排队/审批行为与测试保持不变。
 - **运行时能力页**：设置面板新增第 4 个标签「运行时」（`hermes_runtime_page.dart`），
-  列出连接与能力、工具与扩展、自动化与工作区、会话与诊断等探针；点击直接调用
-  `runtime.describe`、`tools.list`、`mcp.servers.list`、`skills.manage`、`cron.manage`、
-  `projects.list`、`profiles.list`、`session.usage`、`rollback.list` 等并展示原始 JSON。
+  既展示原始 JSON 探针，也提供直接操作的薄入口：
+  - 工具集：读取 `tools.list`，开关调用 `tools.configure enable/disable`（带当前会话 id）；
+  - 技能：`skills.manage list/search/install` 与 `skills.reload`；
+  - MCP：`mcp.servers.list/add/test/remove`；
+  - 定时任务：`cron.manage list/add/pause/resume/remove`（含已暂停任务）；
+  - 项目：`projects.list/create/set_active/add_folder/archive/delete`；
+  - 配置档案：`profiles.list/describe/create`；
+  - 当前会话：`session.branch`、`rollback.list/restore` 检查点、`subagent.list/steer/interrupt`；
+  - 只读探针：`runtime.describe`、`gateway.capabilities`、`setup.status`、`ping`、`config.show`、
+    `usage.bars`、`session.list`、`prompt.history.list`、`plugins.list`、`mcp.servers.status`、`subagent.roster`；
+  - 自定义 RPC：输入任意 OpenRPC 方法名与 JSON 参数直接调用并显示原始返回（带契约参数提示），
+    未单独做卡片的 `vault.*`、`learning.*`、`session.worktrees`、插件 RPC 等均可从这里直接使用。
 
 ### 验证记录
 
 - `flutter analyze --no-pub`：无问题。
-- 全量 Flutter 测试：**796 项全部通过**（薄接口新增 16 项：`hermes_gateway_client_test.dart` 7 项、
-  `hermes_runtime_api_test.dart` 5 项、`hermes_gateway_contract_test.dart` 2 项、
-  `hermes_runtime_page_test.dart` 2 项）；`tooling/test_gen_hermes_contract.py` 2 项通过。
-- Android debug（arm64）薄接口版本：build `2026121700`（versionCode `12170133`），产物
+- 全量 Flutter 测试：**801 项全部通过**（薄接口与运行时操作页共 21 项：`hermes_gateway_client_test.dart` 7 项、
+  `hermes_runtime_api_test.dart` 6 项、`hermes_gateway_contract_test.dart` 3 项、
+  `hermes_runtime_page_test.dart` 5 项）；`tooling/test_gen_hermes_contract.py` 2 项通过。
+- Android debug（arm64）薄接口版本：build `2026121700`（versionCode `12170218`），产物
   `app/build/app/outputs/flutter-apk/app-arm64-debug.apk`。Xiaomi Mi 10 Pro（Android 13，本机模式）实测：
-  设置面板显示 4 个标签；「运行时」页点击「运行时描述」通过薄接口拿到真实 `runtime.describe`
-  （`instance_id`、`profile_id: /root/.hermes`、`authority_epoch: 3`，能力含 `plugin-rpc-v1` 等 13 项）；
-  点击「工具集」调用 `tools.list` 返回运行时 toolsets 列表（a2a、browser、clarify、code_execution 等）。
+  设置面板显示 4 个标签；「运行时」页加载真实 `tools.list`（工具开关列表包含 a2a、bot_room、browser 等
+  运行时 toolsets）；底部「自定义 RPC」以 `runtime.describe` / `{}` 执行成功，返回真实
+  `instance_id`、`profile_id: /root/.hermes`、`authority_epoch: 5` 与 `plugin-rpc-v1` 等能力列表。
 - 批 2 全量 Flutter 测试：**780 项全部通过**（批 2 新增 8 项：`hermes_export_delete_test.dart` 7 项
   覆盖导出当前/非当前会话、空会话与旧网关、删除幂等与运行中拦截；`hermes_history_sheet_test.dart`
   在原有 7 项上补充分组标题断言与导出分享 1 项）。其余批 1 新增/更新 21 项：

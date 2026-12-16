@@ -247,6 +247,82 @@ void main() {
     expect(runtime.rpcCalls('plugin.echo.ping'), hasLength(1));
   });
 
+  test('vault, learning, side prompts, extension attachments and utility RPCs forward args', () async {
+    await api.sessions.background('runtime-1', '检查日志');
+    await api.sessions.btw('runtime-1', '这个问题什么意思');
+    await api.attachments.fileAttach('runtime-1', path: '/root/workspace/report.pdf', name: '报告');
+    await api.attachments.pdfAttach('runtime-1', filename: 'a.pdf', contentBase64: 'JVBERi0=', firstPage: 1, lastPage: 2);
+    await api.attachments.mediaAttach('runtime-1', '/root/workspace/demo.mp3');
+    await api.attachments.mediaAttachFileBytes('runtime-1', filename: 'demo.mp3', contentBase64: 'SUQz', ext: 'mp3');
+    await api.vault.list();
+    await api.vault.add(kind: 'login', label: 'GitHub', origin: 'github.com', secret: {'password': 'x'});
+    await api.vault.update('v-1', label: 'GitHub 2');
+    await api.vault.remove('v-1');
+    await api.vault.unlock(name: 'default', password: 'pw');
+    await api.vault.lock(name: 'default');
+    await api.vault.sources();
+    await api.vault.setSource('browser', true);
+    await api.vault.previewFill('h-1', 'github.com');
+    await api.learning.frames(cols: 80, rows: 24, frames: 36);
+    await api.learning.detail('l-1');
+    await api.learning.edit('l-1', '新内容');
+    await api.learning.delete('l-1');
+    await api.info.clipboardPaste('runtime-1');
+    await api.info.collapsePaste('line1\nline2');
+    await api.info.terminalResize('runtime-1', 100);
+    await api.info.browserManage(action: 'status', sessionId: 'runtime-1');
+
+    expect(runtime.rpcCalls('prompt.background').single.params['params'], {'session_id': 'runtime-1', 'text': '检查日志'});
+    expect(runtime.rpcCalls('prompt.btw').single.params['params'], {'session_id': 'runtime-1', 'text': '这个问题什么意思'});
+    expect(runtime.rpcCalls('file.attach').single.params['params'], {
+      'session_id': 'runtime-1',
+      'path': '/root/workspace/report.pdf',
+      'name': '报告',
+    });
+    expect(runtime.rpcCalls('pdf.attach').single.params['params'], {
+      'session_id': 'runtime-1',
+      'filename': 'a.pdf',
+      'content_base64': 'JVBERi0=',
+      'first_page': 1,
+      'last_page': 2,
+    });
+    expect(runtime.rpcCalls('media.attach').single.params['params'], {
+      'session_id': 'runtime-1',
+      'path': '/root/workspace/demo.mp3',
+    });
+    expect(runtime.rpcCalls('media.attach_bytes').single.params['params'], {
+      'session_id': 'runtime-1',
+      'filename': 'demo.mp3',
+      'content_base64': 'SUQz',
+      'ext': 'mp3',
+    });
+    expect(runtime.rpcCalls('vault.list').single.params['params'], const <String, Object?>{});
+    expect(runtime.rpcCalls('vault.add').single.params['params'], {
+      'kind': 'login',
+      'label': 'GitHub',
+      'origin': 'github.com',
+      'secret': {'password': 'x'},
+    });
+    expect(runtime.rpcCalls('vault.update').single.params['params'], {'id': 'v-1', 'label': 'GitHub 2'});
+    expect(runtime.rpcCalls('vault.remove').single.params['params'], {'id': 'v-1'});
+    expect(runtime.rpcCalls('vault.unlock').single.params['params'], {'name': 'default', 'password': 'pw'});
+    expect(runtime.rpcCalls('vault.lock').single.params['params'], {'name': 'default'});
+    expect(runtime.rpcCalls('vault.sources').single.params['params'], const <String, Object?>{});
+    expect(runtime.rpcCalls('vault.source.set').single.params['params'], {'name': 'browser', 'enabled': true});
+    expect(runtime.rpcCalls('vault.preview.fill').single.params['params'], {'handle': 'h-1', 'target': 'github.com'});
+    expect(runtime.rpcCalls('learning.frames').single.params['params'], {'cols': 80, 'rows': 24, 'frames': 36});
+    expect(runtime.rpcCalls('learning.detail').single.params['params'], {'id': 'l-1'});
+    expect(runtime.rpcCalls('learning.edit').single.params['params'], {'id': 'l-1', 'content': '新内容'});
+    expect(runtime.rpcCalls('learning.delete').single.params['params'], {'id': 'l-1'});
+    expect(runtime.rpcCalls('clipboard.paste').single.params['params'], {'session_id': 'runtime-1'});
+    expect(runtime.rpcCalls('paste.collapse').single.params['params'], {'text': 'line1\nline2'});
+    expect(runtime.rpcCalls('terminal.resize').single.params['params'], {'session_id': 'runtime-1', 'cols': 100});
+    expect(runtime.rpcCalls('browser.manage').single.params['params'], {
+      'action': 'status',
+      'session_id': 'runtime-1',
+    });
+  });
+
   test('escape hatches and contract metadata expose all methods', () async {
     await api.call('tools.list', {'session_id': 'runtime-1'});
     expect(runtime.rpcCalls('tools.list'), hasLength(1));

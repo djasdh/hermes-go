@@ -19,71 +19,374 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
     final safe = params ?? const <String, Object?>{};
     if (method != 'gateway.request') return null;
     final rpc = safe['method'] as String? ?? '';
-    final rpcParams = (safe['params'] as Map?)?.cast<String, Object?>() ?? const <String, Object?>{};
-    calls.add((method: rpc, params: rpcParams));
-    if (rpc == 'runtime.describe') {
-      return {
-        'instance_id': 'inst-42',
-        'profile_id': '/root/.hermes',
-        'authority_epoch': 3,
-        'capabilities': ['session.export', 'plugin-rpc-v1'],
-        'session_create': <String, Object?>{},
-      };
+    final p = (safe['params'] as Map?)?.cast<String, Object?>() ?? const <String, Object?>{};
+    calls.add((method: rpc, params: p));
+    switch (rpc) {
+      case 'runtime.describe':
+        return {
+          'instance_id': 'inst-42',
+          'profile_id': '/root/.hermes',
+          'authority_epoch': 3,
+          'capabilities': ['session.export', 'plugin-rpc-v1'],
+          'session_create': <String, Object?>{},
+        };
+      case 'tools.list':
+        return {
+          'toolsets': [
+            {'name': 'terminal', 'description': 'Shell commands', 'tool_count': 2, 'enabled': true, 'tools': ['terminal']},
+            {'name': 'browser', 'description': 'Browser automation', 'tool_count': 4, 'enabled': false, 'tools': ['browser_exec']},
+          ],
+        };
+      case 'tools.configure':
+        return {
+          'changed': (p['names'] as List?) ?? const [],
+          'enabled_toolsets': ['terminal'],
+          'unknown': <Object?>[],
+          'missing_servers': <Object?>[],
+        };
+      case 'skills.manage':
+        if (p['action'] == 'search') {
+          return {
+            'results': [
+              {'name': 'git-helper', 'description': 'Git workflow helper'},
+            ],
+          };
+        }
+        if (p['action'] == 'install') {
+          return {'installed': true, 'name': p['query']};
+        }
+        return {
+          'skills': {
+            'general': ['git-helper', 'pdf-tools'],
+          },
+        };
+      case 'skills.reload':
+        return {'output': 'Reloading skills...\n2 skill(s) available', 'result': <String, Object?>{}};
+      case 'mcp.servers.list':
+        return {
+          'servers': [
+            {
+              'name': 'notion',
+              'transport': 'http',
+              'url': 'https://example.com/mcp',
+              'args': <Object?>[],
+              'enabled': true,
+              'source': 'config',
+            },
+          ],
+        };
+      case 'mcp.servers.test':
+        return {'ok': true, 'tools': ['search', 'fetch'], 'oauth_needed': false};
+      case 'mcp.servers.remove':
+        return {'ok': true, 'removed': true};
+      case 'mcp.servers.add':
+        return {'ok': true, 'name': p['name'], 'server': <String, Object?>{}};
+      case 'cron.manage':
+        if (p['action'] == 'list' || p['action'] == null) {
+          return {
+            'jobs': [
+              {
+                'job_id': 'job-1',
+                'name': 'nightly',
+                'schedule': '0 3 * * *',
+                'enabled': true,
+                'next_run_at': '2026-12-18T03:00:00',
+                'prompt_preview': 'build report',
+              },
+            ],
+            'count': 1,
+          };
+        }
+        return {'success': true, 'job_id': 'job-1', 'job': <String, Object?>{}};
+      case 'projects.list':
+        return {
+          'active_id': 'p1',
+          'projects': [
+            {
+              'id': 'p1',
+              'name': 'Demo',
+              'description': 'Workspace project',
+              'archived': false,
+              'folders': [
+                {'path': '/root/workspace', 'is_primary': true},
+              ],
+            },
+            {
+              'id': 'p2',
+              'name': 'Side',
+              'archived': false,
+              'folders': <Object?>[],
+            },
+          ],
+        };
+      case 'projects.create':
+        return {'project': {'id': 'p3', 'name': p['name']}};
+      case 'projects.set_active':
+      case 'projects.add_folder':
+      case 'projects.archive':
+      case 'projects.delete':
+        return {'project': {'id': p['id']}};
+      case 'profiles.list':
+        return {
+          'profiles': [
+            {
+              'name': 'default',
+              'is_default': true,
+              'model': 'deepseek-chat',
+              'provider': 'deepseek',
+              'description': '主档案',
+            },
+          ],
+        };
+      case 'profiles.describe':
+        return {'name': p['name'], 'model': 'deepseek-chat', 'skills': <Object?>[]};
+      case 'profiles.create':
+        return {'ok': true, 'name': p['name'], 'path': '/root/.hermes/profiles/${p['name']}', 'mirrored': <Object?>[]};
+      case 'rollback.list':
+        return {
+          'enabled': true,
+          'checkpoints': [
+            {'hash': 'abc12345deadbeef', 'message': 'before edit', 'timestamp': '2026-12-17T10:00:00'},
+          ],
+        };
+      case 'rollback.restore':
+        return {'success': true};
+      case 'subagent.list':
+        return {
+          'subagents': [
+            {'subagent_id': 'sub-1', 'status': 'running', 'goal': 'check tests'},
+          ],
+          'delegations': <Object?>[],
+        };
+      case 'subagent.steer':
+        return {'status': 'ok', 'subagent_id': p['subagent_id'], 'text': p['text']};
+      case 'subagent.interrupt':
+        return {'found': true, 'subagent_id': p['subagent_id']};
+      case 'session.branch':
+        return {
+          'session_id': 'runtime-2',
+          'stored_session_id': 'stored-2',
+          'title': '分支会话',
+          'message_count': 1,
+        };
+      default:
+        return <String, Object?>{'ok': true, 'method': rpc};
     }
-    if (rpc == 'session.usage') {
-      return {'session_id': rpcParams['session_id'], 'total': 1200, 'model': 'deepseek-chat'};
-    }
-    return <String, Object?>{'ok': true};
   }
 
   Future<void> close() => _events.close();
 }
 
+Future<HermesRuntimeApi> _pumpPanel(WidgetTester tester, _FakeRuntimeClient client, {String? sessionId}) async {
+  tester.view.physicalSize = const Size(1080, 2400);
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  final api = HermesRuntimeApi(gateway: HermesGatewayClient(client: client));
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: HermesRuntimePanel(api: api, sessionId: sessionId),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return api;
+}
+
+Future<void> _scrollTo(WidgetTester tester, Finder finder) async {
+  await tester.scrollUntilVisible(finder, 260, scrollable: find.byType(Scrollable).first);
+  await tester.pumpAndSettle();
+}
+
+/// Lets the 4-second SnackBar timer elapse so it no longer covers bottom controls.
+Future<void> _clearSnack(WidgetTester tester) async {
+  await tester.pump(const Duration(seconds: 5));
+  await tester.pumpAndSettle();
+}
+
 void main() {
-  testWidgets('runtime panel runs probes through the gateway and renders raw JSON', (tester) async {
+  testWidgets('runtime panel toggles toolsets, runs probes and uses the raw RPC console', (tester) async {
     final client = _FakeRuntimeClient();
     addTearDown(client.close);
-    final api = HermesRuntimeApi(gateway: HermesGatewayClient(client: client));
+    await _pumpPanel(tester, client, sessionId: 'runtime-1');
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: HermesRuntimePanel(api: api, sessionId: 'runtime-1'),
-        ),
-      ),
-    );
+    expect(find.text('terminal'), findsOneWidget);
+    expect(find.text('2 个工具'), findsOneWidget);
+    await tester.tap(find.byType(Switch).first);
+    await tester.pumpAndSettle();
+    expect(client.calls.where((c) => c.method == 'tools.configure').single.params, {
+      'action': 'disable',
+      'names': ['terminal'],
+      'session_id': 'runtime-1',
+    });
+    await _clearSnack(tester);
 
-    expect(find.text('运行时描述'), findsOneWidget);
+    await _scrollTo(tester, find.text('运行时描述'));
     await tester.tap(find.text('运行时描述'));
     await tester.pumpAndSettle();
     expect(find.textContaining('"instance_id": "inst-42"'), findsOneWidget);
-    expect(client.calls.last.method, 'runtime.describe');
 
-    await tester.scrollUntilVisible(find.text('当前会话用量'), 160, scrollable: find.byType(Scrollable).first);
-    await tester.tap(find.text('当前会话用量'));
+    await _scrollTo(tester, find.text('自定义 RPC'));
+    await _scrollTo(tester, find.text('执行 RPC'));
+    final methodField = find.widgetWithText(TextField, '方法名（OpenRPC）');
+    final paramsField = find.widgetWithText(TextField, '参数 JSON 对象');
+    await tester.enterText(methodField, 'session.title');
+    await tester.enterText(paramsField, '{"session_id":"runtime-1","title":"新标题"}');
     await tester.pumpAndSettle();
-    expect(client.calls.last.method, 'session.usage');
-    expect(client.calls.last.params, {'session_id': 'runtime-1'});
-    expect(find.textContaining('"total": 1200'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, '执行 RPC'));
+    await tester.pumpAndSettle();
+    expect(client.calls.last.method, 'session.title');
+    expect(client.calls.last.params, {'session_id': 'runtime-1', 'title': '新标题'});
+    expect(find.textContaining('"ok": true'), findsOneWidget);
   });
 
-  testWidgets('runtime panel reports a hint when a session probe has no active session', (tester) async {
+  testWidgets('skills, MCP and cron actions call the matching gateway RPCs', (tester) async {
     final client = _FakeRuntimeClient();
     addTearDown(client.close);
-    final api = HermesRuntimeApi(gateway: HermesGatewayClient(client: client));
+    await _pumpPanel(tester, client, sessionId: 'runtime-1');
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: HermesRuntimePanel(api: api),
-        ),
-      ),
-    );
-
-    await tester.scrollUntilVisible(find.text('回滚检查点'), 160, scrollable: find.byType(Scrollable).first);
-    await tester.tap(find.text('回滚检查点'));
+    await _scrollTo(tester, find.text('已安装技能'));
+    expect(find.textContaining('git-helper'), findsOneWidget);
+    final searchField = find.widgetWithText(TextField, '搜索技能中心');
+    await tester.enterText(searchField, 'git');
+    await tester.tap(find.widgetWithText(FilledButton, '搜索'));
     await tester.pumpAndSettle();
+    expect(client.calls.where((c) => c.method == 'skills.manage').last.params, {
+      'action': 'search',
+      'query': 'git',
+    });
+    expect(find.text('Git workflow helper'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, '安装'));
+    await tester.pumpAndSettle();
+    expect(
+      client.calls
+          .where((c) => c.method == 'skills.manage' && c.params['action'] == 'install')
+          .single
+          .params,
+      {'action': 'install', 'query': 'git-helper'},
+    );
+    await _clearSnack(tester);
+
+    await _scrollTo(tester, find.text('MCP 服务器管理'));
+    await tester.tap(find.widgetWithText(TextButton, '测试'));
+    await tester.pumpAndSettle();
+    expect(client.calls.where((c) => c.method == 'mcp.servers.test').single.params, {'name': 'notion'});
+    await _clearSnack(tester);
+
+    await tester.tap(find.widgetWithText(TextButton, '移除'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '移除'));
+    await tester.pumpAndSettle();
+    expect(client.calls.where((c) => c.method == 'mcp.servers.remove').single.params, {'name': 'notion'});
+    await _clearSnack(tester);
+
+    await _scrollTo(tester, find.text('定时任务管理'));
+    await tester.tap(find.widgetWithText(TextButton, '新建任务'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, '名称 *'), 'daily');
+    await tester.enterText(find.widgetWithText(TextField, '调度 *'), '0 8 * * *');
+    await tester.enterText(find.widgetWithText(TextField, '任务提示词 *'), '写日报');
+    await tester.tap(find.widgetWithText(FilledButton, '确定'));
+    await tester.pumpAndSettle();
+    expect(
+      client.calls.where((c) => c.method == 'cron.manage' && c.params['action'] == 'add').single.params,
+      {
+        'action': 'add',
+        'name': 'daily',
+        'schedule': '0 8 * * *',
+        'prompt': '写日报',
+      },
+    );
+    await _clearSnack(tester);
+
+    await tester.tap(find.widgetWithText(TextButton, '暂停'));
+    await tester.pumpAndSettle();
+    expect(
+      client.calls.where((c) => c.method == 'cron.manage' && c.params['action'] == 'pause').single.params,
+      {
+        'action': 'pause',
+        'name': 'job-1',
+      },
+    );
+    await _clearSnack(tester);
+  });
+
+  testWidgets('projects and profiles list/edit actions work', (tester) async {
+    final client = _FakeRuntimeClient();
+    addTearDown(client.close);
+    await _pumpPanel(tester, client, sessionId: 'runtime-1');
+
+    await _scrollTo(tester, find.text('项目管理'));
+    expect(find.text('Demo'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, '添加文件夹').first);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, '文件夹路径 *'), '/root/workspace/sub');
+    await tester.tap(find.widgetWithText(FilledButton, '确定'));
+    await tester.pumpAndSettle();
+    expect(client.calls.where((c) => c.method == 'projects.add_folder').single.params, {
+      'id': 'p1',
+      'path': '/root/workspace/sub',
+    });
+    await _clearSnack(tester);
+
+    await _scrollTo(tester, find.text('配置档案管理'));
+    expect(find.textContaining('deepseek/deepseek-chat'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, '详情'));
+    await tester.pumpAndSettle();
+    expect(client.calls.where((c) => c.method == 'profiles.describe').single.params, {'name': 'default'});
+    expect(find.textContaining('"name": "default"'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, '关闭'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('session actions restore rollback checkpoint and steer subagent', (tester) async {
+    final client = _FakeRuntimeClient();
+    addTearDown(client.close);
+    await _pumpPanel(tester, client, sessionId: 'runtime-1');
+
+    await _scrollTo(tester, find.text('会话操作'));
+    expect(find.text('before edit'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, '恢复'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '恢复'));
+    await tester.pumpAndSettle();
+    expect(client.calls.where((c) => c.method == 'rollback.restore').single.params, {
+      'session_id': 'runtime-1',
+      'hash': 'abc12345deadbeef',
+    });
+    await _clearSnack(tester);
+
+    await _scrollTo(tester, find.text('sub-1'));
+    await tester.tap(find.widgetWithText(TextButton, '引导'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, '指令 *'), '加快进度');
+    await tester.tap(find.widgetWithText(FilledButton, '确定'));
+    await tester.pumpAndSettle();
+    expect(client.calls.where((c) => c.method == 'subagent.steer').single.params, {
+      'session_id': 'runtime-1',
+      'subagent_id': 'sub-1',
+      'text': '加快进度',
+    });
+    await _clearSnack(tester);
+
+    await tester.tap(find.widgetWithText(TextButton, '中断'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '中断'));
+    await tester.pumpAndSettle();
+    expect(client.calls.where((c) => c.method == 'subagent.interrupt').single.params, {
+      'session_id': 'runtime-1',
+      'subagent_id': 'sub-1',
+    });
+  });
+
+  testWidgets('session section shows a hint when there is no active session', (tester) async {
+    final client = _FakeRuntimeClient();
+    addTearDown(client.close);
+    await _pumpPanel(tester, client);
+
+    await _scrollTo(tester, find.text('当前没有活动会话，先发送一条消息后可使用会话级操作（分支、检查点、子代理）。'));
     expect(find.textContaining('当前没有活动会话'), findsOneWidget);
-    expect(client.calls, isEmpty);
+    expect(client.calls.where((c) => c.method.startsWith('rollback.') || c.method.startsWith('subagent.')), isEmpty);
   });
 }

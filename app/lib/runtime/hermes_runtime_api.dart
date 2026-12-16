@@ -28,6 +28,8 @@ class HermesRuntimeApi {
   late final HermesSubagentApi subagents = HermesSubagentApi(gateway);
   late final HermesAttachmentApi attachments = HermesAttachmentApi(gateway);
   late final HermesPluginApi plugins = HermesPluginApi(gateway);
+  late final HermesVaultApi vault = HermesVaultApi(gateway);
+  late final HermesLearningApi learning = HermesLearningApi(gateway);
   late final HermesRuntimeInfoApi info = HermesRuntimeInfoApi(gateway);
 
   /// Escape hatch for any method in the OpenRPC catalog.
@@ -190,6 +192,14 @@ class HermesSessionApi {
 
   Future<Map<String, Object?>> promptHistoryAdd(Map<String, Object?> params) =>
       _gateway.call('prompt.history.add', params);
+
+  /// Starts a background side-agent task (`prompt.background`).
+  Future<Map<String, Object?>> background(String sessionId, String text) =>
+      _gateway.call('prompt.background', {'session_id': sessionId, 'text': text});
+
+  /// Asks a side question without polluting the main turn (`prompt.btw`).
+  Future<Map<String, Object?>> btw(String sessionId, String text) =>
+      _gateway.call('prompt.btw', {'session_id': sessionId, 'text': text});
 
   Future<Map<String, Object?>> steer(String sessionId, int executionGeneration, String text) =>
       _gateway.call('session.steer', {
@@ -644,17 +654,57 @@ class HermesAttachmentApi {
   Future<Map<String, Object?>> imageDetach(String sessionId, String path) =>
       _gateway.call('image.detach', {'session_id': sessionId, 'path': path});
 
-  Future<Map<String, Object?>> fileAttach(Map<String, Object?> params) =>
-      _gateway.call('file.attach', params);
+  Future<Map<String, Object?>> fileAttach(
+    String sessionId, {
+    String? path,
+    String? name,
+    String? dataUrl,
+    bool? stagedUpload,
+  }) =>
+      _gateway.call('file.attach', {
+        'session_id': sessionId,
+        'path': ?path,
+        'name': ?name,
+        'data_url': ?dataUrl,
+        'staged_upload': ?stagedUpload,
+      });
 
-  Future<Map<String, Object?>> pdfAttach(Map<String, Object?> params) =>
-      _gateway.call('pdf.attach', params);
+  Future<Map<String, Object?>> pdfAttach(
+    String sessionId, {
+    String? path,
+    String? filename,
+    String? contentBase64,
+    String? data,
+    int? firstPage,
+    int? lastPage,
+  }) =>
+      _gateway.call('pdf.attach', {
+        'session_id': sessionId,
+        'path': ?path,
+        'filename': ?filename,
+        'content_base64': ?contentBase64,
+        'data': ?data,
+        'first_page': ?firstPage,
+        'last_page': ?lastPage,
+      });
 
-  Future<Map<String, Object?>> mediaAttach(Map<String, Object?> params) =>
-      _gateway.call('media.attach', params);
+  Future<Map<String, Object?>> mediaAttach(String sessionId, String path) =>
+      _gateway.call('media.attach', {'session_id': sessionId, 'path': path});
 
-  Future<Map<String, Object?>> mediaAttachBytes(Map<String, Object?> params) =>
-      _gateway.call('media.attach_bytes', params);
+  Future<Map<String, Object?>> mediaAttachFileBytes(
+    String sessionId, {
+    String? filename,
+    String? contentBase64,
+    String? data,
+    String? ext,
+  }) =>
+      _gateway.call('media.attach_bytes', {
+        'session_id': sessionId,
+        'filename': ?filename,
+        'content_base64': ?contentBase64,
+        'data': ?data,
+        'ext': ?ext,
+      });
 }
 
 class HermesPluginApi {
@@ -709,4 +759,90 @@ class HermesRuntimeInfoApi {
 
   Future<Map<String, Object?>> i18nCatalog(String lang, {String surface = 'mobile'}) =>
       _gateway.call('i18n.catalog', {'lang': lang, 'surface': surface});
+
+  Future<Map<String, Object?>> clipboardPaste(String sessionId) =>
+      _gateway.call('clipboard.paste', {'session_id': sessionId});
+
+  Future<Map<String, Object?>> collapsePaste(String text) =>
+      _gateway.call('paste.collapse', {'text': text});
+
+  Future<Map<String, Object?>> terminalResize(String sessionId, int cols) =>
+      _gateway.call('terminal.resize', {'session_id': sessionId, 'cols': cols});
+
+  Future<Map<String, Object?>> browserManage({String action = 'status', String? url, String? sessionId}) =>
+      _gateway.call('browser.manage', {
+        'action': action,
+        'url': ?url,
+        'session_id': ?sessionId,
+      });
+}
+
+/// Local encrypted credential store (`vault.*`).
+class HermesVaultApi {
+  const HermesVaultApi(this._gateway);
+
+  final HermesGatewayClient _gateway;
+
+  Future<Map<String, Object?>> list() => _gateway.call('vault.list', const {});
+
+  Future<Map<String, Object?>> add({
+    String? kind,
+    String? label,
+    String? origin,
+    Map<String, Object?>? secret,
+  }) =>
+      _gateway.call('vault.add', {
+        'kind': ?kind,
+        'label': ?label,
+        'origin': ?origin,
+        'secret': ?secret,
+      });
+
+  Future<Map<String, Object?>> update(
+    String id, {
+    String? label,
+    String? origin,
+    Map<String, Object?>? secret,
+  }) =>
+      _gateway.call('vault.update', {
+        'id': id,
+        'label': ?label,
+        'origin': ?origin,
+        'secret': ?secret,
+      });
+
+  Future<Map<String, Object?>> remove(String id) => _gateway.call('vault.remove', {'id': id});
+
+  Future<Map<String, Object?>> unlock({String? name, String? password}) =>
+      _gateway.call('vault.unlock', {'name': ?name, 'password': ?password});
+
+  Future<Map<String, Object?>> lock({String? name}) =>
+      _gateway.call('vault.lock', {'name': ?name});
+
+  Future<Map<String, Object?>> sources() => _gateway.call('vault.sources', const {});
+
+  Future<Map<String, Object?>> setSource(String name, bool enabled) =>
+      _gateway.call('vault.source.set', {'name': name, 'enabled': enabled});
+
+  Future<Map<String, Object?>> previewFill(String handle, String target) =>
+      _gateway.call('vault.preview.fill', {'handle': handle, 'target': target});
+}
+
+/// Agent learning graph (`learning.*`).
+class HermesLearningApi {
+  const HermesLearningApi(this._gateway);
+
+  final HermesGatewayClient _gateway;
+
+  Future<Map<String, Object?>> frames({int? cols, int? rows, int? frames}) =>
+      _gateway.call('learning.frames', {'cols': ?cols, 'rows': ?rows, 'frames': ?frames});
+
+  Future<Map<String, Object?>> detail(String id) =>
+      _gateway.call('learning.detail', {'id': id});
+
+  Future<Map<String, Object?>> edit(String id, String content) =>
+      _gateway.call('learning.edit', {'id': id, 'content': content});
+
+  Future<Map<String, Object?>> delete(String id) =>
+      _gateway.call('learning.delete', {'id': id});
 }

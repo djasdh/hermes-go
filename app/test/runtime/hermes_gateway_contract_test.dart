@@ -27,6 +27,20 @@ void main() {
     expect(HermesGatewayContract.upstreamVersion, '1.0.4');
   });
 
+  test('every Gateway method referenced by the runtime API exists in the catalog', () {
+    final source = File('lib/runtime/hermes_runtime_api.dart').readAsStringSync();
+    final referenced = RegExp(r"_gateway\.(?:call|callRaw)\('([a-z0-9_.]+)'")
+        .allMatches(source)
+        .map((match) => match.group(1)!)
+        .toSet();
+    expect(referenced.length, greaterThan(100));
+    for (final name in referenced) {
+      final known = HermesGatewayContract.methods.containsKey(name) ||
+          HermesGatewayContract.canonicalMethods.containsKey(name);
+      expect(known, isTrue, reason: 'api facade references unknown method $name');
+    }
+  });
+
   test('catalog carries parameter and result field metadata', () {
     final export = HermesGatewayContract.lookupMethod('session.export', canonical: true);
     expect(export, isNotNull);
