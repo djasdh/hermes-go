@@ -549,8 +549,9 @@ archiveBytes 117,433,404，sha256
   `rollback`、`subagents`、`attachments`、`plugins`、`vault`、`learning`、`info`，全部只是参数映射并返回原始 JSON，
   不复制 Hermes 行为；`plugins.call` 按 `runtime.describe` 的 `plugin-rpc-v1` 能力门控，
   `call` / `callRaw` 作为任意 RPC（含插件命名空间）的兜底入口。Facade 覆盖会话后台/旁问/分支/回滚/附件、
-  MCP 全生命周期（增删、测试、状态、API Key、OAuth）、定时任务增删改查、项目文件夹、档案资产、
-  文件/PDF/媒体附件、凭证库 vault、学习图谱 learning 等本地基础能力。
+  队列控制（`prompt.replace_queued` / `prompt.resume_queue` / `prompt.steer_queued` / `prompt.resolve_unknown`）、
+  `session.control` / `session.control.read`、MCP 全生命周期（增删、测试、状态、API Key、OAuth）、
+  定时任务增删改查、项目文件夹、档案资产、文件/PDF/媒体附件、凭证库 vault、学习图谱 learning 等本地基础能力。
 - **聊天控制器接入**：`HermesChatController._gatewayRequest` 与 `gateway.respond` 已改走
   `HermesGatewayClient`，原有聊天/历史/排队/审批行为与测试保持不变。
 - **运行时能力页**：设置面板新增第 4 个标签「运行时」（`hermes_runtime_page.dart`），
@@ -573,10 +574,10 @@ archiveBytes 117,433,404，sha256
 ### 验证记录
 
 - `flutter analyze --no-pub`：无问题。
-- 全量 Flutter 测试：**802 项全部通过**（薄接口与运行时操作页共 22 项：`hermes_gateway_client_test.dart` 7 项、
-  `hermes_runtime_api_test.dart` 6 项、`hermes_gateway_contract_test.dart` 3 项、
+- 全量 Flutter 测试：**803 项全部通过**（薄接口与运行时操作页共 23 项：`hermes_gateway_client_test.dart` 7 项、
+  `hermes_runtime_api_test.dart` 7 项、`hermes_gateway_contract_test.dart` 3 项、
   `hermes_runtime_page_test.dart` 6 项）；`tooling/test_gen_hermes_contract.py` 2 项通过。
-- Android debug（arm64）薄接口版本：build `2026121700`（versionCode `12170227`），产物
+- Android debug（arm64）薄接口版本：build `2026121700`（versionCode `12170232`），产物
   `app/build/app/outputs/flutter-apk/app-arm64-debug.apk`。Xiaomi Mi 10 Pro（Android 13，本机模式）实测：
   设置面板显示 4 个标签；「运行时」页加载真实 `tools.list`（工具开关列表包含 a2a、bot_room、browser 等
   运行时 toolsets，绑定当前会话时提示“修改当前会话所在档案并重建代理”）；底部「自定义 RPC」以

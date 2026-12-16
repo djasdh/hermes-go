@@ -247,6 +247,45 @@ void main() {
     expect(runtime.rpcCalls('plugin.echo.ping'), hasLength(1));
   });
 
+  test('queued prompt controls and session control wrap canonical fence params', () async {
+    await api.sessions.promptReplaceQueued(
+      sessionId: 'runtime-1',
+      admissionId: 'adm-1',
+      submissionId: 'sub-2',
+      text: '改成这个',
+      displayKind: 'user',
+    );
+    await api.sessions.promptResumeQueue('runtime-1');
+    await api.sessions.promptSteerQueued('runtime-1', 'adm-1');
+    await api.sessions.promptResolveUnknown('runtime-1', 'adm-1', 9);
+    await api.sessions.control('runtime-1', 'model', args: {'model': 'm'});
+    await api.sessions.controlRead('runtime-1');
+
+    expect(runtime.rpcCalls('prompt.replace_queued').single.params['params'], {
+      'session_id': 'runtime-1',
+      'admission_id': 'adm-1',
+      'submission_id': 'sub-2',
+      'text': '改成这个',
+      'display_kind': 'user',
+    });
+    expect(runtime.rpcCalls('prompt.resume_queue').single.params['params'], {'session_id': 'runtime-1'});
+    expect(runtime.rpcCalls('prompt.steer_queued').single.params['params'], {
+      'session_id': 'runtime-1',
+      'admission_id': 'adm-1',
+    });
+    expect(runtime.rpcCalls('prompt.resolve_unknown').single.params['params'], {
+      'session_id': 'runtime-1',
+      'admission_id': 'adm-1',
+      'execution_generation': 9,
+    });
+    expect(runtime.rpcCalls('session.control').single.params['params'], {
+      'session_id': 'runtime-1',
+      'action': 'model',
+      'args': {'model': 'm'},
+    });
+    expect(runtime.rpcCalls('session.control.read').single.params['params'], {'session_id': 'runtime-1'});
+  });
+
   test('vault, learning, side prompts, extension attachments and utility RPCs forward args', () async {
     await api.sessions.background('runtime-1', '检查日志');
     await api.sessions.btw('runtime-1', '这个问题什么意思');

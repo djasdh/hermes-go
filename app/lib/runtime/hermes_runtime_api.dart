@@ -187,6 +187,52 @@ class HermesSessionApi {
         if (includeResult) 'include_result': true,
       });
 
+  Future<Map<String, Object?>> promptReplaceQueued({
+    required String sessionId,
+    required String admissionId,
+    required String submissionId,
+    required String text,
+    List<Map<String, Object?>>? attachments,
+    String? displayKind,
+    String? titlePreview,
+  }) =>
+      _gateway.call('prompt.replace_queued', {
+        'session_id': sessionId,
+        'admission_id': admissionId,
+        'submission_id': submissionId,
+        'text': text,
+        'attachments': ?attachments,
+        'display_kind': ?displayKind,
+        'title_preview': ?titlePreview,
+      });
+
+  Future<Map<String, Object?>> promptResumeQueue(String sessionId) =>
+      _gateway.call('prompt.resume_queue', {'session_id': sessionId});
+
+  Future<Map<String, Object?>> promptSteerQueued(String sessionId, String admissionId) =>
+      _gateway.call('prompt.steer_queued', {'session_id': sessionId, 'admission_id': admissionId});
+
+  Future<Map<String, Object?>> promptResolveUnknown(
+    String sessionId,
+    String admissionId,
+    int executionGeneration,
+  ) =>
+      _gateway.call('prompt.resolve_unknown', {
+        'session_id': sessionId,
+        'admission_id': admissionId,
+        'execution_generation': executionGeneration,
+      });
+
+  Future<Map<String, Object?>> control(String sessionId, String action, {Object? args}) =>
+      _gateway.call('session.control', {
+        'session_id': sessionId,
+        'action': action,
+        'args': ?args,
+      });
+
+  Future<Map<String, Object?>> controlRead(String sessionId) =>
+      _gateway.call('session.control.read', {'session_id': sessionId});
+
   Future<Map<String, Object?>> promptHistoryList([Map<String, Object?> params = const {}]) =>
       _gateway.call('prompt.history.list', params);
 
