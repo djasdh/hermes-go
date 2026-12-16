@@ -336,16 +336,16 @@ archiveBytes 117,433,404，sha256
 `archiveSha256`，导致升级 APK 后新的 rootfs 资产不会生效；现在摘要不一致会
 重新解压（实测 ~25s），`.hermes` 配置保留。
 
-## 控制 UI：模型 / API Key、命令面板、授权（2026-12-16）
+## 控制 UI：模型 / API Key、历史会话、命令面板、授权（2026-12-16）
 
-对话页不再需要用户手输 slash 命令：底部有模型条和 `＋` 命令面板，右上角设置分
-「连接 / 模型 / 授权」三页。控制状态仍全部走官方 Gateway RPC（本机 PRoot 与远程
-服务器共用一套）。实现文件：
+对话页不再需要用户手输 slash 命令：底部有模型条和 `＋` 命令面板，右上角有历史会话
+和设置入口（设置分「连接 / 模型 / 授权」三页）。控制状态仍全部走官方 Gateway RPC
+（本机 PRoot 与远程服务器共用一套）。实现文件：
 
-- `app/lib/runtime/hermes_control_models.dart`：RPC 返回值的类型化投影与脱敏；
-- `app/lib/runtime/hermes_chat_controller.dart`：模型、命令、审批状态机；
-- `app/lib/ui/hermes/hermes_model_sheet.dart`、`hermes_command_sheet.dart`、
-  `hermes_settings_sheet.dart`、`hermes_chat_page.dart`。
+- `app/lib/runtime/hermes_control_models.dart`：RPC 返回值的类型化投影与脱敏（含会话摘要）；
+- `app/lib/runtime/hermes_chat_controller.dart`：模型、历史会话、命令、审批状态机；
+- `app/lib/ui/hermes/hermes_model_sheet.dart`、`hermes_history_sheet.dart`、
+  `hermes_command_sheet.dart`、`hermes_settings_sheet.dart`、`hermes_chat_page.dart`。
 
 ### 模型与 API Key
 
@@ -370,7 +370,7 @@ archiveBytes 117,433,404，sha256
 
 ### 命令面板
 
-- `＋` 打开底部面板，固定快捷操作：新建会话、停止任务、切换模型、压缩上下文、设置
+- `＋` 打开底部面板，固定快捷操作：新建会话、历史会话、停止任务、切换模型、压缩上下文、设置
   会话标题。其余命令来自 `commands.catalog {session_id?}`，按类别折叠并支持搜索；
   过滤 `desktop` 为 `terminal`/`messaging` 的命令和由客户端接管的命令
   （`/new` `/reset` `/stop` `/model` `/compress` `/compact` `/title`
@@ -408,21 +408,79 @@ archiveBytes 117,433,404，sha256
   YOLO 在新建会话、切换连接或重启后恢复关闭。`/approve`、`/deny`、`/yolo`、
   `/approvals` 不在命令面板出现，分别由授权卡与设置页提供。
 
+### 历史会话
+
+按 Hermes Desktop/TUI 的 canonical Gateway 协议实现，全部走 Gateway RPC，不在本地另建
+会话数据库；对话页右上角历史图标或 `＋` 面板的「历史会话」打开历史面板：
+
+- **列表与合并**：canonical 模式下同时拉取
+  `session.list {scope:"live", limit:40, picker:true}` 与
+  `session.list {scope:"stored", limit:40, picker:true}`，live 在前、按 id 去重后合并。
+  当前 live 会话不会被 `scope:"stored"` 返回，因此两步合并是必需的。旧网关不支持
+  `scope`/`picker` 时回退到 `session.list {limit:40}` 并在客户端本地过滤。
+- **搜索与翻页**：搜索框 300ms 防抖，把标题/ID 查询作为 `query` 传给 stored scope
+  （live 行本地过滤）；`next_cursor` 作为 `loadMore` 的 `cursor` 继续翻页，结果按 id
+  去重追加。历史面板也支持下拉刷新和加载更多。
+- **恢复快照与卡片**：`session.resume` 返回的 `messages` 还原气泡（user/assistant/tool/
+  system，跳过 `display_kind:"hidden"`，tool 行保留 name/context/args）；`prompts` 补回
+  待处理审批/澄清卡片。`open_requests`（server→client 请求）按 `method:"approval"`/
+  `"clarify"` + `params` 解析，保留请求帧 `id` 作为 `bridgeRequestId`，回答走
+  `gateway.respond`（clarify 批量问题带 `questions[].qid` 映射）；`request.cancel` 会
+  移除对应卡片。canonical 审批/澄清回答分别使用精确参数集
+  `approval.respond {session_id, execution_generation, prompt_id, choice}` 与
+  `clarify.respond {session_id, execution_generation, prompt_id, answer}`；旧网关
+  （`canonical:false`）才回退到旧 `request_id`/`all` 形状。
+- **切换与连接恢复**：切换会话前会沿用 TUI/Desktop 的 `adoptAttachment` 行为，用
+  `session.detach {session_id, subscription_id, end_reason:"tui_close"}` 释放旧的
+  viewer hold（best-effort），旧 runtime id 事件被忽略；被取代的 resume/新建会话响应
+  会立即释放它拿到的临时 attachment。连接断开再恢复时，记录
+  `_sessionNeedsReattach` 并在重连后按 stored id 自动重新 `session.resume`；旧 runtime
+  已不存在时清除陈旧状态并回退到最近会话恢复。静默刷新历史列表保持当前搜索
+  `sessionsQuery` 不被清空。
+- **自动恢复**：首次连接且当前没有会话时调用 `session.most_recent {}`，有结果则
+  `session.resume` 最近会话；请求进行中发送消息/新建会话会先等待这次恢复结束。
+  用户点「新建会话」后会在当前连接内抑制自动恢复，避免相同连接保存配置时又把旧会话
+  拉回来。
+- **重命名**：沿用 TUI/Desktop 的 `session.mutate {operation:"rename"}`，只带
+  `expected_revision`，不带 `expected_generation`。当前会话直接提交；非当前 stored
+  行先 `session.resume` 读取 revision，再提交 `session.mutate`，最后 `session.detach`
+  释放临时 attachment。
+- **删除**：canonical 模式按 TUI `useSessionDelete` 流程：先
+  `session.resume {session_id}` 获取 `revision`、`execution_generation` 和
+  `subscription_id`，再发
+  `session.mutate {operation:"delete", expected_revision, expected_generation, payload:{}}`；
+  非当前会话删除失败时 `session.detach` 释放临时 attachment；删除当前会话会清空本地
+  对话并显示「会话已删除」通知。旧网关回退到 `session.delete`。
+- **注意**：canonical `session.list` 的 `scope:"stored"` 只列可恢复历史，当前 live
+  会话必须经 live scope 取得；`session.mutate rename` 属 metadata 修改，不要求
+  generation fence；delete 属整体 lineage 删除，必须携带两项 fence。
+
 ### 验证记录
 
 - `flutter analyze --no-pub`：无问题。
-- `HERMES_TEST_FONT_DIR=... flutter test test/runtime/hermes_control_ui_test.dart
-  test/runtime/hermes_connection_config_test.dart
-  test/runtime/hermes_runtime_status_test.dart`：19 项通过（模型/命令/审批解析、
-  `session.mutate` + `profiles.configure` 默认模型流程、Key 不泄露、审批队列与对账、
-  `/new` 旧事件隔离、命令结果/prefill、相同连接保存不丢会话、YOLO 无 scope 等）。
+- 全量 Flutter 测试：**742 项全部通过**。历史会话相关新增 37 项：
+  - `test/runtime/hermes_history_test.dart` 17 项：canonical live+stored 列表与去重、query/cursor 翻页、旧网关回退、恢复快照与待处理审批、`open_requests`（含 batch clarify→`gateway.respond`）、首次连接自动恢复、新建会话抑制自动恢复、`tui_close` 释放旧 attachment、resume 遇运行中拒绝、stale resume 释放 attachment、重连按 stored id 重新 attach、rename 无 generation fence、非当前会话 attach→rename→detach、delete 双 fence 与失败 detach、当前会话删除重置、带 field 的 `invalid_params` 不误退旧网关及 query 200 字符校验；
+  - `test/runtime/hermes_session_summary_test.dart` 15 项：canonical/legacy 会话行解析、显示标题/预览、来源映射（含 `local` → 本机）、时间戳秒/毫秒兼容、搜索匹配（含映射后的来源标签）、`copyWith`；
+  - `test/ui/hermes_history_sheet_test.dart` 5 项：列表渲染与「当前」徽标、搜索防抖、点击恢复、菜单重命名、删除确认。
+- 既有验证覆盖仍通过：模型/命令/审批解析、`session.mutate` + `profiles.configure` 默认模型流程、Key 不泄露、审批队列与对账、`/new` 旧事件隔离、命令结果/prefill、相同连接保存不丢会话、YOLO 无 scope 等。
+- Android debug（arm64）构建成功：build `2026121623`，产物
+  `app/build/app/outputs/flutter-apk/app-arm64-debug.apk`。
 - Windows Hermes v1.0.4 Webapp 探针验证了 `model.options`、`session.mutate`
   `model`/`rename`/`compress preview`、`profiles.configure`、`commands.catalog`、
   `approval.pending`、`config.set approvals.mode` 以及 session YOLO 不传 scope 的返回。
 - 真机 OPPO PKB110（build `2026121618`，本机模式）已验证：模型面板加载
   `deepseek/deepseek-chat` + DeepSeek、切换到 `deepseek-v4-pro`（同时设为默认）后
   模型条更新且面板关闭、API Key 服务商搜索/展开/空值校验。
-- 受测试期间 ADB 断开限制，**命令面板、授权卡片和远程模式的新 UI 尚未完成真机复测**；
-  最终已包含 review 修复的 APK 为 build `2026121619`，待设备重新连接后补测。
+- 真机 OPPO PKB110（build `2026121623`，本机模式）完成历史会话面板回归：
+  - 首次连接自动恢复最近会话「友好问候」（6 条消息）；历史面板展示 live+stored 会话、
+    「当前」徽标、时间/消息数/来源，`local` 来源显示为「本机」；
+  - 搜索 `date` 防抖过滤出 3 条匹配会话，`datezzz` 显示「没有匹配的会话」，点清除按钮
+    恢复完整列表；搜索 `local` 时 live 行在本地命中来源字段；
+  - 点击另一条会话 `uname -a` 后恢复消息并关闭面板，重新打开历史面板时「当前」徽标
+    已移动到该会话；
+  - 新建会话并发送一条消息生成持久化临时会话，重命名成功；删除先弹确认框，点「取消」
+    保留记录，点「删除」后从列表移除并提示「会话已删除」；
+  - 命令面板快捷操作「历史会话」入口可打开同一历史面板；
+  - 测试结束后已删除临时会话并恢复「友好问候」。
 
 

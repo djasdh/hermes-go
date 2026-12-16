@@ -62,11 +62,7 @@ Future<Map<Object?, Object?>> _defaultGateway(String method, Map<String, Object?
       return {'value': '0'};
     case 'config.set':
       if (params['key'] == 'yolo') {
-        return {
-          'key': 'yolo',
-          'value': params['value'] == 'on' ? '1' : '0',
-          'scope': 'session',
-        };
+        return {'key': 'yolo', 'value': params['value'] == 'on' ? '1' : '0', 'scope': 'session'};
       }
       return {'key': params['key'], 'value': params['value']};
     case 'session.create':
@@ -317,9 +313,11 @@ void main() {
       expect(controller.pendingPrompts.single.promptId, 'q-1');
       final respond = client.calls.lastWhere((call) => call.params['method'] == 'approval.respond');
       final respondParams = (respond.params['params'] as Map).cast<String, Object?>();
-      expect(respondParams['request_id'], 'req-1');
+      expect(respondParams['prompt_id'], 'req-1');
+      expect(respondParams['execution_generation'], 0);
       expect(respondParams['choice'], 'session');
-      expect(respondParams['all'], false);
+      expect(respondParams.containsKey('request_id'), isFalse);
+      expect(respondParams.containsKey('all'), isFalse);
 
       client.emitEvent({
         'type': 'bridge',

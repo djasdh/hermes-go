@@ -51,6 +51,7 @@ class HermesPendingPrompt {
     this.question,
     this.choices = const [],
     this.multiSelect = false,
+    this.clarifyQids = const [],
     this.approvalKind,
     this.toolName,
     this.path,
@@ -72,6 +73,10 @@ class HermesPendingPrompt {
   final String? question;
   final List<String> choices;
   final bool multiSelect;
+
+  /// Server-request batch clarify question ids (`qid`s), used to answer a
+  /// replayed `gateway.respond` frame with the expected `{answers}` map.
+  final List<String> clarifyQids;
 
   // Rich approval metadata when Hermes provides it.
   final String? approvalKind;
@@ -177,11 +182,24 @@ class HermesChatController extends ChangeNotifier {
   bool approvalBusy = false;
   String? approvalError;
 
+  // Session history (Hermes Desktop canonical `session.list`/`session.resume`).
+  List<HermesSessionSummary> sessions = const [];
+  bool sessionsLoading = false;
+  bool sessionsLoaded = false;
+  String? sessionsError;
+  String? sessionsNextCursor;
+  String sessionsQuery = '';
+  String? sessionActionError;
+  bool sessionBusy = false;
+
   /// Text a command wants placed in the composer (e.g. `/undo`).
   String? prefillText;
 
   StreamSubscription<Map<Object?, Object?>>? _subscription;
   String? _sessionId;
+  String? _storedSessionId;
+  String? _sessionTitle;
+  String? _subscriptionId;
   int? _sessionRevision;
   int? _executionGeneration;
   int _nextMessageId = 0;
@@ -193,10 +211,31 @@ class HermesChatController extends ChangeNotifier {
   bool _backendLoadInFlight = false;
   bool _backendLoadAgain = false;
   int _modelLoadSeq = 0;
+  int _sessionsLoadSeq = 0;
+  int _sessionSwitchSeq = 0;
+  bool _autoRestoreDone = false;
+  bool _autoRestoreSuppressed = false;
+  bool _sessionNeedsReattach = false;
+  Future<void>? _restoreFuture;
+  Completer<void>? _sessionActionDone;
 
   String? get sessionId => _sessionId;
+  String? get storedSessionId => _storedSessionId;
+  String? get sessionTitle => _sessionTitle;
 
   List<HermesPendingPrompt> get pendingPrompts => List.unmodifiable(_pendingPrompts);
+
+  bool isCurrentSession(HermesSessionSummary session) {
+    final stored = _storedSessionId;
+    final runtime = _sessionId;
+    if (stored != null && (session.id == stored || session.sessionId == stored || session.resolvedId == stored)) {
+      return true;
+    }
+    if (runtime != null && (session.id == runtime || session.sessionId == runtime || session.resolvedId == runtime)) {
+      return true;
+    }
+    return false;
+  }
 
   /// Backwards-compatible view of the first pending prompt.
   HermesPendingPrompt? get pendingPrompt => _pendingPrompts.isEmpty ? null : _pendingPrompts.first;
@@ -357,8 +396,17 @@ class HermesChatController extends ChangeNotifier {
   }
 
   Future<void> send(String raw, {String? display}) async {
+    final restoring = _restoreFuture;
+    if (restoring != null) {
+      try {
+        await restoring;
+      } catch (_) {
+        // Auto-restore is optional; proceed with a fresh session.
+      }
+    }
+    await _waitForSessionAction();
     final text = raw.trim();
-    if (text.isEmpty || turnRunning) return;
+    if (text.isEmpty || turnRunning || sessionBusy) return;
     final bubble = (display?.trim().isNotEmpty ?? false) ? display!.trim() : text;
     error = null;
     _pendingPrompts.clear();
@@ -367,18 +415,30 @@ class HermesChatController extends ChangeNotifier {
     _executionGeneration = null;
     turnRunning = true;
     _notify();
+    var seq = _sessionSwitchSeq;
+    String? activeSessionId = _sessionId;
     try {
       await _ensureConnected();
       await _ensureSession();
+      seq = _sessionSwitchSeq;
+      activeSessionId = _sessionId;
+      if (activeSessionId == null) {
+        throw const HermesRuntimeException('SESSION_CREATE_FAILED', 'Hermes 没有返回 session_id');
+      }
       final result = await _gatewayRequest('prompt.submit', {
-        'session_id': _sessionId,
+        'session_id': activeSessionId,
         'text': text,
         'submission_id': 'dart-${DateTime.now().microsecondsSinceEpoch}',
       });
+      if (seq != _sessionSwitchSeq || _sessionId != activeSessionId) return;
       _applySessionPayload(_map(result));
       final generation = _int(_map(result)['execution_generation']);
       if (generation != null) _executionGeneration ??= generation;
     } catch (failure) {
+      if (seq != _sessionSwitchSeq || (activeSessionId != null && _sessionId != activeSessionId)) {
+        _notify();
+        return;
+      }
       turnRunning = false;
       error = _describe(failure);
       _notify();
@@ -435,24 +495,49 @@ class HermesChatController extends ChangeNotifier {
           if (prompt.kind == HermesPromptKind.approval) 'choice': answer,
           if (prompt.kind == HermesPromptKind.approval && trimmedReason != null && trimmedReason.isNotEmpty)
             'reason': trimmedReason,
-          if (prompt.kind == HermesPromptKind.clarify) 'answers': {prompt.promptId ?? 'answer': answer},
+          if (prompt.kind == HermesPromptKind.clarify)
+            'answers': <String, String?>{
+              for (final qid
+                  in (prompt.clarifyQids.isNotEmpty ? prompt.clarifyQids : <String>[prompt.promptId ?? 'answer']))
+                qid: answer,
+            },
         };
         await _client.bridgeCall('gateway.respond', {'requestId': prompt.bridgeRequestId, 'result': result});
       } else if (prompt.kind == HermesPromptKind.approval) {
-        await _gatewayRequest('approval.respond', {
-          'session_id': prompt.sessionId ?? _sessionId,
-          if (prompt.promptId != null) 'request_id': prompt.promptId,
-          'choice': answer,
-          'all': false,
-          if (trimmedReason != null && trimmedReason.isNotEmpty) 'reason': trimmedReason,
-        });
+        final canonical = status.canonical != false;
+        if (canonical) {
+          await _gatewayRequest('approval.respond', {
+            'session_id': prompt.sessionId ?? _sessionId ?? '',
+            'execution_generation': prompt.executionGeneration ?? _executionGeneration ?? 0,
+            'prompt_id': prompt.promptId ?? '',
+            'choice': answer,
+          });
+        } else {
+          await _gatewayRequest('approval.respond', {
+            'session_id': prompt.sessionId ?? _sessionId,
+            if (prompt.promptId != null) 'request_id': prompt.promptId,
+            'choice': answer,
+            'all': false,
+            if (trimmedReason != null && trimmedReason.isNotEmpty) 'reason': trimmedReason,
+          });
+        }
       } else {
-        await _gatewayRequest('clarify.respond', {
-          'session_id': prompt.sessionId ?? _sessionId,
-          if (prompt.promptId != null) 'prompt_id': prompt.promptId,
-          if (prompt.executionGeneration != null) 'execution_generation': prompt.executionGeneration,
-          'answer': answer,
-        });
+        final canonical = status.canonical != false;
+        if (canonical) {
+          await _gatewayRequest('clarify.respond', {
+            'session_id': prompt.sessionId ?? _sessionId ?? '',
+            'execution_generation': prompt.executionGeneration ?? _executionGeneration ?? 0,
+            'prompt_id': prompt.promptId ?? '',
+            'answer': answer,
+          });
+        } else {
+          await _gatewayRequest('clarify.respond', {
+            'session_id': prompt.sessionId ?? _sessionId,
+            if (prompt.promptId != null) 'prompt_id': prompt.promptId,
+            if (prompt.executionGeneration != null) 'execution_generation': prompt.executionGeneration,
+            'answer': answer,
+          });
+        }
       }
       _removePrompt(prompt);
       if (prompt.kind == HermesPromptKind.approval) {
@@ -764,9 +849,374 @@ class HermesChatController extends ChangeNotifier {
     }
   }
 
+  // ------------------------------------------------------------------ history
+
+  void _beginSessionAction() {
+    sessionBusy = true;
+    _sessionActionDone = Completer<void>();
+  }
+
+  void _finishSessionAction() {
+    sessionBusy = false;
+    final done = _sessionActionDone;
+    _sessionActionDone = null;
+    if (done != null && !done.isCompleted) done.complete();
+  }
+
+  Future<void> _waitForSessionAction() async {
+    while (_sessionActionDone != null) {
+      final done = _sessionActionDone!;
+      await done.future;
+      if (identical(_sessionActionDone, done)) break;
+    }
+  }
+
+  /// Loads one page of stored sessions according to the canonical Hermes
+  /// Desktop/TUI `session.list` protocol (`scope: stored`, `picker: true`,
+  /// optional server-side title/id `query` and `cursor`). Older gateways fall
+  /// back to the legacy list and local filtering.
+  Future<void> loadSessions({String? query, bool loadMore = false, bool silent = false}) async {
+    if (status.connection != 'connected') {
+      if (!silent) {
+        sessionsError = '尚未连接 Hermes';
+        _notify();
+      }
+      return;
+    }
+    if (loadMore && (sessionsLoading || sessionsNextCursor == null)) return;
+    final q = loadMore ? sessionsQuery : (query ?? '').trim();
+    if (!loadMore && q.length > 200) {
+      if (!silent) {
+        sessionsError = '搜索内容过长，请控制在 200 个字符以内';
+        _notify();
+      }
+      return;
+    }
+    if (!loadMore) sessionsQuery = q;
+    final seq = loadMore ? _sessionsLoadSeq : ++_sessionsLoadSeq;
+    final cursor = loadMore ? sessionsNextCursor : null;
+
+    const pageSize = 40;
+    sessionsLoading = true;
+    if (!loadMore && !silent) sessionsError = null;
+    _notify();
+    try {
+      final canonical = status.canonical != false;
+      var usedLegacy = !canonical;
+      final liveRows = <HermesSessionSummary>[];
+      var storedRows = <HermesSessionSummary>[];
+      Map<Object?, Object?>? storedResult;
+      if (canonical) {
+        final storedParams = <String, Object?>{'scope': 'stored', 'limit': pageSize, 'picker': true};
+        if (q.isNotEmpty) storedParams['query'] = q;
+        if (cursor != null) storedParams['cursor'] = cursor;
+        try {
+          if (loadMore) {
+            storedResult = await _gatewayRequest('session.list', storedParams);
+          } else {
+            final results = await Future.wait([
+              _gatewayRequest('session.list', {'scope': 'live', 'limit': pageSize, 'picker': true}),
+              _gatewayRequest('session.list', storedParams),
+            ]);
+            liveRows.addAll(_parseSessionRows(results[0]));
+            storedResult = results[1];
+          }
+          storedRows = _parseSessionRows(storedResult);
+        } catch (failure) {
+          if (!_isUnsupportedListFailure(failure)) rethrow;
+          final fallback = await _gatewayRequest('session.list', {'limit': pageSize});
+          usedLegacy = true;
+          storedResult = fallback;
+          storedRows = _parseSessionRows(fallback);
+        }
+      } else {
+        final fallback = await _gatewayRequest('session.list', {'limit': pageSize});
+        storedResult = fallback;
+        storedRows = _parseSessionRows(fallback);
+      }
+      if (seq != _sessionsLoadSeq || status.connection != 'connected') return;
+
+      if (q.isNotEmpty) {
+        if (usedLegacy) {
+          storedRows = storedRows.where((row) => row.matchesQuery(q)).toList();
+        } else if (!loadMore) {
+          // Live scope has no server-side title/id query; filter those rows locally.
+          liveRows.removeWhere((row) => !row.matchesQuery(q));
+        }
+      }
+      if (loadMore) {
+        final seen = <String>{};
+        for (final row in sessions) {
+          _rememberSessionKeys(seen, row);
+        }
+        final merged = [...sessions];
+        for (final row in storedRows) {
+          if (row.id.isEmpty || _isSessionSeen(seen, row)) continue;
+          _rememberSessionKeys(seen, row);
+          merged.add(row);
+        }
+        sessions = List.unmodifiable(merged);
+      } else {
+        final seen = <String>{};
+        final merged = <HermesSessionSummary>[];
+        for (final row in [...liveRows, ...storedRows]) {
+          if (row.id.isEmpty || _isSessionSeen(seen, row)) continue;
+          _rememberSessionKeys(seen, row);
+          merged.add(row);
+        }
+        sessions = List.unmodifiable(merged);
+      }
+      sessionsNextCursor = usedLegacy ? null : _text(storedResult['next_cursor']);
+      sessionsLoaded = true;
+      sessionsError = null;
+    } catch (failure) {
+      if (seq != _sessionsLoadSeq) return;
+      if (!silent) {
+        sessionsError = _describe(failure);
+      } else if (sessions.isEmpty) {
+        sessionsLoaded = false;
+      }
+    } finally {
+      if (seq == _sessionsLoadSeq) {
+        sessionsLoading = false;
+        _notify();
+      }
+    }
+  }
+
+  void _rememberSessionKeys(Set<String> seen, HermesSessionSummary row) {
+    seen.add(row.id);
+    seen.add(row.sessionId);
+    final resolved = row.resolvedId;
+    if (resolved != null && resolved.isNotEmpty) seen.add(resolved);
+  }
+
+  bool _isSessionSeen(Set<String> seen, HermesSessionSummary row) {
+    if (seen.contains(row.id) || seen.contains(row.sessionId)) return true;
+    final resolved = row.resolvedId;
+    return resolved != null && resolved.isNotEmpty && seen.contains(resolved);
+  }
+
+  List<HermesSessionSummary> _parseSessionRows(Map<Object?, Object?> result) {
+    final rows = <HermesSessionSummary>[];
+    final rawRows = result['sessions'];
+    if (rawRows is! List) return rows;
+    for (final raw in rawRows) {
+      if (raw is! Map) continue;
+      final row = HermesSessionSummary.fromMap(raw.cast<Object?, Object?>());
+      if (row.id.isEmpty) continue;
+      rows.add(row);
+    }
+    return rows;
+  }
+
+  bool _isUnsupportedListFailure(Object failure) {
+    final code = _rpcCode(failure);
+    final reason = _rpcReason(failure).toLowerCase();
+    if (reason == 'invalid_params') {
+      // A fielded invalid_params (bad/too-long query or stale cursor) is a
+      // validation refusal, not proof of an older gateway without stored scope.
+      final data = _rpcData(failure);
+      final field = _text(data['field']);
+      final fields = data['fields'];
+      final hasField = field != null || (fields is List && fields.isNotEmpty) || (fields is Map && fields.isNotEmpty);
+      return !hasField;
+    }
+    return reason == 'method_not_found' ||
+        reason == 'unsupported_command' ||
+        reason.contains('method not found') ||
+        reason.contains('unknown method') ||
+        code == 4018 ||
+        code == -32601 ||
+        code == -32602;
+  }
+
+  /// Restores a stored or live session with the canonical `session.resume`
+  /// snapshot (transcript, fences, model/approval info and pending prompts).
+  Future<bool> resumeSession(String sessionId) async {
+    if (sessionBusy) return false;
+    if (turnRunning) {
+      sessionActionError = '当前任务正在运行，请先停止或等待完成后再切换会话';
+      _notify();
+      return false;
+    }
+    if (commandRunning || modelBusy || modelConfirmation != null) {
+      sessionActionError = '请先完成或取消当前操作后再切换会话';
+      _notify();
+      return false;
+    }
+    _beginSessionAction();
+    sessionActionError = null;
+    _notify();
+    try {
+      await _ensureConnected();
+      return await _resumeSessionInternal(sessionId);
+    } catch (failure) {
+      sessionActionError = _describe(failure);
+      return false;
+    } finally {
+      _finishSessionAction();
+      _notify();
+    }
+  }
+
+  /// Renames the current session or a stored history row. Follows Desktop/TUI:
+  /// `session.mutate operation=rename` carries only the revision fence (no
+  /// generation fence); cold stored rows are attached with `session.resume`
+  /// first to read the automatic revision.
+  Future<bool> renameSession(String sessionId, String title) async {
+    final trimmed = title.trim();
+    if (trimmed.isEmpty) {
+      sessionActionError = '标题不能为空';
+      _notify();
+      return false;
+    }
+    if (sessionBusy) return false;
+    _beginSessionAction();
+    sessionActionError = null;
+    _notify();
+    try {
+      await _ensureConnected();
+      final isCurrent = _isCurrentHistoryId(sessionId);
+      if (isCurrent) {
+        await _ensureSession();
+        final result = await _mutateSession('rename', {'title': trimmed}, withGeneration: false);
+        _applySessionPayload(result);
+        final saved = _text(result['title']) ?? trimmed;
+        _sessionTitle = saved;
+        _applyLocalSessionTitle(_storedSessionId ?? _sessionId ?? sessionId, saved);
+        return true;
+      }
+      if (status.canonical == false) {
+        throw const HermesRuntimeException('UNSUPPORTED', '当前 Hermes 连接不支持重命名历史会话');
+      }
+      final snapshot = await _gatewayRequest('session.resume', {'session_id': sessionId});
+      final runtimeId = _text(snapshot['session_id']) ?? sessionId;
+      final subscriptionId = _text(snapshot['subscription_id']);
+      try {
+        final revision = _int(snapshot['revision']);
+        if (revision == null) {
+          throw const HermesRuntimeException('SESSION_STATE_UNAVAILABLE', '无法读取会话版本，请刷新后重试');
+        }
+        final result = await _gatewayRequest('session.mutate', {
+          'session_id': sessionId,
+          'request_id': _newRequestId(),
+          'expected_revision': revision,
+          'operation': 'rename',
+          'payload': {'title': trimmed},
+        });
+        _applyLocalSessionTitle(sessionId, _text(result['title']) ?? trimmed);
+        return true;
+      } finally {
+        await _detachSessionAttachment(runtimeId, subscriptionId);
+      }
+    } catch (failure) {
+      sessionActionError = _describe(failure);
+      return false;
+    } finally {
+      _finishSessionAction();
+      _notify();
+    }
+  }
+
+  /// Deletes a stored session with the canonical Desktop/TUI sequence:
+  /// `session.resume` for the CAS tuple, then `session.mutate operation=delete`
+  /// with revision + execution generation fences. A refused delete releases the
+  /// temporary viewer attachment. Older gateways use `session.delete`.
+  Future<bool> deleteSession(String sessionId) async {
+    if (sessionBusy) return false;
+    final wasCurrent = _isCurrentHistoryId(sessionId);
+    if (wasCurrent && turnRunning) {
+      sessionActionError = '当前任务正在运行，请先停止任务再删除会话';
+      _notify();
+      return false;
+    }
+    _beginSessionAction();
+    sessionActionError = null;
+    _notify();
+    try {
+      await _ensureConnected();
+      final canonical = status.canonical != false;
+      if (canonical) {
+        final snapshot = await _gatewayRequest('session.resume', {'session_id': sessionId});
+        final runtimeId = _text(snapshot['session_id']) ?? sessionId;
+        final subscriptionId = _text(snapshot['subscription_id']);
+        var deleted = false;
+        try {
+          final revision = _int(snapshot['revision']);
+          final generation = _int(snapshot['execution_generation']);
+          if (revision == null || generation == null) {
+            throw const HermesRuntimeException('SESSION_STATE_UNAVAILABLE', '无法读取会话版本，请刷新后重试');
+          }
+          await _gatewayRequest('session.mutate', {
+            'session_id': sessionId,
+            'request_id': _newRequestId(),
+            'expected_revision': revision,
+            'expected_generation': generation,
+            'operation': 'delete',
+            'payload': <String, Object?>{},
+          });
+          deleted = true;
+        } finally {
+          if (!wasCurrent && !deleted) {
+            await _detachSessionAttachment(runtimeId, subscriptionId);
+          }
+        }
+      } else {
+        await _gatewayRequest('session.delete', {'session_id': sessionId});
+      }
+      _removeLocalSession(sessionId);
+      sessionsNextCursor = null;
+      if (wasCurrent) {
+        final runtimeId = _sessionId;
+        if (runtimeId != null) _retiredSessionIds.add(runtimeId);
+        _sessionSwitchSeq++;
+        _sessionId = null;
+        _storedSessionId = null;
+        _sessionTitle = null;
+        _subscriptionId = null;
+        _sessionRevision = null;
+        _executionGeneration = null;
+        _assistantId = null;
+        turnRunning = false;
+        sessionYolo = false;
+        modelConfirmation = null;
+        _sessionNeedsReattach = false;
+        _pendingPrompts.clear();
+        _respondingPromptKeys.clear();
+        _promptErrors.clear();
+        prefillText = null;
+        messages.clear();
+        error = null;
+        _autoRestoreDone = true;
+        _autoRestoreSuppressed = true;
+        _add(HermesChatRole.notice, '会话已删除');
+      }
+      return true;
+    } catch (failure) {
+      sessionActionError = _describe(failure);
+      return false;
+    } finally {
+      _finishSessionAction();
+      _notify();
+    }
+  }
+
   /// Clears the current conversation locally. The next prompt creates a fresh
   /// Hermes session; no slash command has to be typed.
   Future<void> runNewConversation() async {
+    final restoring = _restoreFuture;
+    if (restoring != null) {
+      try {
+        await restoring;
+      } catch (_) {
+        // Ignore a failed optional auto-restore; still start a fresh session.
+      }
+    }
+    await _waitForSessionAction();
+    _autoRestoreDone = true;
+    _autoRestoreSuppressed = true;
+    _sessionSwitchSeq++;
     if (turnRunning) {
       final id = _sessionId;
       final generation = _executionGeneration;
@@ -778,13 +1228,23 @@ class HermesChatController extends ChangeNotifier {
         }
       }
     }
+    final previousRuntimeId = _sessionId;
+    final previousSubscriptionId = _subscriptionId;
+    if (previousRuntimeId != null && previousSubscriptionId != null) {
+      unawaited(_detachSessionAttachment(previousRuntimeId, previousSubscriptionId, endReason: 'tui_close'));
+    }
     if (_sessionId != null) _retiredSessionIds.add(_sessionId!);
     _sessionId = null;
+    _storedSessionId = null;
+    _sessionTitle = null;
+    _subscriptionId = null;
     _sessionRevision = null;
     _executionGeneration = null;
     _assistantId = null;
     turnRunning = false;
     sessionYolo = false;
+    modelConfirmation = null;
+    _sessionNeedsReattach = false;
     _pendingPrompts.clear();
     _respondingPromptKeys.clear();
     _promptErrors.clear();
@@ -856,8 +1316,10 @@ class HermesChatController extends ChangeNotifier {
     try {
       await _ensureConnected();
       await _ensureSession();
-      final result = await _mutateSession('rename', {'title': trimmed});
+      final result = await _mutateSession('rename', {'title': trimmed}, withGeneration: false);
       _applySessionPayload(result);
+      _sessionTitle = trimmed;
+      _applyLocalSessionTitle(_storedSessionId ?? _sessionId, trimmed);
       _add(HermesChatRole.notice, '会话标题已更新：$trimmed');
     } catch (failure) {
       _add(HermesChatRole.error, _describe(failure));
@@ -1160,6 +1622,7 @@ class HermesChatController extends ChangeNotifier {
 
   Future<void> _ensureSession() async {
     if (_sessionId != null) return;
+    final seq = _sessionSwitchSeq;
     final params = <String, Object?>{'source': 'gui'};
     final cwd = connectionConfig.effectiveCwd;
     if (cwd.isNotEmpty) params['cwd'] = cwd;
@@ -1168,9 +1631,19 @@ class HermesChatController extends ChangeNotifier {
     if (id == null) {
       throw const HermesRuntimeException('SESSION_CREATE_FAILED', 'Hermes 没有返回 session_id');
     }
+    if (seq != _sessionSwitchSeq) {
+      _discardStaleAttachment(id, _text(result['subscription_id']), endReason: 'tui_close');
+      throw const HermesRuntimeException('SESSION_SWITCHED', '会话状态已切换，请重试');
+    }
     _sessionId = id;
-    _applySessionPayload(result);
+    _sessionSwitchSeq++;
     final info = _map(result['info']);
+    _subscriptionId = _text(result['subscription_id']);
+    _storedSessionId =
+        _text(result['stored_session_id']) ?? _text(result['session_key']) ?? _text(info['stored_session_id']) ?? id;
+    _sessionTitle = _text(info['title']) ?? _text(result['title']);
+    _sessionNeedsReattach = false;
+    _applySessionPayload(result);
     final infoModel = _text(info['model']);
     if (infoModel != null) currentModel = infoModel;
     final infoProvider = _text(info['provider']);
@@ -1185,28 +1658,45 @@ class HermesChatController extends ChangeNotifier {
   }
 
   /// Revision/generation-fenced `session.mutate` with one automatic retry when
-  /// another client (or a prompt settling) moved the session fences.
+  /// another client (or a prompt settling) moved the session fences. Metadata
+  /// renames carry no generation fence, matching Hermes Desktop/TUI.
   Future<Map<Object?, Object?>> _mutateSession(
     String operation,
     Map<String, Object?> payload, {
     bool allowFenceRetry = true,
+    bool withGeneration = true,
   }) async {
+    final targetSessionId = _sessionId;
+    if (targetSessionId == null) {
+      throw const HermesRuntimeException('SESSION_NOT_FOUND', '当前还没有会话');
+    }
+    final seq = _sessionSwitchSeq;
+    bool stillCurrent() => seq == _sessionSwitchSeq && _sessionId == targetSessionId;
     for (var attempt = 0; attempt < 2; attempt++) {
+      if (!stillCurrent()) {
+        throw const HermesRuntimeException('SESSION_SWITCHED', '会话已切换，请重试');
+      }
       final revision = _sessionRevision ?? 0;
       final generation = _executionGeneration ?? 0;
-      final requestId = 'hermes-go-${DateTime.now().microsecondsSinceEpoch.toRadixString(16)}-${++_requestSeq}';
+      final requestId = _newRequestId();
       try {
         final result = await _gatewayRequest('session.mutate', {
-          'session_id': _sessionId,
+          'session_id': targetSessionId,
           'request_id': requestId,
           'expected_revision': revision,
-          'expected_generation': generation,
+          if (withGeneration) 'expected_generation': generation,
           'operation': operation,
           'payload': payload,
         });
+        if (!stillCurrent()) {
+          throw const HermesRuntimeException('SESSION_SWITCHED', '会话已切换，请重试');
+        }
         _applySessionPayload(result);
         return result;
       } catch (failure) {
+        if (!stillCurrent()) {
+          throw const HermesRuntimeException('SESSION_SWITCHED', '会话已切换，请重试');
+        }
         final reason = _rpcReason(failure);
         final fenceMoved = reason == 'revision_conflict' || reason == 'stale_generation';
         if (!fenceMoved || !allowFenceRetry || attempt > 0) rethrow;
@@ -1215,26 +1705,502 @@ class HermesChatController extends ChangeNotifier {
         final nextGeneration = _int(data['execution_generation']);
         if (nextRevision != null) _sessionRevision = nextRevision;
         if (nextGeneration != null) _executionGeneration = nextGeneration;
-        if (nextRevision == null || nextGeneration == null) {
-          await _refreshSessionFences();
+        if (nextRevision == null || (withGeneration && nextGeneration == null)) {
+          await _refreshSessionFences(expectedSessionId: targetSessionId, expectedSeq: seq);
+        }
+        if (!stillCurrent()) {
+          throw const HermesRuntimeException('SESSION_SWITCHED', '会话已切换，请重试');
         }
       }
     }
     throw StateError('session.mutate retry loop exhausted');
   }
 
-  Future<void> _refreshSessionFences() async {
+  String _newRequestId() => 'hermes-go-${DateTime.now().microsecondsSinceEpoch.toRadixString(16)}-${++_requestSeq}';
+
+  bool _isCurrentHistoryId(String id) {
+    if (id == _storedSessionId || id == _sessionId) return true;
+    for (final row in sessions) {
+      if (row.id == id || row.sessionId == id || row.resolvedId == id) {
+        return isCurrentSession(row);
+      }
+    }
+    return false;
+  }
+
+  void _applyLocalSessionTitle(String? sessionId, String title) {
+    if (sessionId == null) return;
+    var changed = false;
+    final next = sessions.map((row) {
+      final matches = row.id == sessionId || row.sessionId == sessionId || row.resolvedId == sessionId;
+      if (!matches) return row;
+      changed = true;
+      return row.copyWith(title: title);
+    }).toList();
+    if (changed) sessions = List.unmodifiable(next);
+  }
+
+  void _removeLocalSession(String sessionId) {
+    sessions = List.unmodifiable(
+      sessions.where((row) => row.id != sessionId && row.sessionId != sessionId && row.resolvedId != sessionId),
+    );
+  }
+
+  Future<void> _detachSessionAttachment(String runtimeId, String? subscriptionId, {String? endReason}) async {
+    if (subscriptionId == null) return;
+    try {
+      await _gatewayRequest('session.detach', {
+        'session_id': runtimeId,
+        'subscription_id': subscriptionId,
+        'end_reason': ?endReason,
+      });
+    } catch (_) {
+      // A best-effort viewer release; the session itself is unaffected.
+    }
+  }
+
+  void _discardStaleAttachment(String runtimeId, String? subscriptionId, {String? endReason}) {
+    if (subscriptionId == null) return;
+    if (_sessionId == runtimeId && _subscriptionId == subscriptionId) return;
+    unawaited(_detachSessionAttachment(runtimeId, subscriptionId, endReason: endReason));
+  }
+
+  Future<bool> _resumeSessionInternal(String sessionId, {bool fromAutoRestore = false}) async {
+    final seq = ++_sessionSwitchSeq;
+    final previousRuntimeId = _sessionId;
+    final previousSubscriptionId = _subscriptionId;
+    final snapshot = await _gatewayRequest('session.resume', {'session_id': sessionId});
+    final runtimeId = _text(snapshot['session_id']) ?? sessionId;
+    final snapshotInfo = _map(snapshot['info']);
+    final nextSubscriptionId = _text(snapshot['subscription_id']);
+    if (seq != _sessionSwitchSeq || status.connection != 'connected') {
+      // A newer session transition superseded this resume: release the viewer
+      // hold it acquired instead of leaking a live attachment.
+      _discardStaleAttachment(runtimeId, nextSubscriptionId);
+      return false;
+    }
+
+    final info = snapshotInfo;
+    final storedId =
+        _text(snapshot['stored_session_id']) ??
+        _text(snapshot['session_key']) ??
+        _text(snapshot['resumed']) ??
+        _text(info['stored_session_id']) ??
+        sessionId;
+
+    if (previousRuntimeId != null &&
+        previousSubscriptionId != null &&
+        (previousRuntimeId != runtimeId || previousSubscriptionId != nextSubscriptionId)) {
+      // Hermes TUI/Desktop adoptAttachment: release the previous viewer hold and
+      // stamp tui_close when switching away so the old chat returns to history.
+      unawaited(
+        _detachSessionAttachment(
+          previousRuntimeId,
+          previousSubscriptionId,
+          endReason: previousRuntimeId != runtimeId ? 'tui_close' : null,
+        ),
+      );
+    }
+    if (previousRuntimeId != null && previousRuntimeId != runtimeId) {
+      _retiredSessionIds.add(previousRuntimeId);
+    }
+    _retiredSessionIds.remove(runtimeId);
+
+    _sessionId = runtimeId;
+    _storedSessionId = storedId;
+    _sessionTitle = _text(info['title']) ?? _text(snapshot['title']);
+    _subscriptionId = nextSubscriptionId;
+    _sessionNeedsReattach = false;
+    _sessionRevision = null;
+    _executionGeneration = null;
+    _assistantId = null;
+    _pendingPrompts.clear();
+    _respondingPromptKeys.clear();
+    _promptErrors.clear();
+    messages.clear();
+    error = null;
+    prefillText = null;
+    sessionYolo = false;
+    modelConfirmation = null;
+
+    _applySessionPayload(snapshot);
+    _appendTranscriptRows(snapshot['messages'] ?? snapshot['display_messages']);
+    _hydrateSessionPrompts(snapshot);
+    final statusText = _text(snapshot['status']);
+    turnRunning =
+        snapshot['running'] == true ||
+        statusText == 'working' ||
+        statusText == 'waiting' ||
+        statusText == 'streaming' ||
+        statusText == 'resuming';
+    if (_sessionTitle != null) {
+      _applyLocalSessionTitle(storedId, _sessionTitle!);
+    }
+    _autoRestoreDone = true;
+    if (!fromAutoRestore) _autoRestoreSuppressed = true;
+    _notify();
+    return true;
+  }
+
+  void _appendTranscriptRows(Object? rawRows) {
+    if (rawRows is! List) return;
+    const timelineKinds = {
+      'async_delegation_complete',
+      'auto_continue',
+      'model_switch',
+      'personality_switch',
+      'plugin_card',
+      'process_complete',
+    };
+    for (final raw in rawRows) {
+      if (raw is! Map) continue;
+      final row = raw.cast<Object?, Object?>();
+      final role = (_text(row['role']) ?? '').toLowerCase();
+      final displayKind = _text(row['display_kind']);
+      if (displayKind == 'hidden') continue;
+
+      if (role == 'tool') {
+        final name = _text(row['name']) ?? _text(row['tool_name']) ?? 'tool';
+        final context = _text(row['context']);
+        String? labelText;
+        final labels = row['labels'];
+        if (labels is List) {
+          final parts = <String>[];
+          for (final label in labels) {
+            if (label is Map) {
+              final text = _text(label['text']);
+              if (text != null) parts.add(text);
+            } else if (label is String && label.trim().isNotEmpty) {
+              parts.add(label.trim());
+            }
+          }
+          if (parts.isNotEmpty) labelText = parts.join(' · ');
+        }
+        final rawArgs = row['args'];
+        final argsText = rawArgs is Map && rawArgs.isNotEmpty
+            ? _pretty(rawArgs)
+            : rawArgs is List && rawArgs.isNotEmpty
+            ? _pretty(rawArgs)
+            : null;
+        final detail = context ?? labelText ?? argsText ?? _transcriptText(row['content']);
+        messages.add(
+          HermesChatMessage(
+            id: _nextMessageId++,
+            role: HermesChatRole.tool,
+            toolId: _text(row['tool_call_id']),
+            toolName: name,
+            detail: detail,
+          ),
+        );
+        continue;
+      }
+
+      final text = _transcriptText(row['text'] ?? row['content'])?.trim() ?? '';
+      if (text.isEmpty) continue;
+      if (displayKind != null && timelineKinds.contains(displayKind)) {
+        messages.add(HermesChatMessage(id: _nextMessageId++, role: HermesChatRole.notice, text: text));
+        continue;
+      }
+      switch (role) {
+        case 'user':
+          messages.add(HermesChatMessage(id: _nextMessageId++, role: HermesChatRole.user, text: text));
+        case 'assistant':
+          messages.add(HermesChatMessage(id: _nextMessageId++, role: HermesChatRole.assistant, text: text));
+        case 'system':
+          messages.add(HermesChatMessage(id: _nextMessageId++, role: HermesChatRole.notice, text: text));
+        default:
+          break;
+      }
+    }
+  }
+
+  static String? _transcriptText(Object? value) {
+    if (value == null) return null;
+    if (value is String) return value;
+    if (value is num || value is bool) return value.toString();
+    if (value is List) {
+      final parts = <String>[];
+      for (final part in value) {
+        if (part is String) {
+          if (part.trim().isNotEmpty) parts.add(part.trim());
+          continue;
+        }
+        if (part is! Map) continue;
+        final type = _text(part['type']);
+        if (type != null && type.toLowerCase().contains('image')) {
+          parts.add('[图片]');
+          continue;
+        }
+        final text = _text(part['text']);
+        if (text != null) parts.add(text);
+      }
+      return parts.isEmpty ? null : parts.join('\n');
+    }
+    if (value is Map) {
+      final text = _text(value['text']);
+      if (text != null) return text;
+    }
+    return _pretty(value);
+  }
+
+  void _hydrateSessionPrompts(Map<Object?, Object?> snapshot) {
+    final prompts = snapshot['prompts'];
+    if (prompts is List) {
+      for (final raw in prompts) {
+        if (raw is! Map) continue;
+        final payload = Map<Object?, Object?>.from(raw.cast<Object?, Object?>());
+        payload['session_id'] ??= _sessionId;
+        _dispatchPromptPayload(payload);
+      }
+    }
+    final pendingApproval = snapshot['pending_approval'];
+    if (pendingApproval is Map) {
+      final payload = Map<Object?, Object?>.from(pendingApproval.cast<Object?, Object?>());
+      payload['session_id'] ??= _sessionId;
+      _dispatchPromptPayload(payload);
+    }
+    final openRequests = snapshot['open_requests'];
+    if (openRequests is List) {
+      for (final raw in openRequests) {
+        if (raw is! Map) continue;
+        final request = raw.cast<Object?, Object?>();
+        final normalized = _normalizeServerRequestMethod(_text(request['method']));
+        if (normalized == null) continue;
+        final requestId = _text(request['id']) ?? _text(request['request_id']);
+        if (requestId == null) continue;
+        final payload = Map<Object?, Object?>.from(_map(request['params']));
+        payload['session_id'] ??= _sessionId;
+        _upsertServerRequestPrompt(
+          method: normalized,
+          requestId: requestId,
+          params: payload,
+          generation: _int(payload['execution_generation']) ?? _executionGeneration,
+        );
+      }
+    }
+  }
+
+  static String? _normalizeServerRequestMethod(String? method) {
+    if (method == 'approval' || method == 'approval.request') return 'approval';
+    if (method == 'clarify' || method == 'clarify.request') return 'clarify';
+    return null;
+  }
+
+  /// Adds an unanswered server→client request (`gateway.server_request` or a
+  /// replayed `session.resume.open_requests` entry). Preserves the frame's
+  /// request id as `bridgeRequestId` so the answer goes back through
+  /// `gateway.respond`, not the canonical `approval.respond`/`clarify.respond`.
+  void _upsertServerRequestPrompt({
+    required String method,
+    required String requestId,
+    required Map<Object?, Object?> params,
+    int? generation,
+  }) {
+    if (method == 'approval') {
+      final request = HermesApprovalRequest.fromMap(params);
+      final promptId = request.requestId.isNotEmpty
+          ? request.requestId
+          : _text(params['prompt_id']) ?? _text(params['request_id']);
+      _upsertPrompt(
+        HermesPendingPrompt(
+          kind: HermesPromptKind.approval,
+          bridgeRequestId: requestId,
+          sessionId: _text(params['session_id']) ?? _sessionId,
+          promptId: promptId,
+          executionGeneration: generation ?? _int(params['execution_generation']) ?? _executionGeneration,
+          command: request.command,
+          description: request.description,
+          choices: request.choices,
+          approvalKind: request.approvalKind,
+          toolName: request.toolName,
+          path: request.path,
+          access: request.access,
+          host: request.host,
+          risk: request.risk,
+          allowSession: request.allowSession,
+          allowPermanent: request.allowPermanent,
+          smartDenied: request.smartDenied,
+        ),
+      );
+      return;
+    }
+
+    final questions = <Map<Object?, Object?>>[];
+    final rawQuestions = params['questions'];
+    if (rawQuestions is List) {
+      for (final raw in rawQuestions) {
+        if (raw is Map) questions.add(raw.cast<Object?, Object?>());
+      }
+    }
+    String? question;
+    String? promptId;
+    var choices = const <String>[];
+    var multiSelect = false;
+    var qids = const <String>[];
+    if (questions.isNotEmpty) {
+      final ids = <String>[];
+      for (var i = 0; i < questions.length; i++) {
+        final item = questions[i];
+        ids.add(_text(item['qid']) ?? _text(item['id']) ?? '${i + 1}');
+      }
+      qids = ids;
+      if (questions.length == 1) {
+        final q = questions.first;
+        question = _text(q['question']) ?? _text(params['question']);
+        choices = _strings(q['choices']);
+        multiSelect = q['multi_select'] == true;
+        promptId = ids.first;
+      } else {
+        final lines = <String>[];
+        for (var i = 0; i < questions.length; i++) {
+          final text = _text(questions[i]['question']);
+          if (text != null) lines.add('${i + 1}. $text');
+        }
+        question = lines.isEmpty ? _text(params['question']) : lines.join('\n');
+        promptId = ids.first;
+        choices = const [];
+        multiSelect = false;
+      }
+    } else {
+      question = _text(params['question']);
+      choices = _strings(params['choices']);
+      multiSelect = params['multi_select'] == true;
+      promptId = _text(params['prompt_id']) ?? _text(params['request_id']);
+    }
+    _upsertPrompt(
+      HermesPendingPrompt(
+        kind: HermesPromptKind.clarify,
+        bridgeRequestId: requestId,
+        sessionId: _text(params['session_id']) ?? _sessionId,
+        promptId: promptId,
+        executionGeneration: generation ?? _int(params['execution_generation']) ?? _executionGeneration,
+        question: question,
+        description: _text(params['description']),
+        choices: choices,
+        multiSelect: multiSelect,
+        clarifyQids: List.unmodifiable(qids),
+      ),
+    );
+  }
+
+  Future<void> _maybeReattachSession() async {
+    if (status.connection != 'connected' || _sessionId == null || !_sessionNeedsReattach) return;
+    _sessionNeedsReattach = false;
+    final future = _reattachCurrentSession();
+    _restoreFuture = future;
+    try {
+      await future;
+    } catch (_) {
+      // Best effort; auto-restore or the next prompt recovers.
+    } finally {
+      if (identical(_restoreFuture, future)) _restoreFuture = null;
+    }
+  }
+
+  Future<void> _reattachCurrentSession() async {
+    final target = _storedSessionId ?? _sessionId;
+    if (target == null) return;
+    if (sessionBusy) {
+      _sessionNeedsReattach = true;
+      return;
+    }
+    final beforeSeq = _sessionSwitchSeq;
+    _beginSessionAction();
+    _notify();
+    var ok = false;
+    try {
+      ok = await _resumeSessionInternal(target, fromAutoRestore: true);
+    } catch (_) {
+      ok = false;
+    } finally {
+      _finishSessionAction();
+    }
+    if (ok) {
+      _notify();
+      return;
+    }
+    // A newer transition or a dropped connection owns the state now.
+    if (status.connection != 'connected' || (_sessionId != null && _sessionSwitchSeq != beforeSeq + 1)) {
+      _notify();
+      return;
+    }
+    // The gateway no longer recognises the old runtime: clear the stale handle
+    // and fall back to the normal most-recent restore path.
+    _sessionId = null;
+    _storedSessionId = null;
+    _sessionTitle = null;
+    _subscriptionId = null;
+    _sessionRevision = null;
+    _executionGeneration = null;
+    _assistantId = null;
+    turnRunning = false;
+    sessionYolo = false;
+    modelConfirmation = null;
+    _pendingPrompts.clear();
+    _respondingPromptKeys.clear();
+    _promptErrors.clear();
+    prefillText = null;
+    messages.clear();
+    error = null;
+    _autoRestoreDone = true;
+    _autoRestoreSuppressed = false;
+    _notify();
+    await _restoreMostRecentSession();
+  }
+
+  Future<void> _maybeAutoRestoreSession() async {
+    if (status.connection != 'connected' || _sessionId != null || messages.isNotEmpty) return;
+    if (_autoRestoreDone || _autoRestoreSuppressed) return;
+    _autoRestoreDone = true;
+    final future = _restoreMostRecentSession();
+    _restoreFuture = future;
+    try {
+      await future;
+    } catch (_) {
+      // Auto-restore is optional; keep the welcome screen on failure.
+    } finally {
+      if (identical(_restoreFuture, future)) _restoreFuture = null;
+    }
+  }
+
+  Future<void> _restoreMostRecentSession() async {
+    try {
+      final recent = await _gatewayRequest('session.most_recent', const {});
+      if (status.connection != 'connected' || _sessionId != null || _autoRestoreSuppressed) return;
+      final id = _text(recent['session_id']);
+      if (id == null || sessionBusy) return;
+      _beginSessionAction();
+      _notify();
+      try {
+        await _resumeSessionInternal(id, fromAutoRestore: true);
+      } catch (_) {
+        // Keep the welcome screen when the last session cannot be restored.
+      } finally {
+        _finishSessionAction();
+        _notify();
+      }
+    } catch (_) {
+      // `session.most_recent` is optional on older gateways.
+    }
+  }
+
+  Future<void> _refreshSessionFences({String? expectedSessionId, int? expectedSeq}) async {
     final id = _sessionId;
     if (id == null) return;
+    if (expectedSessionId != null && (expectedSessionId != id || expectedSeq != _sessionSwitchSeq)) return;
     try {
       final snapshot = await _gatewayRequest('session.resume', {'session_id': id});
-      _applySessionPayload(snapshot);
-      final prompts = snapshot['prompts'];
-      if (prompts is List) {
-        for (final raw in prompts) {
-          if (raw is Map) _dispatchPromptPayload(raw.cast<Object?, Object?>());
-        }
+      final runtimeId = _text(snapshot['session_id']) ?? id;
+      final subscriptionId = _text(snapshot['subscription_id']);
+      final stale =
+          id != _sessionId ||
+          (expectedSessionId != null && (expectedSessionId != _sessionId || expectedSeq != _sessionSwitchSeq));
+      if (stale) {
+        _discardStaleAttachment(runtimeId, subscriptionId);
+        return;
       }
+      _applySessionPayload(snapshot);
+      _hydrateSessionPrompts(snapshot);
     } catch (_) {
       // Best effort; the next mutation reports its own fence refusal.
     }
@@ -1252,6 +2218,9 @@ class HermesChatController extends ChangeNotifier {
         _backendLoadAgain = false;
         await Future.wait([loadModels(silent: true), loadCommands(), loadApprovalSettings(silent: true)]);
         await loadPendingApprovals();
+        await loadSessions(query: sessionsQuery, silent: true);
+        await _maybeReattachSession();
+        await _maybeAutoRestoreSession();
       } while (_backendLoadAgain && status.connection == 'connected');
     } finally {
       _backendLoadInFlight = false;
@@ -1260,6 +2229,9 @@ class HermesChatController extends ChangeNotifier {
 
   void _resetBackendState({required bool clearMessages}) {
     _sessionId = null;
+    _storedSessionId = null;
+    _sessionTitle = null;
+    _subscriptionId = null;
     _sessionRevision = null;
     _executionGeneration = null;
     _assistantId = null;
@@ -1268,6 +2240,24 @@ class HermesChatController extends ChangeNotifier {
     _pendingPrompts.clear();
     _respondingPromptKeys.clear();
     _promptErrors.clear();
+    _retiredSessionIds.clear();
+    _sessionsLoadSeq++;
+    _sessionSwitchSeq++;
+    sessions = const [];
+    sessionsLoading = false;
+    sessionsLoaded = false;
+    sessionsError = null;
+    sessionsNextCursor = null;
+    sessionsQuery = '';
+    sessionActionError = null;
+    sessionBusy = false;
+    _autoRestoreDone = false;
+    _autoRestoreSuppressed = false;
+    _sessionNeedsReattach = false;
+    _restoreFuture = null;
+    final pendingAction = _sessionActionDone;
+    _sessionActionDone = null;
+    if (pendingAction != null && !pendingAction.isCompleted) pendingAction.complete();
     modelProviders = const [];
     currentModel = null;
     currentProvider = null;
@@ -1291,6 +2281,13 @@ class HermesChatController extends ChangeNotifier {
     if (clearMessages) messages.clear();
   }
 
+  void _noteConnectionState({required bool wasConnected, String? nextState}) {
+    if (wasConnected && nextState != 'connected' && _sessionId != null) {
+      _sessionNeedsReattach = true;
+      _subscriptionId = null;
+    }
+  }
+
   // -------------------------------------------------------------------- events
 
   void _onEvent(Map<Object?, Object?> event) {
@@ -1300,6 +2297,7 @@ class HermesChatController extends ChangeNotifier {
         if (next is Map) {
           final wasConnected = status.connection == 'connected';
           status = HermesRuntimeStatus.fromMap(next.cast<Object?, Object?>());
+          _noteConnectionState(wasConnected: wasConnected, nextState: status.connection);
           _notify();
           if (!wasConnected && status.connection == 'connected') {
             unawaited(_loadBackendState());
@@ -1327,6 +2325,7 @@ class HermesChatController extends ChangeNotifier {
         if (state != null) {
           final wasConnected = status.connection == 'connected';
           status = status.copyWithConnection(state);
+          _noteConnectionState(wasConnected: wasConnected, nextState: state);
           _notify();
           if (!wasConnected && state == 'connected') {
             unawaited(_loadBackendState());
@@ -1400,10 +2399,21 @@ class HermesChatController extends ChangeNotifier {
         _notify();
         return;
       case 'approval.request':
-        _dispatchPromptPayload(payload);
-        return;
       case 'clarify.request':
-        _dispatchPromptPayload(payload);
+        final promptPayload = Map<Object?, Object?>.from(payload);
+        promptPayload['session_id'] ??= eventSession ?? _sessionId;
+        if (generation != null) promptPayload['execution_generation'] ??= generation;
+        _dispatchPromptPayload(promptPayload);
+        return;
+      case 'request.cancel':
+        final requestId = _text(payload['request_id']) ?? _text(payload['id']);
+        if (requestId != null) {
+          final removed = _pendingPrompts.where((prompt) => prompt.bridgeRequestId == requestId).toList();
+          for (final prompt in removed) {
+            _removePrompt(prompt, notify: false);
+          }
+        }
+        _notify();
         return;
       case 'approval.settled':
       case 'clarify.settled':
@@ -1434,74 +2444,52 @@ class HermesChatController extends ChangeNotifier {
   }
 
   void _handleServerRequest(Map<Object?, Object?> data) {
-    final method = _text(data['method']) ?? '';
+    final normalized = _normalizeServerRequestMethod(_text(data['method']));
     final requestId = _text(data['requestId']);
-    if (requestId == null) return;
-    final params = _map(data['params']);
-    final kind = method == 'approval.request'
-        ? HermesPromptKind.approval
-        : method == 'clarify.request'
-        ? HermesPromptKind.clarify
-        : null;
-    if (kind == null) return;
-
-    if (kind == HermesPromptKind.approval) {
-      final request = HermesApprovalRequest.fromMap(params);
-      final promptId = request.requestId.isNotEmpty ? request.requestId : _text(params['prompt_id']);
-      _upsertPrompt(
-        HermesPendingPrompt(
-          kind: kind,
-          bridgeRequestId: requestId,
-          sessionId: _text(params['session_id']) ?? _sessionId,
-          promptId: promptId,
-          executionGeneration: _int(data['execution_generation']) ?? _int(params['execution_generation']),
-          command: request.command,
-          description: request.description,
-          choices: request.choices,
-          approvalKind: request.approvalKind,
-          toolName: request.toolName,
-          path: request.path,
-          access: request.access,
-          host: request.host,
-          risk: request.risk,
-          allowSession: request.allowSession,
-          allowPermanent: request.allowPermanent,
-          smartDenied: request.smartDenied,
-        ),
-      );
-    } else {
-      _upsertPrompt(
-        HermesPendingPrompt(
-          kind: kind,
-          bridgeRequestId: requestId,
-          sessionId: _text(params['session_id']) ?? _sessionId,
-          promptId: _text(params['prompt_id']) ?? _text(params['request_id']),
-          executionGeneration: _int(data['execution_generation']) ?? _int(params['execution_generation']),
-          question: _text(params['question']),
-          description: _text(params['description']),
-          choices: _strings(params['choices']),
-          multiSelect: params['multi_select'] == true,
-        ),
-      );
-    }
+    if (normalized == null || requestId == null) return;
+    final params = Map<Object?, Object?>.from(_map(data['params']));
+    params['session_id'] ??= _sessionId;
+    _upsertServerRequestPrompt(
+      method: normalized,
+      requestId: requestId,
+      params: params,
+      generation: _int(data['execution_generation']),
+    );
     _notify();
   }
 
   void _dispatchPromptPayload(Map<Object?, Object?> payload) {
     final kindRaw = _text(payload['kind']);
-    final isClarify = kindRaw == 'clarify' || payload.containsKey('question');
+    final isClarify = kindRaw == 'clarify' || payload.containsKey('question') || payload.containsKey('questions');
     final generation = _int(payload['execution_generation']) ?? _executionGeneration;
     if (isClarify) {
+      var question = _text(payload['question']);
+      var choices = _strings(payload['choices']);
+      var multiSelect = payload['multi_select'] == true;
+      final rawQuestions = payload['questions'];
+      if (question == null && rawQuestions is List && rawQuestions.isNotEmpty) {
+        final lines = <String>[];
+        for (var i = 0; i < rawQuestions.length; i++) {
+          final raw = rawQuestions[i];
+          if (raw is! Map) continue;
+          final q = raw.cast<Object?, Object?>();
+          final text = _text(q['question']) ?? _text(q['q']);
+          if (text != null) lines.add(rawQuestions.length > 1 ? '${i + 1}. $text' : text);
+          if (choices.isEmpty) choices = _strings(q['choices']);
+          if (q['multi_select'] == true) multiSelect = true;
+        }
+        question = lines.isEmpty ? null : lines.join('\n');
+      }
       _upsertPrompt(
         HermesPendingPrompt(
           kind: HermesPromptKind.clarify,
           sessionId: _text(payload['session_id']) ?? _sessionId,
           promptId: _text(payload['prompt_id']) ?? _text(payload['request_id']),
           executionGeneration: generation,
-          question: _text(payload['question']),
+          question: question,
           description: _text(payload['description']),
-          choices: _strings(payload['choices']),
-          multiSelect: payload['multi_select'] == true,
+          choices: choices,
+          multiSelect: multiSelect,
         ),
       );
     } else {
@@ -1573,6 +2561,11 @@ class HermesChatController extends ChangeNotifier {
       if (model != null) currentModel = model;
       final provider = _text(infoMap['provider']);
       if (provider != null) currentProvider = provider;
+      final title = _text(infoMap['title']);
+      if (title != null) {
+        _sessionTitle = title;
+        _applyLocalSessionTitle(_storedSessionId ?? _sessionId, title);
+      }
       final mode = _text(infoMap['approval_mode']);
       if (mode != null) {
         approvalMode = mode;
@@ -1584,6 +2577,11 @@ class HermesChatController extends ChangeNotifier {
       if (model != null) currentModel = model;
       final provider = _text(payload['provider']);
       if (provider != null) currentProvider = provider;
+      final title = _text(payload['title']);
+      if (title != null) {
+        _sessionTitle = title;
+        _applyLocalSessionTitle(_storedSessionId ?? _sessionId, title);
+      }
       final mode = _text(payload['approval_mode']);
       if (mode != null) {
         approvalMode = mode;

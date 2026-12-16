@@ -308,4 +308,192 @@ class HermesApprovalRequest {
   }
 }
 
+class HermesSessionSummary {
+  const HermesSessionSummary({
+    required this.id,
+    required this.sessionId,
+    this.resolvedId,
+    this.rootTitle,
+    this.title = '',
+    this.preview = '',
+    this.source = '',
+    this.model,
+    this.cwd,
+    this.gitBranch,
+    this.startedAt,
+    this.lastActiveAt,
+    this.messageCount = 0,
+    this.running = false,
+    this.pinned = false,
+  });
+
+  final String id;
+  final String sessionId;
+  final String? resolvedId;
+  final String? rootTitle;
+  final String title;
+  final String preview;
+  final String source;
+  final String? model;
+  final String? cwd;
+  final String? gitBranch;
+  final double? startedAt;
+  final double? lastActiveAt;
+  final int messageCount;
+  final bool running;
+  final bool pinned;
+
+  factory HermesSessionSummary.fromMap(Map<Object?, Object?> map) {
+    final id = _text(map['id']) ?? _text(map['session_id']) ?? '';
+    final count = _intValue(map['message_count']);
+    return HermesSessionSummary(
+      id: id,
+      sessionId: _text(map['session_id']) ?? id,
+      resolvedId: _text(map['resolved_id']) ?? _text(map['_lineage_root_id']),
+      rootTitle: _text(map['root_title']),
+      title: _trimmedText(map['title']),
+      preview: _trimmedText(map['preview']),
+      source: _trimmedText(map['source']),
+      model: _text(map['model']),
+      cwd: _text(map['cwd']),
+      gitBranch: _text(map['git_branch']),
+      startedAt: _doubleValue(map['started_at']),
+      lastActiveAt: _doubleValue(map['last_active_at'] ?? map['last_active']),
+      messageCount: count < 0 ? 0 : count,
+      running: _truthy(map['running']),
+      pinned: _truthy(map['pinned']),
+    );
+  }
+
+  /// Stored/row id used for resume, mutate and delete requests.
+  String get targetId => id;
+
+  String get displayTitle {
+    final trimmedTitle = title.trim();
+    if (_hasMeaningfulTitle(trimmedTitle)) return trimmedTitle;
+    final normalized = _collapseWhitespace(preview);
+    if (normalized.isNotEmpty) return normalized;
+    return '未命名会话';
+  }
+
+  String? get displayPreview {
+    final trimmedTitle = title.trim();
+    if (!_hasMeaningfulTitle(trimmedTitle)) return null;
+    final normalized = _collapseWhitespace(preview);
+    if (normalized.isEmpty || normalized == displayTitle) return null;
+    return normalized;
+  }
+
+  String get sourceLabel {
+    final raw = source.trim();
+    if (raw.isEmpty) return '';
+    switch (raw.toLowerCase()) {
+      case 'gui':
+        return 'App';
+      case 'desktop':
+        return '桌面';
+      case 'cli':
+        return 'CLI';
+      case 'local':
+        return '本机';
+      case 'telegram':
+        return 'Telegram';
+      case 'discord':
+        return 'Discord';
+      case 'slack':
+        return 'Slack';
+      case 'whatsapp':
+        return 'WhatsApp';
+      case 'cron':
+        return '定时任务';
+      case 'api':
+        return 'API';
+      default:
+        return raw;
+    }
+  }
+
+  DateTime? get lastActiveDateTime {
+    final raw = lastActiveAt ?? startedAt;
+    if (raw == null || raw <= 0) return null;
+    final millis = raw.abs() < 100000000000 ? (raw * 1000).round() : raw.round();
+    return DateTime.fromMillisecondsSinceEpoch(millis);
+  }
+
+  bool matchesQuery(String query) {
+    final needle = query.trim().toLowerCase();
+    if (needle.isEmpty) return true;
+    final fields = <String?>[
+      title,
+      preview,
+      id,
+      sessionId,
+      resolvedId,
+      rootTitle,
+      source,
+      sourceLabel,
+      model,
+      cwd,
+      gitBranch,
+    ];
+    for (final field in fields) {
+      if (field != null && field.toLowerCase().contains(needle)) return true;
+    }
+    return false;
+  }
+
+  HermesSessionSummary copyWith({
+    String? title,
+    String? preview,
+    int? messageCount,
+    bool? running,
+    bool? pinned,
+  }) {
+    return HermesSessionSummary(
+      id: id,
+      sessionId: sessionId,
+      resolvedId: resolvedId,
+      rootTitle: rootTitle,
+      title: title ?? this.title,
+      preview: preview ?? this.preview,
+      source: source,
+      model: model,
+      cwd: cwd,
+      gitBranch: gitBranch,
+      startedAt: startedAt,
+      lastActiveAt: lastActiveAt,
+      messageCount: messageCount ?? this.messageCount,
+      running: running ?? this.running,
+      pinned: pinned ?? this.pinned,
+    );
+  }
+}
+
 String? _text(Object? value) => value is String && value.trim().isNotEmpty ? value.trim() : null;
+
+String _trimmedText(Object? value) => value is String ? value.trim() : '';
+
+String _collapseWhitespace(String value) => value.replaceAll(RegExp(r'\s+'), ' ').trim();
+
+bool _hasMeaningfulTitle(String trimmedTitle) => trimmedTitle.isNotEmpty && trimmedTitle.toLowerCase() != 'untitled';
+
+double? _doubleValue(Object? value) {
+  if (value is num) return value.toDouble();
+  if (value is String) return double.tryParse(value.trim());
+  return null;
+}
+
+int _intValue(Object? value) {
+  if (value is num) return value.toInt();
+  if (value is String) {
+    final trimmed = value.trim();
+    return int.tryParse(trimmed) ?? double.tryParse(trimmed)?.toInt() ?? 0;
+  }
+  return 0;
+}
+
+bool _truthy(Object? value) {
+  if (value is bool) return value;
+  if (value is String) return value.trim().toLowerCase() == 'true';
+  return false;
+}

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../runtime/hermes_chat_controller.dart';
 import '../../runtime/hermes_runtime_client.dart';
 import 'hermes_command_sheet.dart';
+import 'hermes_history_sheet.dart';
 import 'hermes_markdown.dart';
 import 'hermes_model_sheet.dart';
 import 'hermes_settings_sheet.dart';
@@ -143,6 +144,11 @@ class _HermesChatPageState extends State<HermesChatPage> {
                           ),
                         ],
                       ),
+                    ),
+                    IconButton(
+                      tooltip: '历史会话',
+                      onPressed: _controller.starting ? null : () => showHermesHistorySheet(context, _controller),
+                      icon: const Icon(Icons.history),
                     ),
                     IconButton(
                       tooltip: '设置',
@@ -418,9 +424,15 @@ class _HermesChatPageState extends State<HermesChatPage> {
                   Icon(
                     message.running
                         ? Icons.build_circle_outlined
-                        : message.failed ? Icons.error_outline : Icons.check_circle_outline,
+                        : message.failed
+                        ? Icons.error_outline
+                        : Icons.check_circle_outline,
                     size: 18,
-                    color: message.running ? scheme.tertiary : message.failed ? scheme.error : scheme.primary,
+                    color: message.running
+                        ? scheme.tertiary
+                        : message.failed
+                        ? scheme.error
+                        : scheme.primary,
                   ),
                   const SizedBox(width: 8),
                   Expanded(

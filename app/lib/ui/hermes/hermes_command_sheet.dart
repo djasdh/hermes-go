@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../runtime/hermes_chat_controller.dart';
 import '../../runtime/hermes_control_models.dart';
+import 'hermes_history_sheet.dart';
 import 'hermes_model_sheet.dart';
 
 /// Bottom sheet that exposes Hermes slash commands as buttons. Typing `/...`
@@ -192,6 +193,18 @@ class _CommandSheetState extends State<_CommandSheet> {
         onRun: () async {
           _closeSheet();
           await controller.runNewConversation();
+        },
+      ),
+      _PinnedAction(
+        command: '/resume',
+        title: '历史会话',
+        subtitle: '查看、搜索并恢复之前的对话',
+        icon: Icons.history,
+        onRun: () async {
+          _closeSheet();
+          if (widget.hostContext.mounted) {
+            await showHermesHistorySheet(widget.hostContext, controller);
+          }
         },
       ),
       _PinnedAction(
