@@ -561,23 +561,27 @@ archiveBytes 117,433,404，sha256
   - 定时任务：`cron.manage list/add/pause/resume/remove`（含已暂停任务）；
   - 项目：`projects.list/create/set_active/add_folder/archive/delete`；
   - 配置档案：`profiles.list/describe/create`；
-  - 当前会话：`session.branch`、`rollback.list/restore` 检查点、`subagent.list/steer/interrupt`；
+  - 当前会话：`session.branch`、`session.worktrees`、`rollback.list/restore` 检查点、
+    `subagent.list/steer/tail/interrupt`；
+  - 配置与维护：`config.set`（按 JSON 自动解析布尔/数字/对象/字符串）、`reload.env`、`reload.mcp`；
   - 只读探针：`runtime.describe`、`gateway.capabilities`、`setup.status`、`ping`、`config.show`、
-    `usage.bars`、`session.list`、`prompt.history.list`、`plugins.list`、`mcp.servers.status`、`subagent.roster`；
+    `usage.bars`、`session.list`、`prompt.history.list`、`plugins.list`、`mcp.servers.status`、`subagent.roster`、
+    `vault.list`、`insights.get`、`browser.manage status`；
   - 自定义 RPC：输入任意 OpenRPC 方法名与 JSON 参数直接调用并显示原始返回（带契约参数提示），
     未单独做卡片的 `vault.*`、`learning.*`、`session.worktrees`、插件 RPC 等均可从这里直接使用。
 
 ### 验证记录
 
 - `flutter analyze --no-pub`：无问题。
-- 全量 Flutter 测试：**801 项全部通过**（薄接口与运行时操作页共 21 项：`hermes_gateway_client_test.dart` 7 项、
+- 全量 Flutter 测试：**802 项全部通过**（薄接口与运行时操作页共 22 项：`hermes_gateway_client_test.dart` 7 项、
   `hermes_runtime_api_test.dart` 6 项、`hermes_gateway_contract_test.dart` 3 项、
-  `hermes_runtime_page_test.dart` 5 项）；`tooling/test_gen_hermes_contract.py` 2 项通过。
-- Android debug（arm64）薄接口版本：build `2026121700`（versionCode `12170218`），产物
+  `hermes_runtime_page_test.dart` 6 项）；`tooling/test_gen_hermes_contract.py` 2 项通过。
+- Android debug（arm64）薄接口版本：build `2026121700`（versionCode `12170227`），产物
   `app/build/app/outputs/flutter-apk/app-arm64-debug.apk`。Xiaomi Mi 10 Pro（Android 13，本机模式）实测：
   设置面板显示 4 个标签；「运行时」页加载真实 `tools.list`（工具开关列表包含 a2a、bot_room、browser 等
-  运行时 toolsets）；底部「自定义 RPC」以 `runtime.describe` / `{}` 执行成功，返回真实
-  `instance_id`、`profile_id: /root/.hermes`、`authority_epoch: 5` 与 `plugin-rpc-v1` 等能力列表。
+  运行时 toolsets，绑定当前会话时提示“修改当前会话所在档案并重建代理”）；底部「自定义 RPC」以
+  `runtime.describe` / `{}` 执行成功，返回真实 `instance_id`、`profile_id: /root/.hermes`、
+  `authority_epoch: 5` 与 `plugin-rpc-v1` 等能力列表。
 - 批 2 全量 Flutter 测试：**780 项全部通过**（批 2 新增 8 项：`hermes_export_delete_test.dart` 7 项
   覆盖导出当前/非当前会话、空会话与旧网关、删除幂等与运行中拦截；`hermes_history_sheet_test.dart`
   在原有 7 项上补充分组标题断言与导出分享 1 项）。其余批 1 新增/更新 21 项：

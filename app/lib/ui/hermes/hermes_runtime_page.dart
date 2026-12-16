@@ -47,6 +47,8 @@ class HermesRuntimePanel extends StatelessWidget {
         _ProfilesSection(api: api),
         const _SectionTitle('当前会话'),
         _SessionActionsSection(api: api, sessionId: session),
+        const _SectionTitle('配置与维护'),
+        _MaintenanceSection(api: api),
         const _SectionTitle('运行时探针'),
         _ProbesSection(api: api, sessionId: session),
         const _SectionTitle('自定义 RPC'),
@@ -1475,6 +1477,7 @@ class _SessionActionsSectionState extends State<_SessionActionsSection> {
   bool _busy = false;
   String? _error;
   Map<String, Object?>? _rollback;
+  List<Map<String, Object?>> _worktrees = const [];
   List<Map<String, Object?>> _subagents = const [];
   List<Map<String, Object?>> _delegations = const [];
 
@@ -1495,6 +1498,7 @@ class _SessionActionsSectionState extends State<_SessionActionsSection> {
     if (sessionId == null) {
       setState(() {
         _rollback = null;
+        _worktrees = const [];
         _subagents = const [];
         _delegations = const [];
       });
@@ -1506,10 +1510,12 @@ class _SessionActionsSectionState extends State<_SessionActionsSection> {
     });
     try {
       final rollback = await widget.api.rollback.list(sessionId);
+      final worktrees = await widget.api.sessions.worktrees(sessionId);
       final subagents = await widget.api.subagents.list(sessionId);
       if (!mounted) return;
       setState(() {
         _rollback = rollback;
+        _worktrees = _asRowList(worktrees['worktrees']);
         _subagents = _asRowList(subagents['subagents']);
         _delegations = _asRowList(subagents['delegations']);
       });
@@ -1578,6 +1584,17 @@ class _SessionActionsSectionState extends State<_SessionActionsSection> {
       if (mounted) _showSnack(context, _errorText(error), error: true);
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _tail(String subagentId) async {
+    final sessionId = widget.sessionId;
+    if (sessionId == null || subagentId.isEmpty) return;
+    try {
+      final result = await widget.api.subagents.tail(sessionId, subagentId);
+      if (mounted) await _showJsonDialog(context, '子代理输出 $subagentId', result);
+    } catch (error) {
+      if (mounted) _showSnack(context, _errorText(error), error: true);
     }
   }
 
@@ -1669,6 +1686,27 @@ class _SessionActionsSectionState extends State<_SessionActionsSection> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Text('工作区 Worktree', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: scheme.onSurface)),
+              const SizedBox(height: 4),
+              if (_loading)
+                Text('加载中…', style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant))
+              else if (_worktrees.isEmpty)
+                Text('当前会话没有关联的 Worktree', style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant))
+              else
+                for (final worktree in _worktrees)
+                  Text(
+                    _pretty(worktree).replaceAll('\n', ' '),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant, fontFamily: 'monospace'),
+                  ),
+            ],
+          ),
+        ),
+        _SectionCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
               Text('子代理', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: scheme.onSurface)),
               const SizedBox(height: 4),
               if (_loading)
@@ -1697,6 +1735,11 @@ class _SessionActionsSectionState extends State<_SessionActionsSection> {
                               ),
                             ],
                           ),
+                        ),
+                        _actionButton(
+                          context,
+                          '日志',
+                          _busy ? null : () => _tail(_text(agent['subagent_id'])),
                         ),
                         _actionButton(
                           context,
@@ -1730,6 +1773,146 @@ class _SessionActionsSectionState extends State<_SessionActionsSection> {
     final enabled = data['enabled'];
     if (enabled == null) return true;
     return _truthy(enabled);
+  }
+}
+
+// ------------------------------------------------------------------ maintenance
+
+class _MaintenanceSection extends StatefulWidget {
+  const _MaintenanceSection({required this.api});
+
+  final HermesRuntimeApi api;
+
+  @override
+  State<_MaintenanceSection> createState() => _MaintenanceSectionState();
+}
+
+class _MaintenanceSectionState extends State<_MaintenanceSection> {
+  bool _busy = false;
+  String? _output;
+  bool _failed = false;
+
+  Future<void> _run(Future<String> Function() action) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _failed = false;
+    });
+    try {
+      final message = await action();
+      if (!mounted) return;
+      setState(() => _output = message);
+      _showSnack(context, '操作完成');
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _failed = true;
+        _output = _errorText(error);
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _reloadEnv() => _run(() async {
+    final result = await widget.api.config.reloadEnv();
+    final updated = result['updated'];
+    return updated is List && updated.isNotEmpty ? '已重载环境变量：${updated.join('、')}' : '已重载环境变量';
+  });
+
+  Future<void> _reloadMcp() => _run(() async {
+    final result = await widget.api.config.reloadMcp();
+    final status = _text(result['status']);
+    final message = _text(result['message']);
+    return ['已重载 MCP 配置${status.isEmpty ? '' : '：$status'}', if (message.isNotEmpty) message].join(' · ');
+  });
+
+  Future<void> _setConfig() async {
+    final values = await _showFormDialog(
+      context,
+      title: '设置配置项',
+      fields: const [
+        _FieldSpec('key', '配置键', required: true, hint: '如 approvals.mode、agent.max_turns'),
+        _FieldSpec('value', '值', required: true, hint: 'true / false / 数字 / JSON / 字符串'),
+      ],
+      confirmLabel: '保存',
+    );
+    if (values == null || !mounted) return;
+    final key = values['key']!.trim();
+    if (key.isEmpty) return;
+    await _run(() async {
+      final result = await widget.api.config.set(key, _parseConfigValue(values['value']!));
+      if (result['confirm_required'] == true) {
+        if (mounted) await _showJsonDialog(context, '需要确认', result);
+        final message = _text(result['confirm_message']);
+        return message.isEmpty ? '配置变更需要确认' : message;
+      }
+      return '已更新配置 $key';
+    });
+  }
+
+  Object? _parseConfigValue(String raw) {
+    final text = raw.trim();
+    if (text == 'true') return true;
+    if (text == 'false') return false;
+    final number = num.tryParse(text);
+    if (number != null) return number;
+    if ((text.startsWith('{') && text.endsWith('}')) || (text.startsWith('[') && text.endsWith(']'))) {
+      try {
+        return jsonDecode(text);
+      } catch (_) {
+        // Fall through to a plain string value.
+      }
+    }
+    return text;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _SectionCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '修改配置或重载 .env / MCP 后，部分变更会在下一轮对话或新会话生效；'
+                '模型与审批模式也可在设置面板对应页面调整。',
+                style: TextStyle(fontSize: 11, height: 1.4, color: Theme.of(context).colorScheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _reloadEnv,
+                    icon: const Icon(Icons.refresh, size: 16),
+                    label: const Text('重载环境变量'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _reloadMcp,
+                    icon: const Icon(Icons.sync, size: 16),
+                    label: const Text('重载 MCP 配置'),
+                  ),
+                  FilledButton.icon(
+                    onPressed: _busy ? null : _setConfig,
+                    icon: const Icon(Icons.edit_outlined, size: 16),
+                    label: const Text('设置配置项'),
+                  ),
+                ],
+              ),
+              if (_busy) ...[
+                const SizedBox(height: 8),
+                const LinearProgressIndicator(),
+              ],
+            ],
+          ),
+        ),
+        if (_output != null) _MessageBox(_output!, error: _failed),
+      ],
+    );
   }
 }
 
@@ -1776,6 +1959,15 @@ const List<_Probe> _probes = [
   _Probe(id: 'plugins', title: '插件列表', method: 'plugins.list', icon: Icons.add_box_outlined),
   _Probe(id: 'mcp-status', title: 'MCP 运行状态', method: 'mcp.servers.status', icon: Icons.extension_outlined),
   _Probe(id: 'subagent-roster', title: '子代理名册', method: 'subagent.roster', icon: Icons.account_tree_outlined),
+  _Probe(id: 'vault-list', title: '凭证库条目', method: 'vault.list', icon: Icons.lock_outline),
+  _Probe(id: 'insights', title: '使用洞察', method: 'insights.get', icon: Icons.insights_outlined),
+  _Probe(
+    id: 'browser',
+    title: '浏览器连接状态',
+    method: 'browser.manage',
+    icon: Icons.public,
+    params: {'action': 'status'},
+  ),
 ];
 
 class _ProbesSection extends StatefulWidget {

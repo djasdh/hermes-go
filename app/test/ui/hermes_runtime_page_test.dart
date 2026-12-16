@@ -162,6 +162,20 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
         return {'status': 'ok', 'subagent_id': p['subagent_id'], 'text': p['text']};
       case 'subagent.interrupt':
         return {'found': true, 'subagent_id': p['subagent_id']};
+      case 'subagent.tail':
+        return {'subagent_id': p['subagent_id'], 'available': true, 'text': 'running tests...', 'truncated': false};
+      case 'session.worktrees':
+        return {
+          'worktrees': [
+            {'path': '/root/workspace/.worktrees/feature-a', 'branch': 'feature-a'},
+          ],
+        };
+      case 'config.set':
+        return {'key': p['key'], 'value': p['value'], 'scope': 'global'};
+      case 'reload.env':
+        return {'updated': ['DEEPSEEK_API_KEY']};
+      case 'reload.mcp':
+        return {'status': 'ok', 'message': '1 server reloaded'};
       case 'session.branch':
         return {
           'session_id': 'runtime-2',
@@ -357,7 +371,23 @@ void main() {
     });
     await _clearSnack(tester);
 
+    final worktreeCalls = client.calls.where((c) => c.method == 'session.worktrees');
+    expect(worktreeCalls, isNotEmpty);
+    expect(worktreeCalls.every((c) => c.params['session_id'] == 'runtime-1'), isTrue);
+    await _scrollTo(tester, find.textContaining('feature-a'));
+    expect(find.textContaining('feature-a'), findsOneWidget);
+
     await _scrollTo(tester, find.text('sub-1'));
+    await tester.tap(find.widgetWithText(TextButton, '日志'));
+    await tester.pumpAndSettle();
+    expect(client.calls.where((c) => c.method == 'subagent.tail').single.params, {
+      'session_id': 'runtime-1',
+      'subagent_id': 'sub-1',
+    });
+    expect(find.textContaining('running tests...'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, '关闭'));
+    await tester.pumpAndSettle();
+
     await tester.tap(find.widgetWithText(TextButton, '引导'));
     await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextField, '指令 *'), '加快进度');
@@ -378,6 +408,38 @@ void main() {
       'session_id': 'runtime-1',
       'subagent_id': 'sub-1',
     });
+  });
+
+  testWidgets('maintenance section reloads env/MCP and sets typed config values', (tester) async {
+    final client = _FakeRuntimeClient();
+    addTearDown(client.close);
+    await _pumpPanel(tester, client, sessionId: 'runtime-1');
+
+    await _scrollTo(tester, find.text('配置与维护'));
+    await tester.tap(find.widgetWithText(OutlinedButton, '重载环境变量'));
+    await tester.pumpAndSettle();
+    expect(client.calls.where((c) => c.method == 'reload.env').single.params, const <String, Object?>{});
+    expect(find.textContaining('已重载环境变量：DEEPSEEK_API_KEY'), findsOneWidget);
+    await _clearSnack(tester);
+
+    await tester.tap(find.widgetWithText(OutlinedButton, '重载 MCP 配置'));
+    await tester.pumpAndSettle();
+    expect(client.calls.where((c) => c.method == 'reload.mcp').single.params, const <String, Object?>{});
+    expect(find.textContaining('1 server reloaded'), findsOneWidget);
+    await _clearSnack(tester);
+
+    await tester.tap(find.widgetWithText(FilledButton, '设置配置项'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, '配置键 *'), 'agent.max_turns');
+    await tester.enterText(find.widgetWithText(TextField, '值 *'), '25');
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await tester.pumpAndSettle();
+    expect(client.calls.where((c) => c.method == 'config.set').single.params, {
+      'key': 'agent.max_turns',
+      'value': 25,
+    });
+    expect(find.textContaining('已更新配置 agent.max_turns'), findsOneWidget);
+    await _clearSnack(tester);
   });
 
   testWidgets('session section shows a hint when there is no active session', (tester) async {
