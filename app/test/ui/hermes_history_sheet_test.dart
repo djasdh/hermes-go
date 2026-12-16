@@ -206,6 +206,15 @@ class _HistoryGateway {
         final snapshot = snapshots[id];
         if (snapshot == null) return <Object?, Object?>{};
         return Map<Object?, Object?>.from(snapshot);
+      case 'session.create':
+        return {
+          'session_id': 'runtime-new',
+          'stored_session_id': 'stored-new',
+          'revision': 0,
+          'execution_generation': 0,
+          'subscription_id': 'sub-new',
+          'info': {'title': null, 'model': 'deepseek-chat', 'provider': 'deepseek', 'approval_mode': 'smart'},
+        };
       case 'session.mutate':
         final operation = params['operation'] as String? ?? '';
         final sessionId = params['session_id'] as String? ?? '';
@@ -219,6 +228,15 @@ class _HistoryGateway {
             'execution_generation': generation,
             'operation': 'rename',
             'title': payload['title'] ?? '',
+          };
+        }
+        if (operation == 'sidebar') {
+          return {
+            'session_id': sessionId,
+            'revision': revision,
+            'execution_generation': generation,
+            'operation': 'sidebar',
+            ...payload,
           };
         }
         if (operation == 'delete') {
@@ -235,6 +253,11 @@ class _HistoryGateway {
           'revision': revision,
           'execution_generation': generation,
           'operation': operation,
+        };
+      case 'session.title':
+        return {
+          'title': params['title'] ?? '',
+          'session_key': params['session_id'] ?? '',
         };
       case 'session.detach':
         return {'ok': true};
@@ -384,13 +407,11 @@ void main() {
     await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
 
-    final mutate = client.gatewayParamsFor('session.mutate');
-    expect(mutate, hasLength(1));
-    expect(mutate.single['session_id'], 'runtime-1');
-    expect(mutate.single['operation'], 'rename');
-    expect(mutate.single['expected_revision'], 3);
-    expect(mutate.single.containsKey('expected_generation'), isFalse);
-    expect(mutate.single['payload'], equals({'title': '新标题'}));
+    final rename = client.gatewayParamsFor('session.title');
+    expect(rename, hasLength(1));
+    expect(rename.single['session_id'], 'runtime-1');
+    expect(rename.single['title'], '新标题');
+    expect(client.gatewayParamsFor('session.mutate'), isEmpty);
     expect(controller.sessions.first.title, '新标题');
     expect(find.text('新标题'), findsOneWidget);
     expect(find.text('历史会话 A'), findsNothing);
@@ -440,5 +461,76 @@ void main() {
     expect(mutate.single['payload'], equals(<String, Object?>{}));
     expect(controller.sessions.map((session) => session.id), ['stored-1']);
     expect(find.text('历史会话 B'), findsNothing);
+  });
+
+  testWidgets('provisional draft row is shown and renamed via session.title', (tester) async {
+    final setup = await _setUpHistory();
+    final client = setup.client;
+    final controller = setup.controller;
+    addTearDown(() async {
+      controller.dispose();
+      await client.close();
+    });
+
+    expect(controller.hasProvisionalSession, isTrue);
+    await _pumpPanel(tester, controller);
+    expect(find.byKey(const ValueKey<String>('hermes-provisional-session')), findsOneWidget);
+    expect(find.text('新会话'), findsOneWidget);
+    expect(find.text('尚未发送消息'), findsOneWidget);
+
+    final menu = find.descendant(
+      of: find.byKey(const ValueKey<String>('hermes-provisional-session')),
+      matching: find.byIcon(Icons.more_vert),
+    );
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('重命名'));
+    await tester.pumpAndSettle();
+    final dialogField = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
+    await tester.enterText(dialogField, '草稿标题');
+    await tester.pump();
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+
+    final titleCalls = client.gatewayParamsFor('session.title');
+    expect(titleCalls, hasLength(1), reason: '$titleCalls');
+    expect(titleCalls.single, {'session_id': 'runtime-new', 'title': '草稿标题'});
+    expect(controller.hasProvisionalSession, isFalse);
+    expect(controller.sessionTitle, '草稿标题');
+    expect(controller.sessions.firstWhere((row) => row.id == 'stored-new').title, '草稿标题');
+    expect(find.byKey(const ValueKey<String>('hermes-provisional-session')), findsNothing);
+    expect(find.text('草稿标题'), findsOneWidget);
+    expect(find.text('当前'), findsOneWidget);
+  });
+
+  testWidgets('pin menu action sends sidebar mutation and updates the row', (tester) async {
+    final setup = await _setUpHistory();
+    final client = setup.client;
+    final controller = setup.controller;
+    addTearDown(() async {
+      controller.dispose();
+      await client.close();
+    });
+
+    await controller.loadSessions();
+    await _pumpPanel(tester, controller);
+    client.calls.clear();
+
+    await tester.ensureVisible(find.text('历史会话 B'));
+    await tester.tap(_rowMenu('stored-2'));
+    await tester.pumpAndSettle();
+    expect(find.text('置顶'), findsOneWidget);
+    await tester.tap(find.text('置顶'));
+    await tester.pumpAndSettle();
+
+    final mutate = client.gatewayParamsFor('session.mutate').single;
+    expect(mutate['session_id'], 'stored-2');
+    expect(mutate['operation'], 'sidebar');
+    expect(mutate['payload'], equals({'pinned': true}));
+    expect(mutate.containsKey('expected_generation'), isFalse);
+    final row = controller.sessions.firstWhere((item) => item.id == 'stored-2');
+    expect(row.pinned, isTrue);
+    expect(controller.sessions.first.pinned, isTrue);
+    expect(find.byTooltip('已置顶'), findsNWidgets(2));
   });
 }

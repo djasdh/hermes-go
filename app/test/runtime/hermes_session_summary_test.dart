@@ -316,6 +316,69 @@ void main() {
     });
   });
 
+  group('matchesPickerQuery', () {
+    test('matches title substrings case-insensitively and id fields', () {
+      final summary = HermesSessionSummary.fromMap({
+        'id': 'row-alpha',
+        'session_id': 'sess-beta',
+        'resolved_id': 'resolved-gamma',
+        'root_title': 'Root Delta',
+        'title': 'Fix Build Pipeline',
+        'preview': 'Discussed caching layers',
+        'source': 'telegram',
+        'model': 'claude-sonnet',
+        'cwd': '/Users/dev/project',
+        'git_branch': 'feature/cache',
+      });
+
+      expect(summary.matchesPickerQuery(''), isTrue);
+      expect(summary.matchesPickerQuery('   '), isTrue);
+      expect(summary.matchesPickerQuery('build'), isTrue);
+      expect(summary.matchesPickerQuery('BUILD PIPELINE'), isTrue);
+      expect(summary.matchesPickerQuery('ROW-ALPHA'), isTrue);
+      expect(summary.matchesPickerQuery('sess-beta'), isTrue);
+      expect(summary.matchesPickerQuery('RESOLVED-GAMMA'), isTrue);
+      expect(summary.matchesPickerQuery('root delta'), isTrue);
+    });
+
+    test('matches punctuation-compacted titles', () {
+      const abc = HermesSessionSummary(id: 'row-1', sessionId: 'row-1', title: 'abc');
+      expect(abc.matchesPickerQuery('ab-c'), isTrue);
+      expect(abc.matchesPickerQuery('A_B'), isTrue);
+      expect(abc.matchesPickerQuery('a b'), isTrue);
+      expect(abc.matchesPickerQuery('a.b'), isTrue);
+
+      const punctuated = HermesSessionSummary(
+        id: 'row-2',
+        sessionId: 'row-2',
+        title: 'Fix_Build.Pipeline-Now',
+      );
+      expect(punctuated.matchesPickerQuery('fixbuild'), isTrue);
+      expect(punctuated.matchesPickerQuery('build-pipeline'), isTrue);
+    });
+
+    test('does not match preview, source, model, cwd or git_branch', () {
+      final summary = HermesSessionSummary.fromMap({
+        'id': 'row-9',
+        'session_id': 'sess-9',
+        'resolved_id': 'root-9',
+        'title': 'Neutral Title',
+        'preview': 'hidden previewword',
+        'source': 'telegram',
+        'model': 'claude-sonnet',
+        'cwd': '/Users/dev/secretproj',
+        'git_branch': 'feature/secretbranch',
+      });
+
+      expect(summary.matchesPickerQuery('previewword'), isFalse);
+      expect(summary.matchesPickerQuery('telegram'), isFalse);
+      expect(summary.matchesPickerQuery('claude'), isFalse);
+      expect(summary.matchesPickerQuery('/Users/dev'), isFalse);
+      expect(summary.matchesPickerQuery('secretproj'), isFalse);
+      expect(summary.matchesPickerQuery('secretbranch'), isFalse);
+    });
+  });
+
   group('copyWith', () {
     const original = HermesSessionSummary(
       id: 'row-1',

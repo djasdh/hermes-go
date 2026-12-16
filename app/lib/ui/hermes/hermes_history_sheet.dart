@@ -45,6 +45,7 @@ class _HermesHistoryPanelState extends State<HermesHistoryPanel> {
   Timer? _debounce;
   String _query = '';
   String? _busyId;
+  static const _provisionalBusyId = '__provisional__';
 
   @override
   void initState() {
@@ -145,6 +146,39 @@ class _HermesHistoryPanelState extends State<HermesHistoryPanel> {
     setState(() => _busyId = row.targetId);
     try {
       await controller.renameSession(row.targetId, title);
+    } catch (_) {
+      // The controller reports failures through sessionActionError.
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
+  }
+
+  Future<void> _renameProvisional() async {
+    final controller = widget.controller;
+    if (controller.sessionBusy) return;
+    final currentTitle = controller.provisionalTitle;
+    final title = await showDialog<String>(
+      context: context,
+      builder: (_) => _RenameSessionDialog(initialTitle: currentTitle == '新会话' ? '' : currentTitle),
+    );
+    if (title == null || !mounted) return;
+    if (controller.sessionBusy) return;
+    setState(() => _busyId = _provisionalBusyId);
+    try {
+      await controller.renameProvisionalSession(title);
+    } catch (_) {
+      // The controller reports failures through sessionActionError.
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
+  }
+
+  Future<void> _togglePin(HermesSessionSummary row) async {
+    final controller = widget.controller;
+    if (controller.sessionBusy) return;
+    setState(() => _busyId = row.targetId);
+    try {
+      await controller.setSessionPinned(row.targetId, !row.pinned);
     } catch (_) {
       // The controller reports failures through sessionActionError.
     } finally {
@@ -339,7 +373,7 @@ class _HermesHistoryPanelState extends State<HermesHistoryPanel> {
             ),
           ),
         Expanded(
-          child: rows.isEmpty
+          child: rows.isEmpty && !controller.hasProvisionalSession
               ? _buildEmpty(context, controller, query: query, error: listError)
               : _buildList(controller),
         ),
@@ -423,8 +457,10 @@ class _HermesHistoryPanelState extends State<HermesHistoryPanel> {
 
   Widget _buildList(HermesChatController controller) {
     final rows = controller.sessions;
+    final showProvisional = controller.hasProvisionalSession;
     final hasMore = controller.sessionsNextCursor != null && !controller.sessionsLoading;
-    final itemCount = 1 + rows.length + (hasMore ? 1 : 0);
+    final headerCount = showProvisional ? 2 : 1;
+    final itemCount = headerCount + rows.length + (hasMore ? 1 : 0);
     return ListView.builder(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
       itemCount: itemCount,
@@ -435,7 +471,20 @@ class _HermesHistoryPanelState extends State<HermesHistoryPanel> {
             child: _NewConversationTile(busy: controller.sessionBusy, onTap: _startNewConversation),
           );
         }
-        final rowIndex = index - 1;
+        if (showProvisional && index == 1) {
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _ProvisionalSessionCard(
+              key: const ValueKey<String>('hermes-provisional-session'),
+              title: controller.provisionalTitle,
+              busy: controller.sessionBusy,
+              showSpinner: _busyId == _provisionalBusyId,
+              onTap: () => unawaited(Navigator.of(context).maybePop()),
+              onRename: () => unawaited(_renameProvisional()),
+            ),
+          );
+        }
+        final rowIndex = index - headerCount;
         if (rowIndex < rows.length) {
           final row = rows[rowIndex];
           return Padding(
@@ -449,6 +498,7 @@ class _HermesHistoryPanelState extends State<HermesHistoryPanel> {
               showSpinner: _busyId == row.targetId,
               onTap: () => unawaited(_resume(row)),
               onRename: () => unawaited(_rename(row)),
+              onTogglePin: () => unawaited(_togglePin(row)),
               onDelete: () => unawaited(_delete(row)),
             ),
           );
@@ -592,6 +642,7 @@ class _SessionCard extends StatelessWidget {
     required this.showSpinner,
     required this.onTap,
     required this.onRename,
+    required this.onTogglePin,
     required this.onDelete,
   });
 
@@ -602,6 +653,7 @@ class _SessionCard extends StatelessWidget {
   final bool showSpinner;
   final VoidCallback onTap;
   final VoidCallback onRename;
+  final VoidCallback onTogglePin;
   final VoidCallback onDelete;
 
   String _metaLabel() {
@@ -730,6 +782,8 @@ class _SessionCard extends StatelessWidget {
                   if (busy) return;
                   if (value == 'rename') {
                     onRename();
+                  } else if (value == 'pin') {
+                    onTogglePin();
                   } else if (value == 'delete') {
                     onDelete();
                   }
@@ -743,6 +797,17 @@ class _SessionCard extends StatelessWidget {
                     ),
                   ),
                   PopupMenuItem<String>(
+                    value: 'pin',
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(session.pinned ? Icons.push_pin : Icons.push_pin_outlined, size: 18),
+                        const SizedBox(width: 8),
+                        Text(session.pinned ? '取消置顶' : '置顶'),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem<String>(
                     value: 'delete',
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -751,6 +816,110 @@ class _SessionCard extends StatelessWidget {
                         const SizedBox(width: 8),
                         Text('删除', style: TextStyle(color: scheme.error)),
                       ],
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ProvisionalSessionCard extends StatelessWidget {
+  const _ProvisionalSessionCard({
+    super.key,
+    required this.title,
+    required this.busy,
+    required this.showSpinner,
+    required this.onTap,
+    required this.onRename,
+  });
+
+  final String title;
+  final bool busy;
+  final bool showSpinner;
+  final VoidCallback onTap;
+  final VoidCallback onRename;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.primaryContainer.withValues(alpha: 0.4),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: scheme.primary, width: 1.2),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: busy ? null : onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(color: scheme.primaryContainer, shape: BoxShape.circle),
+                child: Icon(Icons.chat_bubble_outline, size: 20, color: scheme.onPrimaryContainer),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        _SessionBadge(
+                          label: '当前',
+                          background: scheme.primaryContainer,
+                          foreground: scheme.onPrimaryContainer,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '尚未发送消息',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 2),
+              if (showSpinner)
+                const Padding(
+                  padding: EdgeInsets.only(left: 4),
+                  child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                ),
+              PopupMenuButton<String>(
+                tooltip: '更多操作',
+                enabled: !busy,
+                icon: Icon(Icons.more_vert, color: scheme.onSurfaceVariant),
+                onSelected: (value) {
+                  if (busy) return;
+                  if (value == 'rename') onRename();
+                },
+                itemBuilder: (menuContext) => const [
+                  PopupMenuItem<String>(
+                    value: 'rename',
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [Icon(Icons.edit_outlined, size: 18), SizedBox(width: 8), Text('重命名')],
                     ),
                   ),
                 ],

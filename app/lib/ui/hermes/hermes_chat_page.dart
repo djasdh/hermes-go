@@ -10,6 +10,7 @@ import 'hermes_history_sheet.dart';
 import 'hermes_markdown.dart';
 import 'hermes_model_sheet.dart';
 import 'hermes_pending_images.dart';
+import 'hermes_queued_prompts.dart';
 import 'hermes_settings_sheet.dart';
 
 class HermesChatPage extends StatefulWidget {
@@ -78,7 +79,7 @@ class _HermesChatPageState extends State<HermesChatPage> {
   }
 
   Future<void> _send() async {
-    if (_controller.turnRunning || _controller.commandRunning || _controller.sessionBusy || _controller.starting) {
+    if (_controller.commandRunning || _controller.sessionBusy || _controller.starting) {
       return;
     }
     final text = _composer.text;
@@ -90,6 +91,13 @@ class _HermesChatPageState extends State<HermesChatPage> {
       if (mounted) setState(() {});
       _showSnackBar('命令请从命令面板运行，不需要手动输入 /');
       await showHermesCommandSheet(context, _controller, initialQuery: token);
+      return;
+    }
+    if (_controller.turnRunning) {
+      if (_controller.status.canonical == false) return;
+      _composer.clear();
+      if (mounted) setState(() {});
+      await _controller.queueMessage(text);
       return;
     }
     _composer.clear();
@@ -164,6 +172,11 @@ class _HermesChatPageState extends State<HermesChatPage> {
         final busy = _controller.turnRunning || _controller.starting;
         final slashTyped = _composer.text.trimLeft().startsWith('/');
         final autoApprove = _controller.autoApproveActive;
+        final canQueue =
+            _controller.turnRunning &&
+            _controller.status.canonical != false &&
+            !_controller.sessionBusy &&
+            (_composer.text.trim().isNotEmpty || _controller.pendingImages.isNotEmpty);
         return SafeArea(
           child: Column(
             children: [
@@ -348,6 +361,11 @@ class _HermesChatPageState extends State<HermesChatPage> {
                     ],
                   ),
                 ),
+              if (_controller.queuedPrompts.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+                  child: HermesQueuedPromptsStrip(controller: _controller),
+                ),
               if (_controller.pendingImages.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
@@ -388,6 +406,14 @@ class _HermesChatPageState extends State<HermesChatPage> {
                         ),
                       ),
                     ),
+                    if (canQueue) ...[
+                      const SizedBox(width: 6),
+                      IconButton.filledTonal(
+                        tooltip: '排队发送',
+                        onPressed: () => unawaited(_send()),
+                        icon: const Icon(Icons.schedule_send),
+                      ),
+                    ],
                     const SizedBox(width: 6),
                     IconButton.filled(
                       tooltip: busy && _controller.turnRunning ? '停止任务' : '发送',
@@ -452,6 +478,7 @@ class _HermesChatPageState extends State<HermesChatPage> {
     switch (message.role) {
       case HermesChatRole.user:
         final hasText = message.text.trim().isNotEmpty;
+        final hasBadges = message.imageCount > 0 || message.queued;
         return Align(
           alignment: Alignment.centerRight,
           child: Container(
@@ -462,26 +489,50 @@ class _HermesChatPageState extends State<HermesChatPage> {
               crossAxisAlignment: CrossAxisAlignment.end,
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (message.imageCount > 0)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: scheme.primary.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.image_outlined, size: 15, color: scheme.onPrimaryContainer),
-                        const SizedBox(width: 4),
-                        Text(
-                          message.imageCount == 1 ? '图片' : '图片 × ${message.imageCount}',
-                          style: TextStyle(fontSize: 12, color: scheme.onPrimaryContainer),
+                if (hasBadges)
+                  Wrap(
+                    spacing: 4,
+                    runSpacing: 4,
+                    alignment: WrapAlignment.end,
+                    children: [
+                      if (message.imageCount > 0)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: scheme.primary.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.image_outlined, size: 15, color: scheme.onPrimaryContainer),
+                              const SizedBox(width: 4),
+                              Text(
+                                message.imageCount == 1 ? '图片' : '图片 × ${message.imageCount}',
+                                style: TextStyle(fontSize: 12, color: scheme.onPrimaryContainer),
+                              ),
+                            ],
+                          ),
                         ),
-                      ],
-                    ),
+                      if (message.queued)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: scheme.tertiaryContainer,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.schedule_send, size: 15, color: scheme.onTertiaryContainer),
+                              const SizedBox(width: 4),
+                              Text('排队中', style: TextStyle(fontSize: 12, color: scheme.onTertiaryContainer)),
+                            ],
+                          ),
+                        ),
+                    ],
                   ),
-                if (message.imageCount > 0 && hasText) const SizedBox(height: 6),
+                if (hasBadges && hasText) const SizedBox(height: 6),
                 if (hasText) SelectableText(message.text),
               ],
             ),

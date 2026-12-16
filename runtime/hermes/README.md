@@ -481,10 +481,54 @@ archiveBytes 117,433,404，sha256
   Hermes 返回的 transcript 文本（含 `[Image attached at: ...]` 路径提示）。真机
   实测 `deepseek-flash` 能正确识别上传的几何测试图内容。
 
+### 会话同步、置顶与排队消息（2026-12-17）
+
+继续借鉴 Desktop 的会话控制逻辑：
+
+- **`session.updated` 事件同步**：`_handleGatewayEvent` 在按当前会话过滤事件之前
+  先处理全局 `session.updated`，对当前会话单调采纳 revision（旧 receipt 不回退
+  标题/版本），并同步历史列表中对应会话的标题、置顶状态；`delete`/`archived`/
+  `hidden` 结果会移除本地行。`session.title` 仍作为当前会话重命名首选 RPC，
+  失败时回退到 `session.mutate operation=rename`。
+- **置顶（`session.mutate operation=sidebar`）**：当前会话直接提交
+  `{pinned: bool}`（仅 revision fence，无 generation fence）；非当前 stored 行
+  走 `session.resume → session.mutate(sidebar) → session.detach`。控制器把置顶行
+  稳定排序到列表前面，历史卡片菜单提供「置顶 / 取消置顶」。网关同样支持
+  `sidebar` 的 unread/archived/hidden 字段，但 canonical `session.list` picker
+  暂不返回归档/未读列表，移动端暂只暴露置顶。
+- **临时草稿会话**：尚无服务端会话时 `hasProvisionalSession` 为真，历史面板在
+  「新建会话」下方显示「新会话 · 当前 · 尚未发送消息」草稿行（设备重启/首次安装
+  无历史时也会出现）；草稿行可重命名，`renameProvisionalSession` 先
+  `session.create` 再调用 `session.title` 即时落库并插入当前列表行，避免空会话
+  无法命名。
+- **运行中排队消息**：canonical 会话在 `turnRunning` 时发送改为
+  `prompt.submit {queued: true}`（支持同时携带图片 `attachments`），对话页在
+  运行中且输入框有内容/待发送图片时显示「排队发送」按钮，键盘发送同样走排队；
+  排队消息以「排队中」用户气泡和输入框上方的排队条展示，可点 `×` 调用
+  `prompt.cancel {session_id, admission_id}` 取消。`session.info` 的 `pending`
+  队列增量会同步排队状态并通过 `prompt.receipt` 对账被移除的 admission
+  （取消则移除气泡，开始/完成则转为普通消息）；`session.resume` 快照中的
+  `pending` 也会还原为排队气泡。新建会话前会 best-effort 取消当前会话排队项
+  再 interrupt；旧网关（`canonical == false`）保持运行中不可发送。
+- **搜索口径与坏 cursor 恢复**：live 行改用 `matchesPickerQuery`，与 canonical
+  stored picker 一致：只匹配标题/ID，并支持去除 `-_. ` 标点后的标题匹配，不再
+  用 preview/source/model/cwd 等本地字段产生与 stored 行不一致的结果；`loadMore`
+  遇到失效 cursor（`invalid_params` 指向 cursor 等）会自动清空 cursor 并重载第一页。
+
 ### 验证记录
 
 - `flutter analyze --no-pub`：无问题。
-- 全量 Flutter 测试：**751 项全部通过**。图片上传相关新增 9 项：
+- 全量 Flutter 测试：**772 项全部通过**。本轮新增/更新 21 项：
+  - `test/runtime/hermes_advanced_history_test.dart` 14 项：picker 搜索口径、
+    失效 cursor 自动重载、置顶排序与 `sidebar` 变更、`session.updated` 跨会话
+    更新与当前 revision 单调采纳、临时草稿与 `session.title` 重命名/回退、运行中
+    排队提交/取消/回执对账/快照恢复/带图排队；
+  - `test/runtime/hermes_session_summary_test.dart` +3 项：`matchesPickerQuery`；
+  - `test/ui/hermes_history_sheet_test.dart` 7 项：新增临时草稿行重命名与置顶菜单；
+  - `test/ui/hermes_queued_prompts_test.dart` 1 项：排队条渲染与取消；
+  - `test/runtime/hermes_history_test.dart` +1 项：当前会话优先 `session.title`
+    及不支持时回退 `session.mutate rename`。
+- 图片上传相关 9 项：
   - `test/runtime/hermes_image_attach_test.dart` 8 项：图片格式/大小/数量校验与
     文件名规范化、移除待发送图片、canonical `image.attach_bytes` → `prompt.submit`
     附件顺序与参数、仅图片发送的兜底提示、旧网关不传 `attachments`、附加失败
@@ -495,7 +539,7 @@ archiveBytes 117,433,404，sha256
   - `test/runtime/hermes_session_summary_test.dart` 15 项：canonical/legacy 会话行解析、显示标题/预览、来源映射（含 `local` → 本机）、时间戳秒/毫秒兼容、搜索匹配（含映射后的来源标签）、`copyWith`；
   - `test/ui/hermes_history_sheet_test.dart` 5 项：列表渲染与「当前」徽标、搜索防抖、点击恢复、菜单重命名、删除确认。
 - 既有验证覆盖仍通过：模型/命令/审批解析、`session.mutate` + `profiles.configure` 默认模型流程、Key 不泄露、审批队列与对账、`/new` 旧事件隔离、命令结果/prefill、相同连接保存不丢会话、YOLO 无 scope 等。
-- Android debug（arm64）构建成功：build `2026121700`（versionCode `12170006`），产物
+- Android debug（arm64）构建成功：build `2026121700`（versionCode `12170041`），产物
   `app/build/app/outputs/flutter-apk/app-arm64-debug.apk`。
 - Windows Hermes v1.0.4 Webapp 探针验证了 `model.options`、`session.mutate`
   `model`/`rename`/`compress preview`、`profiles.configure`、`commands.catalog`、
@@ -522,5 +566,17 @@ archiveBytes 117,433,404，sha256
     回复；
   - 图片 + 文字（`Describe image please`）发送成功，用户气泡显示「图片」徽标，
     助手同样准确识别图片并回复；测试临时会话已删除并恢复「友好问候」。
+- 真机回归（OPPO PKB110 断开后改用全新安装的 Xiaomi Mi 10 Pro，Android 13，
+  build `2026121700`，本机模式）：
+  - 首次启动完成 rootfs 安装并连接「本机 Hermes · 已连接」；无历史会话时打开
+    历史面板显示临时草稿行「新会话 · 当前 · 尚未发送消息」；
+  - 通过草稿行菜单重命名为 `draft_title_ok`，`session.title` 成功即时落库，
+    面板刷新为「draft_title_ok · 当前 · 刚刚 · App」；
+  - 卡片菜单「置顶」调用 `session.mutate sidebar` 成功，行内出现置顶图标，菜单
+    切换为「取消置顶」，再次点击可取消；
+  - 删除当前会话后历史面板重新回到临时草稿行「新会话」；
+  - Mi 10 Pro 为全新安装且未配置 AI 提供方，发送消息会直接返回未连接模型提示，
+    因此运行中排队/取消交互未在该机实际触发（已由运行时单元测试覆盖）；测试
+    会话已删除，应用停留在干净的临时草稿状态。
 
 

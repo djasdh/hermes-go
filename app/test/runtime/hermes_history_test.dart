@@ -582,7 +582,7 @@ void main() {
       expect(controller.messages.any((message) => message.text.contains('新输出')), isTrue);
     });
 
-    test('renameSession uses canonical rename without generation fence for current session', () async {
+    test('renameSession uses session.title RPC for the current session', () async {
       await setUpController();
       client.onGateway = (method, params) async {
         if (method == 'session.list') {
@@ -596,15 +596,10 @@ void main() {
           expect(params['session_id'], 'stored-1');
           return _snapshot(messages: const [], prompts: const []);
         }
-        if (method == 'session.mutate') {
-          return {
-            'session_id': 'runtime-1',
-            'stored_session_id': 'stored-1',
-            'revision': 8,
-            'execution_generation': 3,
-            'operation': 'rename',
-            'title': '新标题',
-          };
+        if (method == 'session.title') {
+          expect(params['session_id'], 'runtime-1');
+          expect(params['title'], '新标题');
+          return {'title': '新标题', 'session_key': 'stored-1'};
         }
         return _defaultGateway(method, params);
       };
@@ -618,18 +613,58 @@ void main() {
       final renamed = await controller.renameSession('stored-1', '新标题');
 
       expect(renamed, isTrue);
-      final requests = client.gatewayParamsFor('session.mutate');
+      final requests = client.gatewayParamsFor('session.title');
       expect(requests, hasLength(1));
-      final params = requests.single;
-      expect(params['session_id'], 'runtime-1');
-      expect(params['request_id'], isA<String>());
-      expect((params['request_id'] as String).isNotEmpty, isTrue);
-      expect(params['expected_revision'], 7);
-      expect(params.containsKey('expected_generation'), isFalse);
-      expect(params['operation'], 'rename');
-      expect(params['payload'], equals({'title': '新标题'}));
+      expect(requests.single, equals({'session_id': 'runtime-1', 'title': '新标题'}));
+      expect(client.gatewayParamsFor('session.mutate'), isEmpty);
       expect(controller.sessionTitle, '新标题');
       expect(controller.sessions.single.title, '新标题');
+    });
+
+    test('renameSession falls back to session.mutate rename when session.title is unsupported', () async {
+      await setUpController();
+      client.onGateway = (method, params) async {
+        if (method == 'session.list') {
+          return {
+            'sessions': [_row('stored-1', title: '历史会话 A', preview: '预览文本')],
+            'scope': 'stored',
+            'next_cursor': null,
+          };
+        }
+        if (method == 'session.resume') {
+          return _snapshot(messages: const [], prompts: const []);
+        }
+        if (method == 'session.title') {
+          throw const HermesRuntimeException('GATEWAY_RPC_ERROR', 'method not found', {
+            'rpcCode': -32601,
+            'rpcData': {'reason': 'method_not_found'},
+          });
+        }
+        if (method == 'session.mutate') {
+          return {
+            'session_id': 'runtime-1',
+            'revision': 8,
+            'execution_generation': 3,
+            'operation': 'rename',
+            'title': '新标题',
+          };
+        }
+        return _defaultGateway(method, params);
+      };
+
+      await controller.loadSessions();
+      expect(await controller.resumeSession('stored-1'), isTrue);
+      client.calls.clear();
+
+      expect(await controller.renameSession('stored-1', '新标题'), isTrue);
+      expect(client.gatewayParamsFor('session.title'), hasLength(1));
+      final mutate = client.gatewayParamsFor('session.mutate').single;
+      expect(mutate['session_id'], 'runtime-1');
+      expect(mutate['operation'], 'rename');
+      expect(mutate['expected_revision'], 7);
+      expect(mutate.containsKey('expected_generation'), isFalse);
+      expect(mutate['payload'], equals({'title': '新标题'}));
+      expect(controller.sessionTitle, '新标题');
     });
 
     test('renameSession attaches, mutates and detaches for non-current stored session', () async {

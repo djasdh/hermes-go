@@ -3089,11 +3089,12 @@ class HermesChatController extends ChangeNotifier {
 
     if (matchesCurrent && !removed) {
       final currentRevision = _sessionRevision;
-      final adopt = revision == null || currentRevision == null || revision >= currentRevision;
-      if (adopt) {
-        _applySessionPayload(payload);
-        if (revision != null) _sessionRevision = revision;
+      if (revision != null && currentRevision != null && revision < currentRevision) {
+        // A replayed older receipt must never rewind the current session.
+        return;
       }
+      _applySessionPayload(payload);
+      if (revision != null) _sessionRevision = revision;
       if (title != null) _sessionTitle = title;
     }
 
