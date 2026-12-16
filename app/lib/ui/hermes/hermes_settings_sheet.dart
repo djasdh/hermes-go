@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../runtime/hermes_chat_controller.dart';
+import '../../runtime/hermes_runtime_api.dart';
 import 'hermes_connection_sheet.dart';
 import 'hermes_model_sheet.dart';
+import 'hermes_runtime_page.dart';
 
 /// Unified settings sheet: connection, model/API key, and approvals.
 Future<void> showHermesSettingsSheet(BuildContext context, HermesChatController controller, {int initialTab = 0}) {
@@ -38,8 +40,8 @@ class _SettingsSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return DefaultTabController(
-      length: 3,
-      initialIndex: initialTab.clamp(0, 2),
+      length: 4,
+      initialIndex: initialTab.clamp(0, 3),
       child: Column(
         children: [
           Padding(
@@ -60,6 +62,7 @@ class _SettingsSheet extends StatelessWidget {
               Tab(icon: Icon(Icons.link, size: 20), text: '连接'),
               Tab(icon: Icon(Icons.memory, size: 20), text: '模型'),
               Tab(icon: Icon(Icons.shield_outlined, size: 20), text: '授权'),
+              Tab(icon: Icon(Icons.widgets_outlined, size: 20), text: '运行时'),
             ],
           ),
           Expanded(
@@ -68,10 +71,35 @@ class _SettingsSheet extends StatelessWidget {
                 HermesConnectionPanel(controller: controller),
                 HermesModelPanel(controller: controller),
                 _ApprovalPanel(controller: controller),
+                _RuntimePanelHost(controller: controller),
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _RuntimePanelHost extends StatefulWidget {
+  const _RuntimePanelHost({required this.controller});
+
+  final HermesChatController controller;
+
+  @override
+  State<_RuntimePanelHost> createState() => _RuntimePanelHostState();
+}
+
+class _RuntimePanelHostState extends State<_RuntimePanelHost> {
+  late final HermesRuntimeApi _api = HermesRuntimeApi();
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: widget.controller,
+      builder: (context, _) => HermesRuntimePanel(
+        api: _api,
+        sessionId: widget.controller.sessionId ?? widget.controller.storedSessionId,
       ),
     );
   }

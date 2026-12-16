@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../phone/phone_channel.dart';
 import 'hermes_connection_config.dart';
 import 'hermes_control_models.dart';
+import 'hermes_gateway_client.dart';
 import 'hermes_runtime_client.dart';
 
 enum HermesChatRole { user, assistant, tool, error, notice, command }
@@ -198,6 +199,7 @@ class HermesChatController extends ChangeNotifier {
   };
 
   final HermesRuntimeClient _client;
+  late final HermesGatewayClient _gateway = HermesGatewayClient(client: _client);
   final PhoneChannel _phone;
   final List<HermesChatMessage> messages = [];
   final List<HermesPendingPrompt> _pendingPrompts = [];
@@ -912,7 +914,7 @@ class HermesChatController extends ChangeNotifier {
                 qid: answer,
             },
         };
-        await _client.bridgeCall('gateway.respond', {'requestId': prompt.bridgeRequestId, 'result': result});
+        await _gateway.respond(prompt.bridgeRequestId!, result);
       } else if (prompt.kind == HermesPromptKind.approval) {
         final canonical = status.canonical != false;
         if (canonical) {
@@ -2262,10 +2264,8 @@ class HermesChatController extends ChangeNotifier {
   // -------------------------------------------------------------- session rpc
 
   Future<Map<Object?, Object?>> _gatewayRequest(String method, Map<String, Object?> params) async {
-    final result = await _client.bridgeCall('gateway.request', {'method': method, 'params': params});
-    if (result is Map) return result.cast<Object?, Object?>();
-    if (result == null) return const <Object?, Object?>{};
-    return {'value': result};
+    final result = await _gateway.call(method, params);
+    return result.cast<Object?, Object?>();
   }
 
   Future<void> _ensureConnected() async {
