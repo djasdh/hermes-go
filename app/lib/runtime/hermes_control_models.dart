@@ -442,6 +442,28 @@ class HermesSessionSummary {
     return false;
   }
 
+  /// Mirrors canonical `session.list` stored picker `query` semantics: match
+  /// the session title or id, plus the punctuation-stripped title form
+  /// (`-_. ` removed). Used to filter live rows locally the same way the
+  /// gateway filters stored rows.
+  bool matchesPickerQuery(String query) {
+    final needle = query.trim().toLowerCase();
+    if (needle.isEmpty) return true;
+    final compact = needle.replaceAll(RegExp(r'[\W_]+'), '');
+    bool titleMatches(String value) {
+      final lowerTitle = value.toLowerCase();
+      if (lowerTitle.contains(needle)) return true;
+      if (compact.isEmpty) return false;
+      return lowerTitle.replaceAll(RegExp(r'[-_. ]+'), '').contains(compact);
+    }
+
+    if (titleMatches(title) || titleMatches(rootTitle ?? '')) return true;
+    for (final candidate in [id, sessionId, ?resolvedId]) {
+      if (candidate.isNotEmpty && candidate.toLowerCase().contains(needle)) return true;
+    }
+    return false;
+  }
+
   HermesSessionSummary copyWith({
     String? title,
     String? preview,
