@@ -1,13 +1,14 @@
 """真实 Android 手机桥接适配器（Python 标准库）。
 
-通过 DSH App 写入的 bridge.json 连接已认证的原生 PhoneBridge（抽象 Unix
-socket 优先，回环 TCP 兜底），使用 MCP 逐行 JSON-RPC 转发原生 tools/call。
+通过私有 bridge.json 连接已认证的原生 PhoneBridge（抽象 Unix socket 优先，
+回环 TCP 兜底），使用 MCP 逐行 JSON-RPC 转发原生 tools/call。
 原生审批、观测归属、过期检查和设备权限保持权威；不伪造成功，超时不重放。
 """
 
 from __future__ import annotations
 
 import atexit
+import contextvars
 import itertools
 import json
 import os
@@ -18,7 +19,8 @@ import socket
 import struct
 import threading
 import time
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 from . import phone
 from .common import ToolError
@@ -36,6 +38,10 @@ _PROCESS_SESSION_ID = f"hermes-{os.getpid()}-{secrets.token_hex(8)}"
 _PROCESS_RUN_ID = f"run-{secrets.token_hex(12)}"
 _CALL_IDS = itertools.count(1)
 _USED_BRIDGE = False
+# 进程内插件传递的可信调用身份；None 表示独立 stdio/Device 调用，沿用进程级身份。
+_CALLER_CONTEXT: contextvars.ContextVar[tuple[str, str, str, str | None] | None] = contextvars.ContextVar(
+    "hermes_phone_caller_context", default=None
+)
 
 _SECTION_TO_NATIVE = {
     "summary": "summary",
@@ -70,8 +76,14 @@ def _env_ms(name: str, default: int) -> int:
     return value if value > 0 else default
 
 
-def _load_config() -> dict[str, Any]:
-    path = os.path.expanduser(os.environ.get(_CONFIG_ENV, "").strip() or _DEFAULT_CONFIG)
+def _load_config(default_path: str | None = None) -> dict[str, Any]:
+    path = os.environ.get(_CONFIG_ENV, "").strip()
+    if not path:
+        if default_path is None:
+            context = _CALLER_CONTEXT.get()
+            default_path = context[3] if context is not None else None
+        path = default_path or _DEFAULT_CONFIG
+    path = os.path.expanduser(path)
     try:
         with open(path, "rb") as handle:
             raw = handle.read(_MAX_CONFIG_BYTES + 1)
@@ -79,7 +91,7 @@ def _load_config() -> dict[str, Any]:
         raise _error(
             "DEVICE_UNAVAILABLE",
             f"找不到手机桥接配置：{path}（{exc.strerror or exc}）；"
-            f"请确认 DSH App 已启动手机桥接，或用 {_CONFIG_ENV} 指定 bridge.json",
+            f"请确认手机桥接已启动并挂载私有配置，或用 {_CONFIG_ENV} 指定 bridge.json",
         ) from None
     if len(raw) > _MAX_CONFIG_BYTES:
         raise _error("DEVICE_UNAVAILABLE", "手机桥接配置过大")
@@ -105,22 +117,43 @@ def _load_config() -> dict[str, Any]:
     return {"abstract": abstract or None, "tcpPort": port, "token": token}
 
 
+def _kernel_uid() -> int:
+    """读取自身内核真实 UID；PRoot -0 下避免使用被虚拟化的 os.getuid()。"""
+    if hasattr(socket, "socketpair") and hasattr(socket, "AF_UNIX") and hasattr(socket, "SO_PEERCRED"):
+        left = right = None
+        try:
+            left, right = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+            raw = left.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+            return int(struct.unpack("3i", raw)[1])
+        except OSError:
+            pass
+        finally:
+            for item in (left, right):
+                if item is not None:
+                    item.close()
+    return os.getuid()
+
+
 def _check_peer(sock: socket.socket, kind: str) -> None:
     """校验 socket 对端身份，拒绝连接到其他 UID 或非本机回环端点。"""
     if kind == "abstract":
-        if hasattr(socket, "SO_PEERCRED"):
-            raw = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
-            _pid, uid, _gid = struct.unpack("3i", raw)
-            if uid != os.getuid():
-                raise OSError(f"Unix socket 对端 UID {uid} 与当前 UID {os.getuid()} 不一致")
+        if not hasattr(socket, "SO_PEERCRED"):
+            raise OSError("当前平台不支持 Unix socket 对端凭据校验")
+        raw = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        _pid, uid, _gid = struct.unpack("3i", raw)
+        expected = _kernel_uid()
+        if uid != expected:
+            raise OSError(f"Unix socket 对端 UID {uid} 与当前进程内核 UID {expected} 不一致")
         return
     peer = sock.getpeername()
     if peer[0] not in ("127.0.0.1", "::1"):
         raise OSError("TCP socket 对端不是本机回环地址")
     local = sock.getsockname()
     uid = _tcp_server_uid(int(peer[1]), int(local[1]))
-    if uid is not None and uid != os.getuid():
-        raise OSError(f"TCP socket 对端 UID {uid} 与当前 UID {os.getuid()} 不一致")
+    if uid is not None:
+        expected = _kernel_uid()
+        if uid != expected:
+            raise OSError(f"TCP socket 对端 UID {uid} 与当前进程内核 UID {expected} 不一致")
 
 
 def _tcp_server_uid(server_port: int, client_port: int) -> int | None:
@@ -186,49 +219,71 @@ def _connect_raw(config: dict[str, Any], timeout_s: float) -> socket.socket:
     raise _error("DEVICE_UNAVAILABLE", "无法连接手机桥接：" + "；".join(errors))
 
 
+@contextmanager
+def caller_context(session_id: str, run_id: str, call_id: str, *, config_path: str | None = None) -> Iterator[None]:
+    """为当前调用绑定可信身份及可选插件配置路径。"""
+    token = _CALLER_CONTEXT.set((session_id, run_id, call_id, config_path))
+    try:
+        yield
+    finally:
+        _CALLER_CONTEXT.reset(token)
+
+
 def _caller_meta() -> dict[str, Any]:
+    context = _CALLER_CONTEXT.get()
+    session_id, run_id, call_id = context[:3] if context else (
+        _PROCESS_SESSION_ID, _PROCESS_RUN_ID, f"call-{next(_CALL_IDS)}"
+    )
     return {
         "dsh-go/phone-caller": {
             "v": 1,
-            "sessionId": _PROCESS_SESSION_ID,
-            "runId": _PROCESS_RUN_ID,
-            "callId": f"call-{next(_CALL_IDS)}",
+            "sessionId": session_id,
+            "runId": run_id,
+            "callId": call_id,
             "runLifecycle": 1,
         }
     }
 
 
-def _send_run_end_best_effort() -> None:
-    if not _USED_BRIDGE:
-        return
+def send_run_end(
+    session_id: str,
+    run_id: str,
+    completion: str = "unknown",
+    *,
+    config_path: str | None = None,
+    timeout_s: float = 0.5,
+) -> bool:
+    """尽力发送一次 dsh-go/phone-run-end，使用独立短连接且不抛出。"""
+    sock: socket.socket | None = None
     try:
-        config = _load_config()
-        sock = _connect_raw(config, 0.5)
+        sock = _connect_raw(_load_config(config_path), timeout_s)
+        sock.settimeout(timeout_s)
+        request = {
+            "jsonrpc": "2.0",
+            "id": next(_CALL_IDS),
+            "method": "dsh-go/phone-run-end",
+            "params": {"v": 1, "sessionId": session_id, "runId": run_id, "completion": completion},
+        }
+        sock.sendall((json.dumps(request, separators=(",", ":")) + "\n").encode("utf-8"))
         try:
-            request = {
-                "jsonrpc": "2.0",
-                "id": next(_CALL_IDS),
-                "method": "dsh-go/phone-run-end",
-                "params": {
-                    "v": 1,
-                    "sessionId": _PROCESS_SESSION_ID,
-                    "runId": _PROCESS_RUN_ID,
-                    "completion": "unknown",
-                },
-            }
-            sock.settimeout(0.5)
-            sock.sendall((json.dumps(request, separators=(",", ":")) + "\n").encode("utf-8"))
-            try:
-                sock.recv(4096)
-            except OSError:
-                pass
-        finally:
+            sock.recv(4096)
+        except OSError:
+            pass
+        return True
+    except Exception:
+        return False
+    finally:
+        if sock is not None:
             try:
                 sock.close()
             except OSError:
                 pass
-    except Exception:
-        pass
+
+
+def _send_run_end_best_effort() -> None:
+    if not _USED_BRIDGE:
+        return
+    send_run_end(_PROCESS_SESSION_ID, _PROCESS_RUN_ID, "unknown")
 
 
 atexit.register(_send_run_end_best_effort)
@@ -255,6 +310,20 @@ class Device:
         with self._lock:
             self._close_locked()
             self._closed = True
+
+    def abort(self) -> None:
+        """不等待调用锁，关闭底层 socket 以尽快中断阻塞中的请求。"""
+        sock = self._sock
+        if sock is None:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            sock.close()
+        except OSError:
+            pass
 
     def __del__(self) -> None:
         try:
@@ -352,7 +421,8 @@ class Device:
             if remaining <= 0:
                 raise socket.timeout("timeout")
             self._sock.settimeout(remaining)
-            _USED_BRIDGE = True
+            if _CALLER_CONTEXT.get() is None:
+                _USED_BRIDGE = True
             dispatched = True
             self._sock.sendall(encoded)
             while True:
@@ -793,4 +863,4 @@ def _convert_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return converted
 
 
-__all__ = ["Device"]
+__all__ = ["Device", "caller_context", "send_run_end"]

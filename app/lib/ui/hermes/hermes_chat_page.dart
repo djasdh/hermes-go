@@ -416,9 +416,11 @@ class _HermesChatPageState extends State<HermesChatPage> {
               Row(
                 children: [
                   Icon(
-                    message.running ? Icons.build_circle_outlined : Icons.check_circle_outline,
+                    message.running
+                        ? Icons.build_circle_outlined
+                        : message.failed ? Icons.error_outline : Icons.check_circle_outline,
                     size: 18,
-                    color: message.running ? scheme.tertiary : scheme.primary,
+                    color: message.running ? scheme.tertiary : message.failed ? scheme.error : scheme.primary,
                   ),
                   const SizedBox(width: 8),
                   Expanded(

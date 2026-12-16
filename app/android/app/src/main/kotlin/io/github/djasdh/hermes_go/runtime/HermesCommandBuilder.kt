@@ -15,7 +15,7 @@ data class HermesProcessCommand(
  *   libproot.so ... --rootfs=<rootfs> --cwd=/root
  *     -b <files>/home:/root
  *     -b <cache>/hermes-proot:/tmp
- *     /usr/bin/env -i HOME=/root ... /opt/hermes-go/bin/node bridge.cjs
+ *     /usr/bin/env -i HOME=/root ... python3.14 hermes-phone.zip node bridge.cjs
  *
  * Native PRoot libraries are extracted from the APK into nativeLibraryDir
  * (`libproot.so`, `libproot-loader.so`, `libtalloc.so`, `libandroid-shmem.so`).
@@ -34,6 +34,7 @@ class HermesCommandBuilder(
         }
 
         val support = paths.support
+        val phoneArchive = "${HermesRuntimePaths.GUEST_PHONE}/${HermesRuntimePaths.PHONE_ARCHIVE}"
         val argv = mutableListOf(
             proot.absolutePath,
             "--kill-on-exit", "--link2symlink", "--sysvipc", "-L", "-0",
@@ -55,6 +56,7 @@ class HermesCommandBuilder(
             "-b", "${File(support, "shm").absolutePath}:/dev/shm",
             "-b", "${paths.home.absolutePath}:${HermesRuntimePaths.GUEST_HOME}",
             "-b", "${paths.tmp.absolutePath}:/tmp",
+            "-b", "${paths.phone.absolutePath}:${HermesRuntimePaths.GUEST_PHONE}",
             "/usr/bin/env", "-i",
             "HOME=${HermesRuntimePaths.GUEST_HOME}",
             "HERMES_HOME=${HermesRuntimePaths.GUEST_HERMES_HOME}",
@@ -64,6 +66,9 @@ class HermesCommandBuilder(
             "TERM=xterm-256color",
             "NODE_OPTIONS=--dns-result-order=ipv4first",
             "HERMES_BIN=${HermesRuntimePaths.GUEST_HERMES}",
+            "PYTHONPATH=/opt/hermes-go/pylib:/opt/hermes-go/hermes-agent:$phoneArchive",
+            "/opt/hermes-go/python/bin/python3.14",
+            phoneArchive,
             paths.guestNode,
             HermesRuntimePaths.GUEST_BRIDGE,
         )

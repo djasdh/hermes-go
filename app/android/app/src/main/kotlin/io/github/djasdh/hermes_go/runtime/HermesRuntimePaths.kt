@@ -22,6 +22,7 @@ data class HermesRuntimePaths(
 ) {
     val bridgeLog: File get() = File(logs, "bridge.log")
     val runtimeLog: File get() = File(logs, "runtime.log")
+    val phone: File get() = File(support, "phone")
 
     val installed: Boolean
         get() = File(rootfs, GUEST_BRIDGE.trimStart('/')).isFile &&
@@ -41,6 +42,7 @@ data class HermesRuntimePaths(
             File(home, ".hermes"),
             File(home, "workspace"),
             support,
+            phone,
             File(support, "empty"),
             File(support, "shm"),
             tmp,
@@ -55,6 +57,8 @@ data class HermesRuntimePaths(
         const val GUEST_BRIDGE = "/opt/hermes-go/bridge/bridge.cjs"
         const val GUEST_NODE = "/opt/hermes-go/bin/node"
         const val GUEST_HERMES = "/opt/hermes-go/bin/hermes"
+        const val GUEST_PHONE = "/opt/hermes-go/phone"
+        const val PHONE_ARCHIVE = "hermes-phone.zip"
 
         fun of(context: Context): HermesRuntimePaths {
             val base = File(context.filesDir, "hermes")

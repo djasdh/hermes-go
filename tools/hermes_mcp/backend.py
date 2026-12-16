@@ -459,6 +459,11 @@ class Backend:
             self._device.close()
             self._device = None
 
+    def abort(self) -> None:
+        """不等待设备调用锁，立即中断可能阻塞中的底层手机连接。"""
+        if self._device is not None:
+            self._device.abort()
+
     def call(self, name: str, args: Any) -> tuple[dict[str, Any], dict[str, Any] | None]:
         if not isinstance(args, dict):
             raise ToolError(_INVALID, "参数必须是对象", effect="none")

@@ -5,8 +5,12 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import io.github.djasdh.hermes_go.phone.HermesPhoneEndpoint
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.ArrayDeque
 import java.util.concurrent.Executors
 
@@ -58,7 +62,7 @@ class HermesRuntimeController private constructor(private val app: Context) {
     )
     @Volatile private var config = HermesConnectionConfig.load(app)
     @Volatile private var process: HermesBridgeProcess? = null
-    @Volatile private var expectedStop = false
+    @Volatile private var phoneEndpoint: HermesPhoneEndpoint? = null
 
     fun addSink(sink: EventSink) = synchronized(sinks) { sinks += sink }
     fun removeSink(sink: EventSink) = synchronized(sinks) { sinks -= sink }
@@ -201,7 +205,7 @@ class HermesRuntimeController private constructor(private val app: Context) {
         if (process?.alive == true) return
         paths.ensure()
         if (!ensureInstalled()) return
-        expectedStop = false
+        closePhoneEndpoint()
         // The guest's /etc/resolv.conf is empty; without this every model call
         // fails with "Temporary failure in name resolution".
         val resolvers = network.ensureResolvers()
@@ -210,17 +214,31 @@ class HermesRuntimeController private constructor(private val app: Context) {
             else "rootfs resolvers: ${resolvers.joinToString(", ")}",
             "system",
         )
+        val endpoint = HermesPhoneEndpoint(app, File(paths.phone, "bridge.json"))
         val next = HermesBridgeProcess(
             paths = paths,
             commandBuilder = HermesCommandBuilder(app.applicationInfo.nativeLibraryDir, Build.VERSION.SDK_INT),
-            listener = listener,
+            listener = listenerFor(endpoint),
         )
+        phoneEndpoint = endpoint
         process = next
         update(status.copy(phase = HermesRuntimePhase.STARTING, bridgeReady = false, connection = null, error = null))
         try {
+            val archive = File(paths.phone, HermesRuntimePaths.PHONE_ARCHIVE)
+            val staged = File.createTempFile("plugin-", ".zip", paths.phone)
+            try {
+                app.assets.open(HermesRuntimePaths.PHONE_ARCHIVE).use { input ->
+                    staged.outputStream().use { input.copyTo(it) }
+                }
+                Files.move(staged.toPath(), archive.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            } finally {
+                staged.delete()
+            }
+            endpoint.start()
             next.start()
         } catch (error: Exception) {
             process = null
+            closePhoneEndpoint()
             val missing = error is HermesBridgeProcess.Failure && error.code == "RUNTIME_NOT_INSTALLED"
             update(
                 status.copy(
@@ -232,11 +250,17 @@ class HermesRuntimeController private constructor(private val app: Context) {
         }
     }
 
+    private fun closePhoneEndpoint() {
+        val endpoint = phoneEndpoint ?: return
+        phoneEndpoint = null
+        endpoint.close()
+    }
+
     private fun stopNow() {
-        expectedStop = true
         val current = process
         process = null
         update(status.copy(phase = HermesRuntimePhase.STOPPING))
+        closePhoneEndpoint()
         try {
             current?.stop()
         } catch (error: Exception) {
@@ -252,8 +276,9 @@ class HermesRuntimeController private constructor(private val app: Context) {
         )
     }
 
-    private val listener = object : HermesBridgeProcess.Listener {
+    private fun listenerFor(endpoint: HermesPhoneEndpoint) = object : HermesBridgeProcess.Listener {
         override fun onEvent(event: HermesBridgeFrame.Event) {
+            if (phoneEndpoint !== endpoint) return
             val next = status.reduce(event)
             status = next
             val bridgeEvent = mapOf(
@@ -275,16 +300,18 @@ class HermesRuntimeController private constructor(private val app: Context) {
         }
 
         override fun onExit(code: Int, expected: Boolean) {
-            if (process?.alive != true) process = null
-            val phase = if (expected) HermesRuntimePhase.STOPPED else HermesRuntimePhase.ERROR
-            val failure = if (expected) null else "Hermes bridge exited with code $code"
-            status = status.copy(
-                phase = phase,
-                bridgeReady = false,
-                connection = if (expected) "disconnected" else status.connection,
-                error = failure,
-            )
-            main.post { emit(mapOf("type" to "status", "status" to status.toMap())) }
+            worker.execute {
+                // 上一代进程迟到的退出事件不能关闭刚启动的新端点。
+                if (phoneEndpoint !== endpoint) return@execute
+                process = null
+                closePhoneEndpoint()
+                update(status.copy(
+                    phase = if (expected) HermesRuntimePhase.STOPPED else HermesRuntimePhase.ERROR,
+                    bridgeReady = false,
+                    connection = "disconnected",
+                    error = if (expected) null else "Hermes bridge exited with code $code",
+                ))
+            }
         }
     }
 

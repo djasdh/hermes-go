@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import '../phone/phone_channel.dart';
 import 'hermes_connection_config.dart';
 import 'hermes_control_models.dart';
 import 'hermes_runtime_client.dart';
@@ -29,6 +30,7 @@ class HermesChatMessage {
   final String? toolName;
   String? detail;
   bool running;
+  bool failed = false;
   int? progress;
 
   /// Title shown by system cards (e.g. `/status` or `/usage`).
@@ -89,7 +91,9 @@ class HermesPendingPrompt {
 /// Gateway event stream. It stays deliberately independent of widgets so the
 /// device UI can be rebuilt without changing the protocol handling.
 class HermesChatController extends ChangeNotifier {
-  HermesChatController({HermesRuntimeClient? client}) : _client = client ?? HermesRuntimeClient();
+  HermesChatController({HermesRuntimeClient? client, PhoneChannel? phone})
+    : _client = client ?? HermesRuntimeClient(),
+      _phone = phone ?? PhoneChannel();
 
   static const List<String> _hiddenCatalogCommands = [
     '/new',
@@ -136,6 +140,7 @@ class HermesChatController extends ChangeNotifier {
   };
 
   final HermesRuntimeClient _client;
+  final PhoneChannel _phone;
   final List<HermesChatMessage> messages = [];
   final List<HermesPendingPrompt> _pendingPrompts = [];
   final Set<String> _respondingPromptKeys = {};
@@ -359,6 +364,7 @@ class HermesChatController extends ChangeNotifier {
     _pendingPrompts.clear();
     _promptErrors.clear();
     _add(HermesChatRole.user, bubble);
+    _executionGeneration = null;
     turnRunning = true;
     _notify();
     try {
@@ -371,7 +377,7 @@ class HermesChatController extends ChangeNotifier {
       });
       _applySessionPayload(_map(result));
       final generation = _int(_map(result)['execution_generation']);
-      if (generation != null) _executionGeneration = generation;
+      if (generation != null) _executionGeneration ??= generation;
     } catch (failure) {
       turnRunning = false;
       error = _describe(failure);
@@ -382,14 +388,24 @@ class HermesChatController extends ChangeNotifier {
   Future<void> stopTurn() async {
     final id = _sessionId;
     final generation = _executionGeneration;
-    if (id == null || generation == null) {
+    if (!turnRunning || id == null || generation == null) {
       _add(HermesChatRole.notice, '当前没有正在运行的任务');
       _notify();
       return;
     }
     try {
+      // 在请求中断前固定任务编号；等 Gateway 接受本轮停止后，仅停止当时的手机任务。
+      final phone = await _phone.status();
+      if (id != _sessionId || generation != _executionGeneration || !turnRunning) return;
       final result = await _gatewayRequest('session.interrupt', {'session_id': id, 'execution_generation': generation});
       _applySessionPayload(_map(result));
+      if (id != _sessionId || generation != _executionGeneration) return;
+      for (final task in phone.tasks) {
+        if (task.sessionId == id && task.active && task.id != null && !task.finishing) {
+          await _phone.stopTask(taskId: task.id);
+        }
+      }
+      if (id != _sessionId || generation != _executionGeneration) return;
       _add(HermesChatRole.notice, '已请求停止当前任务');
       turnRunning = false;
       _notify();
@@ -1603,16 +1619,18 @@ class HermesChatController extends ChangeNotifier {
 
   void _startTool(Map<Object?, Object?> payload) {
     final toolId = _text(payload['tool_id']) ?? 'tool-${_nextMessageId + 1}';
+    final name = _text(payload['name']) ?? 'tool';
     final message = HermesChatMessage(
       id: _nextMessageId++,
       role: HermesChatRole.tool,
       toolId: toolId,
-      toolName: _text(payload['name']) ?? _text(payload['tool_name']) ?? 'tool',
-      detail:
-          _text(payload['preview']) ??
-          _text(payload['args_text']) ??
-          _text(payload['context']) ??
-          _pretty(payload['args']),
+      toolName: name,
+      detail: name.startsWith('phone_')
+          ? '正在请求手机操作…'
+          : _text(payload['preview']) ??
+                _text(payload['args_text']) ??
+                _text(payload['context']) ??
+                _pretty(payload['args']),
       running: true,
     );
     messages.add(message);
@@ -1623,13 +1641,29 @@ class HermesChatController extends ChangeNotifier {
     if (message == null) return;
     message.progress = _int(payload['percent']);
     final detail = _text(payload['message']);
-    if (detail != null) message.detail = detail;
+    if (detail != null && message.toolName?.startsWith('phone_') != true) message.detail = detail;
   }
 
   void _completeTool(Map<Object?, Object?> payload) {
     final message = _toolById(_text(payload['tool_id']) ?? _text(payload['tool_call_id']));
     if (message == null) return;
     message.running = false;
+    if (message.toolName?.startsWith('phone_') == true) {
+      var result = _decodeResult(payload['result'] ?? payload['result_text']);
+      if (result is Map && result['_multimodal'] == true) result = _decodeResult(result['text_summary']);
+      if (result is Map && result['success'] is bool) {
+        message.failed = result['success'] == false;
+        final data = _map(result['data']);
+        final error = _map(result['error']);
+        message.detail = message.failed
+            ? _text(error['message']) ?? '手机操作失败'
+            : _text(data['text']) ?? (data['entered'] == true ? '已输入 ${data['length']} 个字符' : '手机操作已完成');
+      } else {
+        // Gateway 的多模态回执可能含有整张截图，不在工具卡片中输出图片编码。
+        message.detail = '已收到手机工具回执';
+      }
+      return;
+    }
     message.detail =
         _text(payload['summary']) ??
         _formatResult(payload['result']) ??
@@ -1637,9 +1671,7 @@ class HermesChatController extends ChangeNotifier {
         message.detail;
   }
 
-  /// Terminal-style tools return `{output, exit_code, error}` as a JSON string
-  /// in `result`; show the output rather than the raw envelope.
-  static String? _formatResult(Object? value) {
+  static Object? _decodeResult(Object? value) {
     Object? decoded = value;
     if (value is String) {
       final trimmed = value.trim();
@@ -1651,6 +1683,12 @@ class HermesChatController extends ChangeNotifier {
         }
       }
     }
+    return decoded;
+  }
+
+  /// 终端工具只展示输出和退出码。
+  static String? _formatResult(Object? value) {
+    final decoded = _decodeResult(value);
     if (decoded is Map) {
       final output = decoded['output'];
       if (output is String) {
