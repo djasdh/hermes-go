@@ -455,15 +455,47 @@ archiveBytes 117,433,404，sha256
   会话必须经 live scope 取得；`session.mutate rename` 属 metadata 修改，不要求
   generation fence；delete 属整体 lineage 删除，必须携带两项 fence。
 
+### 图片上传
+
+对话输入区左侧新增「上传图片」按钮（模型条右侧的 `+` 保留为命令面板入口），
+支持通过 Hermes 的 canonical 附件协议随消息发送图片：
+
+- **原生选图**：`app/android/.../ChatImagePicker.kt` 通过 `hermes/app` 的
+  `pickImages` 方法打开系统照片选择器（Android 13+ 使用 `ACTION_PICK_IMAGES`
+  多选并带 `EXTRA_PICK_IMAGES_MAX`，旧系统回退 `ACTION_GET_CONTENT`）；读取后在
+  后台线程做 EXIF 旋转、长边限制 2048px、压缩为 JPEG/PNG 字节返回，避免直接
+  把相册原图（如 HEIC/超大图）传给 Bridge。
+- **待发送托盘**：`app/lib/ui/hermes/hermes_pending_images.dart` 在输入框上方
+  展示缩略图、文件名与移除按钮；最多 4 张、单张最多 10 MB，客户端按魔数校验
+  PNG / JPEG / GIF / WebP 并规范化文件名。发送期间显示上传中遮罩；新建会话、
+  删除当前会话或切换连接会清空待发送图片。
+- **发送协议**：`HermesChatController.send` 支持「图片 + 文字」与「仅图片」
+  （无文字时使用兜底提示 `看看这张图片里有什么？`）。先 `session.create` /
+  当前会话确保已附加，再逐张调用
+  `image.attach_bytes {session_id, filename, content_base64}` 获取 `path`/`mime`；
+  canonical 连接随后在 `prompt.submit` 中携带
+  `attachments:[{path, mime}]`，旧网关不传该字段，沿用 `image.attach_bytes`
+  的暂存队列。图片附加失败时保留待发送图片并跳过 `prompt.submit`，提示服务端
+  错误原因。
+- **气泡与恢复**：乐观用户气泡显示「图片」/「图片 × N」徽标；恢复会话时沿用
+  Hermes 返回的 transcript 文本（含 `[Image attached at: ...]` 路径提示）。真机
+  实测 `deepseek-flash` 能正确识别上传的几何测试图内容。
+
 ### 验证记录
 
 - `flutter analyze --no-pub`：无问题。
-- 全量 Flutter 测试：**742 项全部通过**。历史会话相关新增 37 项：
+- 全量 Flutter 测试：**751 项全部通过**。图片上传相关新增 9 项：
+  - `test/runtime/hermes_image_attach_test.dart` 8 项：图片格式/大小/数量校验与
+    文件名规范化、移除待发送图片、canonical `image.attach_bytes` → `prompt.submit`
+    附件顺序与参数、仅图片发送的兜底提示、旧网关不传 `attachments`、附加失败
+    保留图片且不提交、新建会话清空待发送图片；
+  - `test/ui/hermes_pending_images_test.dart` 1 项：待发送缩略图渲染与移除。
+- 历史会话相关新增 37 项：
   - `test/runtime/hermes_history_test.dart` 17 项：canonical live+stored 列表与去重、query/cursor 翻页、旧网关回退、恢复快照与待处理审批、`open_requests`（含 batch clarify→`gateway.respond`）、首次连接自动恢复、新建会话抑制自动恢复、`tui_close` 释放旧 attachment、resume 遇运行中拒绝、stale resume 释放 attachment、重连按 stored id 重新 attach、rename 无 generation fence、非当前会话 attach→rename→detach、delete 双 fence 与失败 detach、当前会话删除重置、带 field 的 `invalid_params` 不误退旧网关及 query 200 字符校验；
   - `test/runtime/hermes_session_summary_test.dart` 15 项：canonical/legacy 会话行解析、显示标题/预览、来源映射（含 `local` → 本机）、时间戳秒/毫秒兼容、搜索匹配（含映射后的来源标签）、`copyWith`；
   - `test/ui/hermes_history_sheet_test.dart` 5 项：列表渲染与「当前」徽标、搜索防抖、点击恢复、菜单重命名、删除确认。
 - 既有验证覆盖仍通过：模型/命令/审批解析、`session.mutate` + `profiles.configure` 默认模型流程、Key 不泄露、审批队列与对账、`/new` 旧事件隔离、命令结果/prefill、相同连接保存不丢会话、YOLO 无 scope 等。
-- Android debug（arm64）构建成功：build `2026121623`，产物
+- Android debug（arm64）构建成功：build `2026121700`（versionCode `12170006`），产物
   `app/build/app/outputs/flutter-apk/app-arm64-debug.apk`。
 - Windows Hermes v1.0.4 Webapp 探针验证了 `model.options`、`session.mutate`
   `model`/`rename`/`compress preview`、`profiles.configure`、`commands.catalog`、
@@ -482,5 +514,13 @@ archiveBytes 117,433,404，sha256
     保留记录，点「删除」后从列表移除并提示「会话已删除」；
   - 命令面板快捷操作「历史会话」入口可打开同一历史面板；
   - 测试结束后已删除临时会话并恢复「友好问候」。
+- 真机 OPPO PKB110（build `2026121700`，本机模式）完成图片上传回归：
+  - 输入区左侧「上传图片」按钮打开系统照片选择器，选中测试图后返回并显示
+    「待发送图片 · 1/4」缩略图，点「×」可移除；
+  - 仅图片发送（无文字）自动使用兜底提示，助手准确描述测试图内容（深蓝背景、
+    橙红圆、黄色矩形、底部 `HERMES TEST` 文字）；重启后会话恢复可见用户消息与
+    回复；
+  - 图片 + 文字（`Describe image please`）发送成功，用户气泡显示「图片」徽标，
+    助手同样准确识别图片并回复；测试临时会话已删除并恢复「友好问候」。
 
 

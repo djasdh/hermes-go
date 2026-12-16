@@ -21,6 +21,7 @@ class HermesChatMessage {
     this.running = false,
     this.progress,
     this.label,
+    this.imageCount = 0,
   });
 
   final int id;
@@ -35,6 +36,24 @@ class HermesChatMessage {
 
   /// Title shown by system cards (e.g. `/status` or `/usage`).
   final String? label;
+
+  /// Number of images sent with an optimistic user bubble.
+  final int imageCount;
+}
+
+/// An image picked on the phone and queued for the next prompt.
+///
+/// Bytes stay local until [HermesChatController.send] stages them through the
+/// gateway's `image.attach_bytes` RPC.
+class HermesPendingImage {
+  const HermesPendingImage({required this.id, required this.name, required this.mime, required this.bytes});
+
+  final String id;
+  final String name;
+  final String mime;
+  final Uint8List bytes;
+
+  int get size => bytes.length;
 }
 
 enum HermesPromptKind { approval, clarify }
@@ -191,6 +210,13 @@ class HermesChatController extends ChangeNotifier {
   String sessionsQuery = '';
   String? sessionActionError;
   bool sessionBusy = false;
+
+  /// Images attached to the next message from the phone gallery.
+  static const int maxPendingImages = 4;
+  static const int maxPendingImageBytes = 10 * 1024 * 1024;
+  List<HermesPendingImage> pendingImages = const [];
+  bool sendingImages = false;
+  int _nextPendingImageId = 1;
 
   /// Text a command wants placed in the composer (e.g. `/undo`).
   String? prefillText;
@@ -395,6 +421,94 @@ class HermesChatController extends ChangeNotifier {
     }
   }
 
+  /// Adds a picked image to the composer tray. Returns a user-facing error
+  /// message, or null when the image was accepted.
+  String? addPendingImage({required String name, required Uint8List bytes}) {
+    if (bytes.isEmpty) return '图片为空，请重新选择';
+    if (bytes.length > maxPendingImageBytes) return '图片过大（单张最多 10 MB）';
+    if (pendingImages.length >= maxPendingImages) return '一次最多添加 $maxPendingImages 张图片';
+    final ext = _sniffImageExtension(bytes);
+    if (ext == null) return '不支持的图片格式（支持 PNG / JPEG / GIF / WebP）';
+    final image = HermesPendingImage(
+      id: 'img-${_nextPendingImageId++}',
+      name: _normalizeImageName(name, ext),
+      mime: _imageMimeForExtension(ext),
+      bytes: Uint8List.fromList(bytes),
+    );
+    pendingImages = List.unmodifiable([...pendingImages, image]);
+    _notify();
+    return null;
+  }
+
+  void removePendingImage(String id) {
+    if (sendingImages) return;
+    final next = pendingImages.where((image) => image.id != id).toList();
+    if (next.length == pendingImages.length) return;
+    pendingImages = List.unmodifiable(next);
+    _notify();
+  }
+
+  static String? _sniffImageExtension(Uint8List bytes) {
+    if (bytes.length >= 8 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47 &&
+        bytes[4] == 0x0D &&
+        bytes[5] == 0x0A &&
+        bytes[6] == 0x1A &&
+        bytes[7] == 0x0A) {
+      return 'png';
+    }
+    if (bytes.length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) return 'jpg';
+    if (bytes.length >= 6 &&
+        bytes[0] == 0x47 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x38 &&
+        (bytes[4] == 0x37 || bytes[4] == 0x39) &&
+        bytes[5] == 0x61) {
+      return 'gif';
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return 'webp';
+    }
+    return null;
+  }
+
+  static String _imageMimeForExtension(String ext) {
+    return switch (ext) {
+      'jpg' || 'jpeg' => 'image/jpeg',
+      'gif' => 'image/gif',
+      'webp' => 'image/webp',
+      _ => 'image/png',
+    };
+  }
+
+  static String _normalizeImageName(String name, String ext) {
+    var base = name.trim();
+    final slash = base.lastIndexOf(RegExp(r'[\\/]'));
+    if (slash >= 0) base = base.substring(slash + 1);
+    if (base.isEmpty) return 'image.$ext';
+    final dot = base.lastIndexOf('.');
+    if (dot > 0) {
+      base = '${base.substring(0, dot)}.$ext';
+    } else {
+      base = '$base.$ext';
+    }
+    return base;
+  }
+
+  static const Set<String> _supportedImageMimes = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'};
+
   Future<void> send(String raw, {String? display}) async {
     final restoring = _restoreFuture;
     if (restoring != null) {
@@ -406,14 +520,17 @@ class HermesChatController extends ChangeNotifier {
     }
     await _waitForSessionAction();
     final text = raw.trim();
-    if (text.isEmpty || turnRunning || sessionBusy) return;
+    final images = List<HermesPendingImage>.of(pendingImages);
+    if ((text.isEmpty && images.isEmpty) || turnRunning || sessionBusy) return;
     final bubble = (display?.trim().isNotEmpty ?? false) ? display!.trim() : text;
+    final promptText = text.isNotEmpty ? text : (images.isNotEmpty ? '看看这张图片里有什么？' : '');
     error = null;
     _pendingPrompts.clear();
     _promptErrors.clear();
-    _add(HermesChatRole.user, bubble);
+    _add(HermesChatRole.user, bubble, imageCount: images.length);
     _executionGeneration = null;
     turnRunning = true;
+    if (images.isNotEmpty) sendingImages = true;
     _notify();
     var seq = _sessionSwitchSeq;
     String? activeSessionId = _sessionId;
@@ -425,11 +542,40 @@ class HermesChatController extends ChangeNotifier {
       if (activeSessionId == null) {
         throw const HermesRuntimeException('SESSION_CREATE_FAILED', 'Hermes 没有返回 session_id');
       }
+      final canonical = status.canonical != false;
+      final attachments = <Map<String, String>>[];
+      for (final image in images) {
+        final result = await _gatewayRequest('image.attach_bytes', {
+          'session_id': activeSessionId,
+          'filename': image.name,
+          'content_base64': base64Encode(image.bytes),
+        });
+        if (result['attached'] == false) {
+          throw HermesRuntimeException('IMAGE_ATTACH_FAILED', _text(result['message']) ?? '图片上传失败');
+        }
+        if (canonical) {
+          final path = _text(result['path']);
+          if (path == null) {
+            throw const HermesRuntimeException('IMAGE_ATTACH_FAILED', '图片上传失败：Hermes 没有返回图片路径');
+          }
+          final rawMime = _text(result['mime']);
+          attachments.add({
+            'path': path,
+            'mime': (rawMime != null && _supportedImageMimes.contains(rawMime)) ? rawMime : image.mime,
+          });
+        }
+        if (seq != _sessionSwitchSeq || _sessionId != activeSessionId) return;
+      }
       final result = await _gatewayRequest('prompt.submit', {
         'session_id': activeSessionId,
-        'text': text,
+        'text': promptText,
         'submission_id': 'dart-${DateTime.now().microsecondsSinceEpoch}',
+        if (attachments.isNotEmpty) 'attachments': attachments,
       });
+      if (images.isNotEmpty) {
+        final sentIds = images.map((image) => image.id).toSet();
+        pendingImages = List.unmodifiable(pendingImages.where((image) => !sentIds.contains(image.id)));
+      }
       if (seq != _sessionSwitchSeq || _sessionId != activeSessionId) return;
       _applySessionPayload(_map(result));
       final generation = _int(_map(result)['execution_generation']);
@@ -441,6 +587,9 @@ class HermesChatController extends ChangeNotifier {
       }
       turnRunning = false;
       error = _describe(failure);
+      _notify();
+    } finally {
+      sendingImages = false;
       _notify();
     }
   }
@@ -1186,6 +1335,8 @@ class HermesChatController extends ChangeNotifier {
         _respondingPromptKeys.clear();
         _promptErrors.clear();
         prefillText = null;
+        pendingImages = const [];
+        sendingImages = false;
         messages.clear();
         error = null;
         _autoRestoreDone = true;
@@ -1249,6 +1400,8 @@ class HermesChatController extends ChangeNotifier {
     _respondingPromptKeys.clear();
     _promptErrors.clear();
     prefillText = null;
+    pendingImages = const [];
+    sendingImages = false;
     messages.clear();
     error = null;
     _add(HermesChatRole.notice, '已新建会话');
@@ -2276,6 +2429,8 @@ class HermesChatController extends ChangeNotifier {
     approvalError = null;
     approvalBusy = false;
     prefillText = null;
+    pendingImages = const [];
+    sendingImages = false;
     error = null;
     _profileName = null;
     if (clearMessages) messages.clear();
@@ -2715,8 +2870,14 @@ class HermesChatController extends ChangeNotifier {
     return null;
   }
 
-  HermesChatMessage _add(HermesChatRole role, String text, {String? label}) {
-    final message = HermesChatMessage(id: _nextMessageId++, role: role, text: text, label: label);
+  HermesChatMessage _add(HermesChatRole role, String text, {String? label, int imageCount = 0}) {
+    final message = HermesChatMessage(
+      id: _nextMessageId++,
+      role: role,
+      text: text,
+      label: label,
+      imageCount: imageCount,
+    );
     messages.add(message);
     return message;
   }

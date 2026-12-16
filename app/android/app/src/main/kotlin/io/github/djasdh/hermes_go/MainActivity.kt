@@ -29,6 +29,7 @@ import java.util.TimeZone
 
 class MainActivity : FlutterActivity() {
     private var appChannel: MethodChannel? = null
+    private var chatImagePicker: ChatImagePicker? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -165,10 +166,12 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(DynamicColorPlugin())
         flutterEngine.plugins.add(FeelPlugin())
         flutterEngine.plugins.add(HermesRuntimePlugin())
+        chatImagePicker = ChatImagePicker(this)
         appChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hermes/app")
         appChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
                 "getTimeZoneId" -> result.success(TimeZone.getDefault().id)
+                "pickImages" -> chatImagePicker?.pick(call, result)
                 // 设置 → 性能 → 刷新率: auto | max | system, and whether Flutter is drawing.
                 "setRefreshRateMode" -> {
                     when (call.argument<String>("mode")) {
@@ -194,9 +197,16 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        chatImagePicker?.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         appChannel?.setMethodCallHandler(null)
         appChannel = null
+        chatImagePicker?.dispose()
+        chatImagePicker = null
         votedView = null
         cachedMaxMode = null
         super.cleanUpFlutterEngine(flutterEngine)

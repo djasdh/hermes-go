@@ -9,6 +9,7 @@ import 'hermes_command_sheet.dart';
 import 'hermes_history_sheet.dart';
 import 'hermes_markdown.dart';
 import 'hermes_model_sheet.dart';
+import 'hermes_pending_images.dart';
 import 'hermes_settings_sheet.dart';
 
 class HermesChatPage extends StatefulWidget {
@@ -20,6 +21,7 @@ class HermesChatPage extends StatefulWidget {
 
 class _HermesChatPageState extends State<HermesChatPage> {
   late final HermesChatController _controller;
+  static const _imageChannel = MethodChannel('hermes/app');
   final _composer = TextEditingController();
   final _composerFocus = FocusNode();
   final _scroll = ScrollController();
@@ -68,20 +70,63 @@ class _HermesChatPageState extends State<HermesChatPage> {
     });
   }
 
+  void _showSnackBar(String message) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _send() async {
+    if (_controller.turnRunning || _controller.commandRunning || _controller.sessionBusy || _controller.starting) {
+      return;
+    }
     final text = _composer.text;
-    if (text.trim().isEmpty) return;
-    if (_controller.isKnownSlashCommand(text)) {
+    final hasImages = _controller.pendingImages.isNotEmpty;
+    if (text.trim().isEmpty && !hasImages) return;
+    if (text.trim().isNotEmpty && _controller.isKnownSlashCommand(text)) {
       final token = text.trimLeft().split(RegExp(r'\s+')).first;
       _composer.clear();
       if (mounted) setState(() {});
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('命令请从命令面板运行，不需要手动输入 /')));
+      _showSnackBar('命令请从命令面板运行，不需要手动输入 /');
       await showHermesCommandSheet(context, _controller, initialQuery: token);
       return;
     }
     _composer.clear();
     if (mounted) setState(() {});
     await _controller.send(text);
+  }
+
+  Future<void> _pickImages() async {
+    if (_controller.turnRunning || _controller.commandRunning || _controller.sessionBusy || _controller.starting) {
+      return;
+    }
+    final remaining = HermesChatController.maxPendingImages - _controller.pendingImages.length;
+    if (remaining <= 0) {
+      _showSnackBar('一次最多添加 ${HermesChatController.maxPendingImages} 张图片');
+      return;
+    }
+    try {
+      final response = await _imageChannel.invokeMethod<Object?>('pickImages', {'limit': remaining});
+      if (!mounted || response is! List || response.isEmpty) return;
+      for (final raw in response) {
+        if (raw is! Map) continue;
+        final name = raw['name'];
+        final bytes = raw['bytes'];
+        if (name is! String || bytes is! Uint8List) continue;
+        final error = _controller.addPendingImage(name: name, bytes: bytes);
+        if (error != null) {
+          _showSnackBar(error);
+          break;
+        }
+      }
+    } on PlatformException catch (failure) {
+      if (mounted) _showSnackBar(failure.message ?? '选择图片失败，请重试');
+    } on MissingPluginException {
+      if (mounted) _showSnackBar('当前设备不支持选择图片');
+    } catch (_) {
+      if (mounted) _showSnackBar('选择图片失败，请重试');
+    }
   }
 
   String _statusText(HermesRuntimeStatus status) {
@@ -215,46 +260,60 @@ class _HermesChatPageState extends State<HermesChatPage> {
                 padding: const EdgeInsets.fromLTRB(16, 2, 12, 2),
                 child: Row(
                   children: [
-                    Flexible(
-                      child: Tooltip(
-                        message: '${_controller.currentProviderLabel} · 切换模型或配置 API Key',
-                        child: ActionChip(
-                          avatar: const Icon(Icons.memory, size: 16),
-                          label: Text(
-                            _controller.currentModelLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 12),
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Flexible(
+                            child: Tooltip(
+                              message: '${_controller.currentProviderLabel} · 切换模型或配置 API Key',
+                              child: ActionChip(
+                                avatar: const Icon(Icons.memory, size: 16),
+                                label: Text(
+                                  _controller.currentModelLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                                visualDensity: VisualDensity.compact,
+                                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                onPressed: () => showHermesModelSheet(context, _controller),
+                              ),
+                            ),
                           ),
-                          visualDensity: VisualDensity.compact,
-                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          onPressed: () => showHermesModelSheet(context, _controller),
-                        ),
+                          const SizedBox(width: 6),
+                          Tooltip(
+                            message: '授权与自动批准设置',
+                            child: ActionChip(
+                              avatar: Icon(
+                                autoApprove ? Icons.gpp_maybe_outlined : Icons.shield_outlined,
+                                size: 16,
+                                color: autoApprove ? scheme.error : null,
+                              ),
+                              label: Text(
+                                _controller.approvalModeLabel,
+                                style: TextStyle(fontSize: 12, color: autoApprove ? scheme.onErrorContainer : null),
+                              ),
+                              backgroundColor: autoApprove ? scheme.errorContainer : null,
+                              visualDensity: VisualDensity.compact,
+                              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              onPressed: () => showHermesSettingsSheet(context, _controller, initialTab: 2),
+                            ),
+                          ),
+                          if (_controller.commandRunning || _controller.modelBusy) ...[
+                            const SizedBox(width: 8),
+                            const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                          ],
+                        ],
                       ),
                     ),
                     const SizedBox(width: 6),
-                    Tooltip(
-                      message: '授权与自动批准设置',
-                      child: ActionChip(
-                        avatar: Icon(
-                          autoApprove ? Icons.gpp_maybe_outlined : Icons.shield_outlined,
-                          size: 16,
-                          color: autoApprove ? scheme.error : null,
-                        ),
-                        label: Text(
-                          _controller.approvalModeLabel,
-                          style: TextStyle(fontSize: 12, color: autoApprove ? scheme.onErrorContainer : null),
-                        ),
-                        backgroundColor: autoApprove ? scheme.errorContainer : null,
-                        visualDensity: VisualDensity.compact,
-                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        onPressed: () => showHermesSettingsSheet(context, _controller, initialTab: 2),
-                      ),
+                    IconButton.filledTonal(
+                      tooltip: '命令面板',
+                      onPressed: _controller.commandRunning ? null : () => showHermesCommandSheet(context, _controller),
+                      visualDensity: VisualDensity.compact,
+                      iconSize: 20,
+                      icon: const Icon(Icons.add),
                     ),
-                    if (_controller.commandRunning || _controller.modelBusy) ...[
-                      const SizedBox(width: 8),
-                      const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-                    ],
                   ],
                 ),
               ),
@@ -289,15 +348,22 @@ class _HermesChatPageState extends State<HermesChatPage> {
                     ],
                   ),
                 ),
+              if (_controller.pendingImages.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+                  child: HermesPendingImagesStrip(controller: _controller),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     IconButton.filledTonal(
-                      tooltip: '命令面板',
-                      onPressed: _controller.commandRunning ? null : () => showHermesCommandSheet(context, _controller),
-                      icon: const Icon(Icons.add),
+                      tooltip: '上传图片',
+                      onPressed: busy || _controller.commandRunning || _controller.sessionBusy || _controller.starting
+                          ? null
+                          : () => unawaited(_pickImages()),
+                      icon: const Icon(Icons.add_photo_alternate_outlined),
                     ),
                     const SizedBox(width: 6),
                     Expanded(
@@ -311,6 +377,7 @@ class _HermesChatPageState extends State<HermesChatPage> {
                         onSubmitted: (_) => unawaited(_send()),
                         decoration: InputDecoration(
                           hintText: '给 Hermes 发消息…',
+                          hintMaxLines: 1,
                           filled: true,
                           isDense: true,
                           border: OutlineInputBorder(
@@ -384,13 +451,40 @@ class _HermesChatPageState extends State<HermesChatPage> {
     final scheme = Theme.of(context).colorScheme;
     switch (message.role) {
       case HermesChatRole.user:
+        final hasText = message.text.trim().isNotEmpty;
         return Align(
           alignment: Alignment.centerRight,
           child: Container(
             margin: const EdgeInsets.only(top: 10, left: 36),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(color: scheme.primaryContainer, borderRadius: BorderRadius.circular(16)),
-            child: SelectableText(message.text),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (message.imageCount > 0)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.image_outlined, size: 15, color: scheme.onPrimaryContainer),
+                        const SizedBox(width: 4),
+                        Text(
+                          message.imageCount == 1 ? '图片' : '图片 × ${message.imageCount}',
+                          style: TextStyle(fontSize: 12, color: scheme.onPrimaryContainer),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (message.imageCount > 0 && hasText) const SizedBox(height: 6),
+                if (hasText) SelectableText(message.text),
+              ],
+            ),
           ),
         );
       case HermesChatRole.assistant:
