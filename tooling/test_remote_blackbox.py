@@ -1075,8 +1075,43 @@ class RemoteBlackboxTests(unittest.TestCase):
             request["headers"].get("authorization") == f"Bearer {secret}",
             "Live 建连请求未携带 Bearer 密钥",
         )
-        self.assertIn("hermes_delegate", request["body"])
-        self.assertFalse(secret in request["body"], "Live 建连请求体泄露了密钥")
+        self.assertRegex(
+            request["headers"].get("content-type", ""),
+            r"^multipart/form-data; boundary=",
+            "Live 建连请求必须是 typed multipart",
+        )
+        body = request["body"]
+        self.assertIn("v=0\r\no=offer\r\ns=blackbox\r\n", body)
+        self.assertIn('name="session"', body)
+        session_part = body.split('name="session"', 1)[1]
+        session_start = session_part.find("{")
+        self.assertGreaterEqual(session_start, 0, "session multipart 字段缺少 JSON")
+        try:
+            session, _ = json.JSONDecoder().raw_decode(session_part[session_start:])
+        except json.JSONDecodeError:
+            self.fail("session multipart 字段不是有效 JSON")
+        self.assertIsInstance(session, dict)
+        assert isinstance(session, dict)
+        self.assertEqual(session.get("type"), "realtime")
+        self.assertEqual(session.get("model"), "remote-blackbox-model")
+        audio = session.get("audio")
+        self.assertIsInstance(audio, dict)
+        assert isinstance(audio, dict)
+        output_config = audio.get("output")
+        self.assertIsInstance(output_config, dict)
+        assert isinstance(output_config, dict)
+        self.assertEqual(output_config.get("voice"), "remote-blackbox-voice")
+        tools = session.get("tools")
+        self.assertIsInstance(tools, list)
+        delegate_tool = next(
+            (item for item in tools or [] if isinstance(item, dict) and item.get("name") == "hermes_delegate"),
+            None,
+        )
+        self.assertIsNotNone(delegate_tool, "Live session tools 缺少 hermes_delegate")
+        assert delegate_tool is not None
+        self.assertEqual((delegate_tool.get("parameters") or {}).get("required"), ["request"])
+        self.assertIn("hermes_delegate", body)
+        self.assertFalse(secret in body, "Live 建连请求体泄露了密钥")
 
         self.bridge.call("desktop.live.signal", {"type": "answered", "callId": call_id})
         self.bridge.call("desktop.live.signal", {"type": "open", "callId": call_id})
