@@ -15,6 +15,7 @@ import '../../resources/resource_models.dart';
 import '../../resources/resource_repository.dart';
 import '../../runtime/hermes_runtime_client.dart';
 import '../../state/appearance_state.dart';
+import '../../state/interface_settings_state.dart';
 import '../../state/smart_canvas_state.dart';
 import '../assistant/live_binding.dart';
 import '../assistant/live_controls.dart';
@@ -622,6 +623,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final palette = PetPalette.resolve(context, ref.watch(accentProvider).id);
+    final collapseThinking = ref.watch(interfaceSettingsProvider.select((s) => s.thinkingCollapsedByDefault));
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: hermesSystemOverlay(theme.brightness),
       child: Scaffold(
@@ -674,7 +676,11 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                                       controller: _scroll,
                                       padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
                                       itemCount: _controller.messages.length,
-                                      itemBuilder: (context, index) => _message(context, _controller.messages[index]),
+                                      itemBuilder: (context, index) => _message(
+                                        context,
+                                        _controller.messages[index],
+                                        collapseThinking: collapseThinking,
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -1112,7 +1118,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     );
   }
 
-  Widget _message(BuildContext context, HermesChatMessage message) {
+  Widget _message(BuildContext context, HermesChatMessage message, {bool collapseThinking = false}) {
     final scheme = Theme.of(context).colorScheme;
     final surfaces = AppSurfaces.of(context);
     final colors = AppColors.of(context);
@@ -1205,6 +1211,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                     active: activeReasoning,
                     elapsed: activeReasoning ? _turnElapsed : null,
                     tokensPerSecond: activeReasoning ? _controller.tokensPerSecond : null,
+                    initiallyExpanded: !collapseThinking,
                   ),
                 ),
               if (message.text.isNotEmpty)
@@ -1231,11 +1238,14 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
           ),
         );
       case HermesChatRole.tool:
-        return HermesToolCard(
-          toolName: message.toolName ?? 'tool',
-          detail: message.detail,
-          running: message.running,
-          failed: message.failed,
+        return Padding(
+          padding: const EdgeInsets.only(left: 2, right: 18, top: 8, bottom: 2),
+          child: HermesToolCard(
+            toolName: message.toolName ?? 'tool',
+            detail: message.detail,
+            running: message.running,
+            failed: message.failed,
+          ),
         );
       case HermesChatRole.command:
         return GlassSurface(

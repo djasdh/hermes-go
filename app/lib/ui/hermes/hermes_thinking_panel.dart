@@ -57,18 +57,16 @@ class _HermesThinkingPanelState extends State<HermesThinkingPanel> {
     final colors = AppColors.of(context);
     final active = widget.active;
     final hasText = widget.text.trim().isNotEmpty;
-    final title = active ? '正在思考' : 'Thought';
+    final title = active ? 'Thinking' : 'Thought';
     final actionLabel = _expanded ? '收起思考过程' : '展开思考过程';
     final tokens = widget.tokensPerSecond;
     final showTokens = tokens != null && tokens.isFinite && tokens > 0;
-    final borderRadius = BorderRadius.circular(14);
+    final borderRadius = BorderRadius.circular(16);
 
-    return Container(
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
-        borderRadius: borderRadius,
-      ),
+    return GlassSurface(
+      tier: GlassTier.card,
+      borderRadius: borderRadius,
+      padding: EdgeInsets.zero,
       child: Material(
         type: MaterialType.transparency,
         child: Column(
@@ -86,14 +84,14 @@ class _HermesThinkingPanelState extends State<HermesThinkingPanel> {
                   onTap: _toggle,
                   borderRadius: borderRadius,
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 42),
+                    constraints: const BoxConstraints(minHeight: 44),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                       child: Row(
                         children: [
                           Icon(
                             active ? Icons.psychology_outlined : Icons.auto_awesome_rounded,
-                            size: 17,
+                            size: 18,
                             color: scheme.primary,
                           ),
                           const SizedBox(width: 8),
@@ -114,7 +112,7 @@ class _HermesThinkingPanelState extends State<HermesThinkingPanel> {
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,
                                 height: 1.2,
-                                color: scheme.onSurfaceVariant,
+                                color: scheme.onSurface,
                               ),
                             ),
                           ),

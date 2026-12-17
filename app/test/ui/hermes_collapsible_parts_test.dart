@@ -35,20 +35,20 @@ void main() {
       await tester.pump();
 
       expect(tester.takeException(), isNull);
-      expect(find.text('正在思考'), findsOneWidget);
+      expect(find.text('Thinking'), findsOneWidget);
       expect(find.text('0:04'), findsOneWidget);
       expect(find.text('23.5 tok/s'), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
       expect(find.textContaining('先算电压', findRichText: true), findsWidgets);
 
-      await tester.tap(find.text('正在思考'));
+      await tester.tap(find.text('Thinking'));
       await _pumpToggle(tester);
       expect(find.textContaining('先算电压', findRichText: true), findsNothing);
       // Header stays visible while collapsed.
-      expect(find.text('正在思考'), findsOneWidget);
+      expect(find.text('Thinking'), findsOneWidget);
       expect(find.text('0:04'), findsOneWidget);
 
-      await tester.tap(find.text('正在思考'));
+      await tester.tap(find.text('Thinking'));
       await _pumpToggle(tester);
       expect(find.textContaining('先算电压', findRichText: true), findsWidgets);
       expect(tester.takeException(), isNull);
@@ -64,7 +64,7 @@ void main() {
 
       expect(tester.takeException(), isNull);
       expect(find.text('Thought'), findsOneWidget);
-      expect(find.text('正在思考'), findsNothing);
+      expect(find.text('Thinking'), findsNothing);
       expect(find.text('0:04'), findsOneWidget);
       expect(find.textContaining('tok/s'), findsNothing);
       expect(find.textContaining('不应在折叠时可见', findRichText: true), findsNothing);
@@ -92,7 +92,7 @@ void main() {
       await tester.pumpWidget(_wrap(const HermesThinkingPanel(text: '第一段思考', active: true)));
       await tester.pump();
 
-      await tester.tap(find.text('正在思考'));
+      await tester.tap(find.text('Thinking'));
       await _pumpToggle(tester);
       expect(find.textContaining('第一段思考', findRichText: true), findsNothing);
 
