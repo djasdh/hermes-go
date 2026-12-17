@@ -59,6 +59,11 @@ const FILES = {
   'app/session/hooks/use-message-stream/gateway-event/session-info.ts': '057158631614a3b04d9a37c87f2b059b248702f5283ec6cf0677ce5538b3451a',
   'app/session/hooks/use-message-stream/gateway-event/tools.ts': 'bf020f6f9b529cd2236519f94febf222fb2ec58f80c047d493de5fa9072cdd7f',
   'app/session/hooks/use-message-stream/gateway-event/status.ts': 'ebd152ed3c56a08f494b6c8f59533543cb4feba91aa06f3da6be13409d185c8a',
+  'store/tool-progress.ts': '7a1ea431dc1b115c16d1b1440d1eb1279db1e1cdd63711b0a417da8c46fcdbf6',
+  'store/provider-wait.ts': 'aae74517f440f5a9ee0be3d5c31183f778132b7d7ae8d4b5f71a587a3af9e217',
+  'store/tool-drafting.ts': '8efba938e2c13848565d01e20d0bd5fba601fc7055becddc3c2f82f59fb22971',
+  'store/subagents.ts': '90bd70ec31fbbf27961cd44082d7a47f591d52dd3e26f5dc1911b368471f7142',
+  'store/compaction.ts': 'c40843ebcff04f39ab7c0fbe6139506285e29d70405e974e8806adc5a7b3056a',
 }
 
 const args = process.argv.slice(2)
@@ -72,7 +77,9 @@ if (!existsSync(upstreamRoot) || !statSync(upstreamRoot).isDirectory()) {
   throw new Error(`找不到上游源码目录：${upstreamRoot}`)
 }
 
-const listed = new Set(Object.keys(FILES))
+// store/ 下的业务状态模块统一经 stream-host 按 state 作用域包装调用：
+// 提取的调用方仍从 stream-host 取符号，不直接引用模块级单例原子。
+const listed = new Set(Object.keys(FILES).filter(rel => !rel.startsWith('store/')))
 function relativeTo(outRel, targetAbs) {
   let rel = path.relative(path.dirname(outputPath(outRel)), targetAbs).split(path.sep).join('/')
   if (!rel.startsWith('.')) rel = './' + rel
@@ -118,6 +125,9 @@ function rewriteSpecifier(outRel, spec) {
     }
     return shimSpecifier(outRel)
   }
+  // nanostores 是宿主已安装的 MIT 依赖，保持裸说明符由 Node 解析；
+  // 其余未提取的界面/框架依赖仍统一注入 stream-host。
+  if (spec === 'nanostores') return spec
   if (!spec.startsWith('.')) return shimSpecifier(outRel)
   const resolved = resolveUpstreamRelative(outRel, spec)
   if (resolved === '@root/segment-identity.ts') {
