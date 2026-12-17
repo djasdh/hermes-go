@@ -1,0 +1,119 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; background: transparent; }
+    body { overflow-x: hidden; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+    iframe { display: block; width: 100%; height: 120px; border: 0; background: transparent; }
+  </style>
+</head>
+<body>
+  <iframe id="frame" sandbox="allow-scripts"></iframe>
+  <script>
+    (function () {
+      var frame = document.getElementById('frame');
+
+      function clampHeight(value) {
+        var n = Math.ceil(Number(value) || 0);
+        if (!isFinite(n) || n <= 0) return 0;
+        return Math.max(48, Math.min(8000, n));
+      }
+
+      function report(rawHeight) {
+        var h = clampHeight(rawHeight);
+        if (!h) return;
+        frame.style.height = h + 'px';
+        try {
+          // Flutter 注入的 JS channel；壳页面本身只暴露 window.HermesMotionCanvas。
+          if (window.HermesCanvasBridge && typeof window.HermesCanvasBridge.postMessage === 'function') {
+            window.HermesCanvasBridge.postMessage(JSON.stringify({ type: 'height', value: h }));
+          }
+        } catch (e) {}
+      }
+
+      window.addEventListener('message', function (event) {
+        // 只接受来自内部沙箱 iframe 的消息。
+        if (!frame || event.source !== frame.contentWindow) return;
+        var data = event.data;
+        if (!data || typeof data !== 'object') return;
+        if (data.source !== 'hermes-canvas' || data.type !== 'height') return;
+        report(data.height);
+      });
+
+      function color(value, fallback) {
+        return typeof value === 'string' && /^[#(),.%\w\s-]+$/.test(value) ? value : fallback;
+      }
+
+      window.HermesMotionCanvas = {
+        render: function (payload) {
+          var p = payload;
+          if (typeof p === 'string') {
+            try { p = JSON.parse(p); } catch (e) { p = {}; }
+          }
+          if (!p || typeof p !== 'object') p = {};
+          var t = p.theme && typeof p.theme === 'object' ? p.theme : {};
+
+          var vars = ':root{' +
+            '--h-bg:' + color(t.bg, 'transparent') + ';' +
+            '--h-fg:' + color(t.fg, '#1e232e') + ';' +
+            '--h-primary:' + color(t.primary, '#b05523') + ';' +
+            '--h-primary-container:' + color(t.primaryContainer, '#fde1d5') + ';' +
+            '--h-on-primary-container:' + color(t.onPrimaryContainer, '#5a2200') + ';' +
+            '--h-surface:' + color(t.surface, '#f0f4fd') + ';' +
+            '--h-surface-high:' + color(t.surfaceHigh, '#e7ebf4') + ';' +
+            '--h-muted:' + color(t.muted, '#4f5562') + ';' +
+            '--h-border:' + color(t.border, '#dce0e8') + ';' +
+            '--h-font:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans SC",sans-serif;' +
+            'color-scheme:' + (t.dark ? 'dark' : 'light') + ';' +
+            '}';
+
+          var base = '<style>' + vars +
+            '*{box-sizing:border-box}' +
+            'html,body{margin:0;padding:0;background:var(--h-bg);font-family:var(--h-font);color:var(--h-fg);font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}' +
+            'body{background:var(--h-bg);overflow-x:hidden;word-break:break-word}' +
+            'button,input,select,textarea{font:inherit}' +
+            'a{color:var(--h-primary)}' +
+            'svg{max-width:100%}' +
+            '</style>';
+
+          var measure = '<script>(function(){' +
+            'var last=-1;' +
+            'function measure(){' +
+            'try{' +
+            'var b=document.body,d=document.documentElement;' +
+            'if(!b||!d)return;' +
+            'var h=Math.max(b.scrollHeight,b.offsetHeight,d.scrollHeight,d.offsetHeight,Math.ceil(d.getBoundingClientRect().height||0));' +
+            'h=Math.ceil(h);' +
+            'if(h>0&&h!==last){last=h;parent.postMessage({source:"hermes-canvas",type:"height",height:h},"*");}' +
+            '}catch(e){}' +
+            '}' +
+            'var scheduled=false;' +
+            'function schedule(){if(scheduled)return;scheduled=true;setTimeout(function(){scheduled=false;measure();},32);}' +
+            'if(window.ResizeObserver){try{var ro=new ResizeObserver(schedule);ro.observe(document.documentElement);ro.observe(document.body);document.querySelectorAll("body *").forEach(function(el){ro.observe(el);});}catch(e){}}' +
+            'if(window.MutationObserver){try{new MutationObserver(schedule).observe(document.documentElement,{childList:true,subtree:true,characterData:true});}catch(e){}}' +
+            'window.addEventListener("load",measure);' +
+            'window.addEventListener("error",schedule);' +
+            'window.addEventListener("transitionend",schedule,true);' +
+            'window.addEventListener("animationend",schedule,true);' +
+            'window.addEventListener("animationiteration",schedule,true);' +
+            'window.addEventListener("click",function(){setTimeout(measure,60);setTimeout(measure,240);});' +
+            'window.addEventListener("input",function(){setTimeout(measure,60);});' +
+            'window.addEventListener("change",function(){setTimeout(measure,60);});' +
+            'setTimeout(measure,0);setTimeout(measure,30);setTimeout(measure,120);setTimeout(measure,400);setTimeout(measure,900);setTimeout(measure,1600);' +
+            'setInterval(measure,400);' +
+            '})();<\/script>';
+
+          var csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; img-src data: blob:; font-src data:; connect-src \'none\'; media-src \'none\'; frame-src \'none\';">';
+
+          frame.style.height = '120px';
+          frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8">' +
+            '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+            csp + base + '</head><body>' + String(p.html == null ? '' : p.html) + measure + '</body></html>';
+        }
+      };
+    })();
+  </script>
+</body>
+</html>

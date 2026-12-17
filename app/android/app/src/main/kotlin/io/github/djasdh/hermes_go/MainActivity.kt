@@ -193,6 +193,7 @@ class MainActivity : FlutterActivity() {
         appChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
                 "getTimeZoneId" -> result.success(TimeZone.getDefault().id)
+                "getStorageDir" -> result.success(filesDir.absolutePath)
                 "notificationSettings" -> {
                     val manager = getSystemService(NotificationManager::class.java)
                     if (Build.VERSION.SDK_INT >= 33 && !manager.areNotificationsEnabled() &&

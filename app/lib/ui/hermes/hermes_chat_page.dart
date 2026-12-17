@@ -10,11 +10,16 @@ import '../../pet/pet_controller.dart';
 import '../../pet/pet_theme.dart';
 import '../../pet/pet_view.dart';
 import '../../runtime/hermes_chat_controller.dart';
+import '../../runtime/hermes_control_models.dart';
+import '../../resources/resource_models.dart';
+import '../../resources/resource_repository.dart';
 import '../../runtime/hermes_runtime_client.dart';
 import '../../state/appearance_state.dart';
+import '../../state/smart_canvas_state.dart';
 import '../assistant/live_binding.dart';
 import '../assistant/live_controls.dart';
 import '../phone/phone_panel.dart';
+import '../resources/resource_library_page.dart';
 import '../theme/theme.dart';
 import 'hermes_command_sheet.dart';
 import 'hermes_history_sheet.dart';
@@ -23,6 +28,7 @@ import 'hermes_model_sheet.dart';
 import 'hermes_pending_images.dart';
 import 'hermes_queued_prompts.dart';
 import 'hermes_settings_sheet.dart';
+import 'hermes_rich_message.dart';
 import 'hermes_theme.dart';
 
 /// Hermes 主页 —— 唯一的一屏：
@@ -62,6 +68,12 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
   DateTime? _turnStartedAt;
   Duration _turnElapsed = Duration.zero;
 
+  ResourceRepository? _resources;
+  Future<ResourceRepository?>? _resourcesFuture;
+  Timer? _resourceTimer;
+  String? _lastSessionSyncSignature;
+  final Map<String, String> _pendingFileResources = <String, String>{};
+
   @override
   void initState() {
     super.initState();
@@ -71,6 +83,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     widget.promptRelay?.addListener(_onPromptRelay);
     _composerFocus.addListener(_onComposerFocusChanged);
     unawaited(_controller.initialize());
+    unawaited(_ensureResources());
   }
 
   @override
@@ -82,6 +95,8 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
   @override
   void dispose() {
     _turnTimer?.cancel();
+    _resourceTimer?.cancel();
+    _resources?.dispose();
     widget.promptRelay?.removeListener(_onPromptRelay);
     widget.onPetMood?.call(PetMood.idle);
     _controller.removeListener(_onControllerChanged);
@@ -141,6 +156,8 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
       _turnTimer = null;
       _turnElapsed = Duration.zero;
     }
+    _trackPendingUploads();
+    _scheduleResourceSync();
     final prefill = _controller.prefillText;
     if (prefill == null) return;
     final text = _controller.consumePrefill();
@@ -196,16 +213,19 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
       await showHermesCommandSheet(context, _controller, initialQuery: token);
       return;
     }
+    final smartCanvas = ref.read(smartCanvasProvider);
+    final prompt = text.trim().isEmpty || !smartCanvas ? text : '$text\n\n$hermesCanvasPromptHint';
+    final shown = smartCanvas && text.trim().isNotEmpty ? text : null;
     if (_controller.turnRunning) {
       if (_controller.status.canonical == false) return;
       _composer.clear();
       if (mounted) setState(() {});
-      await _controller.queueMessage(text);
+      await _controller.queueMessage(prompt, display: shown);
       return;
     }
     _composer.clear();
     if (mounted) setState(() {});
-    await _controller.send(text);
+    await _controller.send(prompt, display: shown);
   }
 
   Future<void> _pickImages() async {
@@ -230,6 +250,8 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
           _showSnackBar(error);
           break;
         }
+        final pending = _controller.pendingImages.isNotEmpty ? _controller.pendingImages.last : null;
+        if (pending != null) unawaited(_recordPendingUpload(pending, bytes));
       }
     } on PlatformException catch (failure) {
       if (mounted) _showSnackBar(failure.message ?? '选择图片失败，请重试');
@@ -238,6 +260,192 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     } catch (_) {
       if (mounted) _showSnackBar('选择图片失败，请重试');
     }
+  }
+
+  Future<ResourceRepository?> _ensureResources() async {
+    final existing = _resources;
+    if (existing != null) return existing;
+    final future = _resourcesFuture ??= _openResources();
+    return future;
+  }
+
+  Future<ResourceRepository?> _openResources() async {
+    try {
+      final repo = await ResourceRepository.open();
+      if (!mounted) {
+        repo.dispose();
+        return null;
+      }
+      _resources = repo;
+      _scheduleResourceSync();
+      return repo;
+    } catch (_) {
+      _resourcesFuture = null;
+      return null;
+    }
+  }
+
+  Future<void> _recordPendingUpload(HermesPendingImage pending, Uint8List bytes) async {
+    final repo = _resources ?? await _ensureResources();
+    if (repo == null) return;
+    try {
+      final mime = pending.mime.isNotEmpty ? pending.mime : _guessImageMime(pending.name);
+      final file = await repo.addFile(
+        name: pending.name,
+        mime: mime,
+        bytes: bytes,
+        sessionId: _controller.sessionId,
+        messageId: pending.id,
+      );
+      if (!_controller.pendingImages.any((image) => image.id == pending.id)) {
+        await repo.markFileSent(file.id, remotePath: 'hermes', sessionId: _controller.sessionId, messageId: pending.id);
+      } else {
+        _pendingFileResources[pending.id] = file.id;
+      }
+    } catch (_) {
+      // Resource library recording is best-effort and must not block sending.
+    }
+  }
+
+  static String _guessImageMime(String name) {
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.webp')) return 'image/webp';
+    return 'image/png';
+  }
+
+  void _trackPendingUploads() {
+    final repo = _resources;
+    if (repo == null || _pendingFileResources.isEmpty) return;
+    final pendingIds = _controller.pendingImages.map((image) => image.id).toSet();
+    final sent = _pendingFileResources.keys.where((id) => !pendingIds.contains(id)).toList();
+    for (final pendingId in sent) {
+      final fileId = _pendingFileResources.remove(pendingId);
+      if (fileId == null) continue;
+      unawaited(
+        repo.markFileSent(fileId, remotePath: 'hermes', sessionId: _controller.sessionId, messageId: pendingId).catchError((_) {}),
+      );
+    }
+  }
+
+  void _scheduleResourceSync() {
+    if (_resources == null) return;
+    _resourceTimer?.cancel();
+    _resourceTimer = Timer(const Duration(milliseconds: 600), () => unawaited(_syncResources()));
+  }
+
+  HermesSessionSummary? _summaryForSession(String sessionId) {
+    for (final row in _controller.sessions) {
+      if (row.id == sessionId || row.sessionId == sessionId || row.resolvedId == sessionId) return row;
+    }
+    return null;
+  }
+
+  static DateTime? _secondsToDate(double? seconds) {
+    if (seconds == null || !seconds.isFinite || seconds <= 0) return null;
+    return DateTime.fromMillisecondsSinceEpoch((seconds * 1000).round());
+  }
+
+  Future<void> _syncResources() async {
+    final repo = _resources;
+    if (repo == null) return;
+    try {
+      final now = DateTime.now();
+      final sessionId = _controller.sessionId;
+      final messages = _controller.messages;
+      if (sessionId != null && messages.isNotEmpty) {
+        final existing = repo.conversationById(sessionId);
+        final summary = _summaryForSession(sessionId);
+        final rawTitle = summary?.displayTitle.trim() ?? '';
+        final title = rawTitle.isNotEmpty ? rawTitle : (existing?.title ?? _controller.provisionalTitle);
+        final resourceMessages = <ResourceMessage>[
+          for (final message in messages)
+            ResourceMessage(
+              id: '${message.id}',
+              role: message.role.name,
+              text: message.text,
+              createdAt: message.createdAt,
+              label: message.label,
+            ),
+        ];
+        await repo.saveConversation(
+          ResourceConversation(
+            sessionId: sessionId,
+            title: title.isEmpty ? '新会话' : title,
+            createdAt: existing?.createdAt ?? messages.first.createdAt,
+            updatedAt: now,
+            messages: resourceMessages,
+            model: summary?.model ?? existing?.model,
+            pinned: summary?.pinned ?? existing?.pinned ?? false,
+            remoteDeleted: false,
+          ),
+        );
+      }
+
+      final rows = _controller.sessions;
+      if (rows.isEmpty) return;
+      final signature = rows.map((r) => '${r.targetId}:${r.displayTitle}:${r.pinned}:${r.lastActiveAt}:${r.messageCount}').join('|');
+      if (signature == _lastSessionSyncSignature) return;
+      _lastSessionSyncSignature = signature;
+      for (final row in rows) {
+        final id = row.targetId;
+        if (id.isEmpty) continue;
+        final existing = repo.conversationById(id);
+        if (existing == null) {
+          final updated = _secondsToDate(row.lastActiveAt) ?? _secondsToDate(row.startedAt) ?? now;
+          await repo.saveConversation(
+            ResourceConversation(
+              sessionId: id,
+              title: row.displayTitle.trim().isEmpty ? '未命名对话' : row.displayTitle.trim(),
+              createdAt: _secondsToDate(row.startedAt) ?? updated,
+              updatedAt: updated,
+              messages: const [],
+              model: row.model,
+              pinned: row.pinned,
+            ),
+          );
+        } else if (existing.pinned != row.pinned || (existing.messages.isEmpty && existing.title != row.displayTitle)) {
+          await repo.saveConversation(
+            existing.copyWith(
+              title: existing.messages.isEmpty && row.displayTitle.trim().isNotEmpty ? row.displayTitle.trim() : existing.title,
+              pinned: row.pinned,
+              remoteDeleted: false,
+            ),
+          );
+        }
+      }
+    } catch (_) {
+      // Local resource recording is best-effort.
+    }
+  }
+
+  Future<void> _openResourceLibrary() async {
+    final repo = await _ensureResources();
+    if (!mounted) return;
+    if (repo == null) {
+      _showSnackBar('资源库暂时不可用');
+      return;
+    }
+    await _syncResources();
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ResourceLibraryPage(repository: repo, onOpenConversation: _openConversationFromLibrary),
+      ),
+    );
+  }
+
+  Future<bool> _openConversationFromLibrary(String sessionId) async {
+    if (_controller.turnRunning || _controller.sessionBusy) {
+      _showSnackBar('当前有任务进行中，稍后再打开');
+      return false;
+    }
+    final ok = await _controller.resumeSession(sessionId);
+    if (ok && mounted) {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    }
+    return ok;
   }
 
   void _copyMessage(HermesChatMessage message) {
@@ -289,6 +497,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
         }
 
         final statusColor = _statusColor(sheetContext, status);
+        final scheme = Theme.of(sheetContext).colorScheme;
         return SafeArea(
           top: false,
           child: SingleChildScrollView(
@@ -296,11 +505,46 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                Consumer(
+                  builder: (context, ref, _) {
+                    final enabled = ref.watch(smartCanvasProvider);
+                    return SwitchListTile(
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 1),
+                      secondary: Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: scheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Icon(Icons.auto_awesome_rounded, size: 21, color: scheme.onPrimaryContainer),
+                      ),
+                      title: Text(
+                        '智能画布',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: scheme.onSurface),
+                      ),
+                      subtitle: Text(
+                        '回答中生成可交互 HTML/SVG 图解',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                      ),
+                      value: enabled,
+                      onChanged: (value) => unawaited(ref.read(smartCanvasProvider.notifier).setEnabled(value)),
+                    );
+                  },
+                ),
                 _SheetTile(
                   icon: Icons.phone_android_rounded,
                   title: '手机操控',
                   subtitle: '无障碍、截图与设备操作',
                   onTap: () => run(_openPhonePanel),
+                ),
+                _SheetTile(
+                  icon: Icons.collections_bookmark_outlined,
+                  title: '资源库',
+                  subtitle: '本机保存的对话记录与上传文件',
+                  onTap: () => run(() => unawaited(_openResourceLibrary())),
                 ),
                 _SheetTile(
                   icon: Icons.notifications_outlined,
@@ -885,7 +1129,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (message.text.isNotEmpty)
-                HermesMarkdown(message.text, style: TextStyle(fontSize: 15.5, height: 1.6, color: scheme.onSurface))
+                HermesRichMessage(message.text, style: TextStyle(fontSize: 15.5, height: 1.6, color: scheme.onSurface))
               else if (!message.interrupted)
                 Row(
                   mainAxisSize: MainAxisSize.min,
