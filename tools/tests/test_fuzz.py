@@ -140,7 +140,7 @@ class FuzzTests(unittest.TestCase):
             if isinstance(tool, dict) and isinstance(tool.get("name"), str) and isinstance(tool.get("inputSchema"), dict):
                 schemas[tool["name"]] = tool["inputSchema"]
         names = sorted(schemas)
-        self.assertEqual(len(names), 26)
+        self.assertEqual(len(names), 27)
         rng = random.Random(SEED)
         handled = 0
         for index in range(INVALID_ARGS_COUNT):

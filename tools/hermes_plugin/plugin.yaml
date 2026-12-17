@@ -7,6 +7,7 @@ provides_tools:
   - phone_open
   - phone_intent
   - phone_calendar_list
+  - phone_mascot
   - phone_notify
   - phone_clipboard
   - phone_screen

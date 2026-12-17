@@ -237,6 +237,24 @@ class PhoneTaskSessions(
         }
     }
 
+    /**
+     * 不占任务配额的吉祥物调用：仍先核对会话/回合围栏（已结束、已停止、正在重置或清理都拒绝），
+     * 再由 PhoneControl 转发到当前无障碍服务上的吉祥物组件；不需要屏幕租约或手机操控主开关。
+     */
+    fun detachedRefusal(caller: PhoneCaller): String? = synchronized(lock) {
+        when {
+            caller.runLifecycle != 1 -> "缺少可绑定的会话/回合上下文，吉祥物调用被拒绝"
+            resetting || selfCheck != null -> "手机操控正在重置，这一条没有执行；稍后再试。"
+            caller.sessionId in removedHostSessions -> PhoneTasks.RUN_ENDED_MESSAGE
+            Key(caller.sessionId, caller.runId) in endedRuns -> PhoneTasks.RUN_ENDED_MESSAGE
+            entries[Key(caller.sessionId, caller.runId)]?.stopped == true || caller.sessionId in stoppedSessions ->
+                PhoneTasks.STOPPED_MESSAGE
+            entries[Key(caller.sessionId, caller.runId)]?.sessionClosed == true ||
+                entries[Key(caller.sessionId, caller.runId)]?.closing == true -> PhoneTasks.RUN_ENDED_MESSAGE
+            else -> null
+        }
+    }
+
     fun admit(attribution: PhoneCaller?, parentDeadlineMs: Long? = null): Admission = admitFrom(attribution, parentDeadlineMs)
 
     internal fun admitFrom(attribution: PhoneCaller?, parentDeadlineMs: Long? = null): Admission {

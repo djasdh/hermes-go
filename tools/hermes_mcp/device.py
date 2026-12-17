@@ -611,6 +611,13 @@ class Device:
                 if isinstance(section, str) and section in _SECTION_FROM_NATIVE:
                     data["section"] = _SECTION_FROM_NATIVE[section]
                 data.setdefault("text", text)
+        elif tool_name == "mascot":
+            try:
+                parsed = json.loads(text)
+            except (TypeError, json.JSONDecodeError):
+                parsed = None
+            if isinstance(parsed, dict):
+                data = {"text": text, **parsed}
         elif tool_name == "run" and text.lstrip().startswith("{"):
             try:
                 parsed = json.loads(text)
@@ -772,6 +779,9 @@ class Device:
                 uncertain=True,
                 timeout_ms=timeout_ms + 5000,
             )
+        if name == "mascot":
+            timeout_ms = normalized["timeout_ms"] + 5_000 if normalized["action"] == "ask" else 15_000
+            return self._do("mascot", "mascot", dict(normalized), normalized, uncertain=False, timeout_ms=timeout_ms)
         if name == "diagnostics":
             native_args = {
                 "section": _SECTION_TO_NATIVE[normalized["section"]],

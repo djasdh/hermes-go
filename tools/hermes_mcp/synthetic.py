@@ -33,7 +33,7 @@ DIAG_PATH = "/data/user/0/io.github.ccch1mneyyy.dsh_app/files/diagnostics"
 TOOL_NAMES = frozenset({
     "apps", "open", "intent", "calendar_list", "notify", "clipboard", "screen",
     "tap", "tap_xy", "type", "scroll", "key", "collect", "run", "handoff",
-    "android_shell", "diagnostics",
+    "android_shell", "diagnostics", "mascot",
     "photos_recent", "photo_view", "notify_user", "recent_notices", "map_open",
     "reminder", "public_lookup",
     "get_media_result", "resume_media",
@@ -1691,6 +1691,28 @@ class Synthetic:
         return {"command": stripped, "identity": {"uid": 2000, "user": "shell"},
                 "exit_code": exit_code, "stdout": stdout, "stderr": stderr,
                 "truncated": False, "timed_out": False}, None
+
+    def _tool_mascot(self, args: dict[str, Any]) -> ToolResult:
+        """合成吉祥物：只验证动作与字段，不触及真实悬浮层。"""
+        action = args.get("action")
+        if action not in ("show", "hide", "say", "live", "ask", "status", "collapse"):
+            _invalid("mascot 需要有效 action")
+        fields = {
+            "show": {"action", "mood", "text"},
+            "hide": {"action"},
+            "say": {"action", "mood", "text"},
+            "live": {"action", "mood", "text", "percent"},
+            "ask": {"action", "question", "choices", "free_form", "multi_select", "timeout_ms"},
+            "status": {"action"},
+            "collapse": {"action"},
+        }[str(action)]
+        _fields(args, fields, ("action",) if action != "ask" else ("action", "question"))
+        if action == "ask":
+            return {"ok": True, "answered": False, "reason": "unavailable"}, None
+        if action in ("say", "live") and not isinstance(args.get("text"), str):
+            _invalid("mascot 需要 text")
+        ok = action not in ("hide",)
+        return {"ok": True, "visible": ok, "action": action}, None
 
     def _diag_text(self, section: str) -> str:
         if section == "summary":

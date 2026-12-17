@@ -1,0 +1,88 @@
+# Hermes 吉祥物悬浮组件
+
+以现有 Hermes 品牌形象（`ic_launcher_foreground.svg` 的莱茵橙软体）作为 Android 吉祥物，
+做成不依赖具体会话/操控业务的通用悬浮组件，并同时提供 Agent 可调用的原生工具接口。
+
+## 组件分层
+
+- `phone/mascot/MascotModel.kt`：纯 Kotlin 模型，无 Android 依赖。
+  - `MascotFeedState`：气泡内容状态机。新内容总是覆盖旧内容并重新计时；最后更新 5 秒后气泡消失，
+    保留 `last` 供回看；`recall` 重新展示并重新计时；`collapse` 只隐藏气泡。
+  - `MascotToolCodec` / `MascotAskSpec`：严格解析 `phone_mascot` 工具参数，逐动作限制字段。
+  - `MascotPromptRequest` / `MascotAnswerRules`：授权（按钮）与反问（问题）的统一结构；
+    支持选项单选、自由输入、单题多选（答案规范为 JSON 字符串数组）。
+- `phone/mascot/MascotAvatarView.kt`：直接加载现有品牌素材绘制头像、状态环与说话脉动，
+  跟随系统「移除动画」设置，不在后台持续动画。
+- `phone/mascot/MascotOverlay.kt`：窗口/触摸/键盘/倒计时的组合实现。
+  - 头像窗口与气泡/卡片窗口分离，均为 `TYPE_ACCESSIBILITY_OVERLAY`，常规不抢焦点。
+  - 头像可拖动并吸附左右边缘（复用 `EdgeSnap`），位置持久化在独立偏好文件
+    `hermes_mascot_overlay`，不与手机操控胶囊/小球的偏好混用。
+  - 通知按钮和授权/反问按钮统一使用受保护点击：`PromptInputPolicy`（刚出现防误触、注入手势期间、
+    被遮挡窗口拒绝）与读屏探索条件；注入手势期间窗口通过 `setPassThrough` 不可触摸，
+    截屏期间通过 `setCaptureHidden` 隐藏，窗口根纳入宿主的截图隐藏回执。
+  - 仅在输入回答时临时去掉 `FLAG_NOT_FOCUSABLE` 并弹出软键盘，提交/取消/销毁时立即恢复。
+- `phone/mascot/MascotHost.kt`：宿主接口，把组件与具体来源解耦；`ControlOverlay` 连接无障碍
+  服务时注册到 `PhoneRegistry.mascotHost`，断开/销毁时清除并取消待处理项。
+
+## 显示规则
+
+- **自动出现**：仅主屏操控。`ControlOverlay` 在显示中的主屏任务状态存在、且不是后台虚拟屏
+  （`onBackground()`、后台窗口/后台虚拟屏预览均排除）时启用自动显示。
+  Hermes Go 退到后台、其他应用在前台时无障碍浮层照常显示；后台虚拟屏任务不自动弹出。
+- **Agent 主动召唤**：无手机操控任务时，Agent 可调用 `phone_mascot` 的 `show` / `say` /
+  `live` / `ask` 主动显示吉祥物或交互；`hide` 隐藏，`collapse` 收起气泡保留吉祥物。
+- 授权与反问不受自动显示开关限制：有待处理授权/反问时强制显示头像与卡片，处理或失效后按原状态收回。
+
+## 气泡与会话接入
+
+`HermesCoordinator.mascotFeed()` 从当前显示会话投影：
+- 流式文本优先，其次是工具进度（`percent` 映射为文字「正在执行工具 · NN%」，不伪造进度条），
+  最后是最近一句 Agent 回复；
+- `HermesNotifications.render()` 仅在内容签名变化时调用 `publishFeed`，不因无关状态刷新重置 5 秒计时；
+- 新内容覆盖旧内容；到期只隐藏气泡，吉祥物保留，点击头像回看最近一条内容并重新计时 5 秒；
+- 气泡不自动把隐藏的吉祥物弹出，符合「仅主屏操控自动出现 / 主动召唤」的范围。
+
+## 授权与反问
+
+授权（手机确认/接手、引擎审批、会话审批）与反问（Agent 工具反问、会话澄清）优先于普通气泡：
+同一时刻只保留一个待处理卡片；其他请求不顶掉未处理卡片，调用方降级到原有通知/卡片路径。
+
+- **手机确认/审批**：`ControlOverlay.showPrompt` 先用吉祥物卡片展示，按钮点击仍调用同一
+  `PromptPresentation.choose()`（`PromptTicket` 的归属、期限和结果校验不变）。
+  含「在主屏接手」动作的交接保留原卡片流程；吉祥物不可用/忙时回退原卡片与通知。
+- **会话授权/反问**：`HermesCoordinator.mascotPrompt()` 复用通知动作表（访问/网络/仅查看等
+  不能绕过原有限制）；单题澄清支持选项、自由输入与多选，多问题/复杂反问保持只提供「去查看」。
+  回答前 `answerMascotPrompt` 再次核对会话、`promptId`、kind、epoch 与 `actions`，
+  由 `HermesInteraction.mascotClarifyAnswer` 校验答案；回执仍走 `desktop.answer`（带
+  `profile`、`epoch`、`generation`、`requestId` 与规范化答案），参与既有 `inFlight` 单飞与连接
+  epoch 隔离。用户关闭通知或浮层不可用时系统通知继续作为降级/锁屏入口。
+- **Agent 反问**：`phone_mascot ask` 只接受严格问题/选项/多选组合，请求按调用会话绑定；
+  超时、取消、会话/回合结束或关闭手机关联开关时撤回卡片并返回结构化未回答回执，不伪造答案。
+
+## 工具接口 `phone_mascot`
+
+工具注册在 Hermes 原生 `phone` 工具集（`tools/hermes_mcp/phone.py` → `tools/hermes_plugin`），
+经 `Backend.call` → 本机 `HermesPhoneEndpoint` 转发，不占手机任务配额/屏幕租约，
+但保留调用方 `_meta` 归属校验与 run 结束围栏；协议层单列 `mascot`，不经过 `PhoneReplyCommit`。
+
+| action | 说明 |
+|---|---|
+| `show` | 主动显示吉祥物；可带 `mood` 与一条 `text` 气泡 |
+| `hide` | 隐藏；存在待处理授权/反问时保留卡片并返回 `prompt_active` |
+| `say` | 说话气泡，新内容覆盖，最后更新 5 秒后消失 |
+| `live` | 实时文本/进度（可带 `percent` 0–100） |
+| `ask` | 反问：`question` + `choices?` + `multi_select?` + `free_form?` + `timeout_ms?`；返回 `answered`/`answers` 或 `reason` |
+| `status` | 返回可见性、气泡/卡片、提示 key、是否处于操控/暂停等快照 |
+| `collapse` | 收起气泡保留吉祥物；存在待处理授权/反问时不收起 |
+
+所有动作都拒绝未知字段、跨动作字段、超长文本和非法组合；选项/多选与 `MascotAnswerRules` 一致。
+
+## 验证
+
+- `app/android/app/src/test/.../phone/mascot/MascotModelTest.kt`：5 秒生命周期/回看/覆盖、
+  工具严格 schema、选项/输入/多选答案校验。
+- `HermesCoordinatorMascotTest.kt`：流式/工具/最近回复投影与签名、授权限制、澄清回执与多选。
+- `MascotProtocolTest.kt`、`PhoneTaskSessionsTest.kt`：吉祥物调用不占任务配额、调用归属与 run 围栏。
+- `tools/tests/test_phone.py`、`test_hermes_plugin.py`：Python 严格 schema、设备映射与 17 个工具注册。
+- 真机/模拟器可再验证：主屏操控自动出现且 Hermes 退后台仍在、后台虚拟屏不出现；拖动吸边；
+  暂停/继续/停止；授权/反问优先与 5 秒气泡回看；无障碍关闭时通知降级。

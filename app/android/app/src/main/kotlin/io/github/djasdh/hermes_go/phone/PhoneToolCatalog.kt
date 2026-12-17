@@ -6,6 +6,7 @@ object PhoneToolCatalog {
     const val OPEN = "open"
     const val INTENT = "intent"
     const val CALENDAR_LIST = "calendar_list"
+    const val MASCOT = "mascot"
     const val NOTIFY = "notify"
     const val CLIPBOARD = "clipboard"
     const val SCREEN = "screen"
@@ -86,6 +87,24 @@ object PhoneToolCatalog {
                 "background" to bool("在后台屏打开"),
             ),
             emptyList(),
+        ),
+        Tool(
+            MASCOT,
+            // l10n:keep agent tool catalog
+            "本机 Hermes 吉祥物：show 显示/召唤，hide 隐藏，say 说话，live 更新实时文本与进度，ask 反问用户并等待选项/输入/多选回答，status 查询，collapse 收起气泡。无手机操控任务时也可主动召唤；授权与反问优先保持。不执行任意命令。",
+            linkedMapOf(
+                // l10n:keep agent tool catalog
+                "action" to enum(listOf("show", "hide", "say", "live", "ask", "status", "collapse"), "动作"),
+                "text" to str("show/say/live 的正文，最多 2000 字"),
+                "mood" to enum(listOf("idle", "working", "thinking", "waiting", "happy"), "可选表情状态"),
+                "percent" to int("live 的工具进度，0–100"),
+                "question" to str("ask 的问题，最多 500 字"),
+                "choices" to linkedMapOf("type" to "array", "items" to linkedMapOf("type" to "string"), "description" to "ask 的 1–12 个单行选项，每项最多 120 字"),
+                "free_form" to bool("ask 是否允许自由输入；无选项时默认 true"),
+                "multi_select" to bool("ask 是否多选（需要 choices，不能与 free_form 同时开启）"),
+                "timeout_ms" to int("ask 等待秒数，1000–600000，默认 120000"),
+            ),
+            listOf("action"),
         ),
         Tool(
             INTENT,

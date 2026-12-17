@@ -1,0 +1,169 @@
+package io.github.djasdh.hermes_go.phone.mascot
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 吉祥物纯逻辑：气泡 5 秒生命周期、工具严格校验、授权/反问答案规范化。 */
+class MascotModelTest {
+    @Test fun newNoticeReplacesOldRestartsFiveSecondTimerAndKeepsLastForRecall() {
+        val feed = MascotFeedState()
+        assertTrue(feed.update("第一句", MascotNoticeKind.REPLY, now = 100))
+        assertEquals("第一句", feed.shown?.text)
+        assertEquals(5_100L, feed.expiresAt)
+
+        // 新内容覆盖旧内容，并从最后更新重新计 5 秒。
+        assertTrue(feed.update("第二句（流式）", MascotNoticeKind.REPLY, now = 4_000))
+        assertEquals("第二句（流式）", feed.shown?.text)
+        assertEquals(9_000L, feed.expiresAt)
+        assertFalse(feed.expire(8_999))
+        assertNotNull(feed.shown)
+        assertTrue(feed.expire(9_000))
+        assertNull(feed.shown)
+        // 气泡消失后吉祥物保留最近内容，点按可回看并重新计时 5 秒。
+        assertEquals("第二句（流式）", feed.last?.text)
+        assertTrue(feed.recall(10_000))
+        assertEquals("第二句（流式）", feed.shown?.text)
+        assertEquals(15_000L, feed.expiresAt)
+        // 回看不产生新内容，last 仍是同一句。
+        assertEquals("第二句（流式）", feed.last?.text)
+    }
+
+    @Test fun autoAppearanceCoversMainScreenControlIncludingBackgroundedAppButNotBackgroundVirtualScreen() {
+        fun auto(main: Boolean = true, status: Boolean = true, preview: Boolean = false,
+                 background: Boolean = false, screen: Boolean = false) =
+            MascotVisibilityPolicy.autoVisible(main, status, preview, background, screen)
+        // Hermes 是否在前台不在参数里：主屏操控在后台仍自动出现。
+        assertTrue(auto())
+        assertFalse(auto(main = false))
+        assertFalse(auto(status = false))
+        // 后台虚拟屏：预览、后台任务、后台画面窗口任一成立都不自动出现。
+        assertFalse(auto(preview = true))
+        assertFalse(auto(background = true))
+        assertFalse(auto(screen = true))
+    }
+
+    @Test fun blankTextNeverReplacesCurrentNoticeAndCollapseKeepsLast() {
+        val feed = MascotFeedState()
+        assertFalse(feed.update("  \u0000\n ", MascotNoticeKind.SAY, now = 0))
+        assertNull(feed.shown)
+        assertTrue(feed.update("保留", MascotNoticeKind.SAY, now = 10))
+        assertFalse(feed.update("", MascotNoticeKind.TOOL, now = 20))
+        assertEquals("保留", feed.shown?.text)
+        assertTrue(feed.clearShown())
+        assertNull(feed.shown)
+        assertEquals("保留", feed.last?.text)
+        assertTrue(feed.recall(30))
+        assertEquals(5_030L, feed.expiresAt)
+    }
+
+    @Test fun textCleaningDropsControlCharactersAndDoesNotSplitSurrogates() {
+        val cleaned = MascotText.clean("  a\u0001b\r\n\tc\u0000  ", 100)
+        assertEquals("ab\n\tc", cleaned)
+        val emoji = "😀".repeat(4)
+        val capped = MascotText.clean(emoji, 5)!!
+        assertEquals(4, capped.length)
+        assertFalse(Character.isHighSurrogate(capped.last()))
+    }
+
+    @Test fun toolRequestsAreStrictPerAction() {
+        assertEquals(MascotToolRequest.Show(null, null), MascotToolCodec.parse(mapOf("action" to "show")))
+        assertEquals(
+            MascotToolRequest.Show(MascotMood.HAPPY, "你好"),
+            MascotToolCodec.parse(mapOf("action" to "show", "mood" to "happy", "text" to " 你好 ")),
+        )
+        assertEquals(
+            MascotToolRequest.Say(MascotMood.WORKING, "正在处理"),
+            MascotToolCodec.parse(mapOf("action" to "say", "mood" to "working", "text" to "正在处理")),
+        )
+        assertEquals(
+            MascotToolRequest.Live(MascotMood.WORKING, "执行工具", 42),
+            MascotToolCodec.parse(mapOf("action" to "live", "mood" to "working", "text" to "执行工具", "percent" to 42)),
+        )
+        assertEquals(MascotToolRequest.Hide, MascotToolCodec.parse(mapOf("action" to "hide")))
+        assertEquals(MascotToolRequest.Status, MascotToolCodec.parse(mapOf("action" to "status")))
+        assertEquals(MascotToolRequest.Collapse, MascotToolCodec.parse(mapOf("action" to "collapse")))
+
+        val ask = MascotToolCodec.parse(mapOf("action" to "ask", "question" to "继续吗？")) as MascotToolRequest.Ask
+        assertEquals(MascotTiming.PROMPT_DEFAULT_MS, ask.spec.timeoutMs)
+        assertTrue(ask.spec.freeForm)
+        assertFalse(ask.spec.multiSelect)
+
+        val multi = MascotToolCodec.parse(mapOf(
+            "action" to "ask", "question" to "选哪些？", "choices" to listOf(" A ", "B"),
+            "multi_select" to true, "timeout_ms" to 5000,
+        )) as MascotToolRequest.Ask
+        assertEquals(listOf("A", "B"), multi.spec.choices)
+        assertTrue(multi.spec.multiSelect)
+        assertFalse(multi.spec.freeForm)
+        assertEquals(5000L, multi.spec.timeoutMs)
+
+        for (bad in listOf(
+            mapOf("action" to "hide", "text" to "x"),
+            mapOf("action" to "say"),
+            mapOf("action" to "say", "text" to "x", "percent" to 10),
+            mapOf("action" to "show", "mood" to "angry"),
+            mapOf("action" to "live", "text" to "x", "percent" to 101),
+            mapOf("action" to "ask", "question" to "x", "choices" to emptyList<String>()),
+            mapOf("action" to "ask", "question" to "x", "choices" to listOf("A", "A")),
+            mapOf("action" to "ask", "question" to "x", "choices" to listOf("A"), "free_form" to true, "multi_select" to true),
+            mapOf("action" to "ask", "question" to "x", "multi_select" to true),
+            mapOf("action" to "ask", "question" to "x", "free_form" to false),
+            mapOf("action" to "ask", "question" to "x", "timeout_ms" to 999),
+            mapOf("action" to "ask", "question" to "x", "timeout_ms" to 600001),
+            mapOf("action" to "unknown"),
+        )) {
+            var rejected = false
+            try {
+                MascotToolCodec.parse(bad)
+            } catch (_: MascotArgumentException) {
+                rejected = true
+            }
+            assertTrue("应拒绝：$bad", rejected)
+        }
+    }
+
+    @Test fun promptAnswersSupportChoiceTextAndMultiSelect() {
+        val single = MascotPromptRequest(
+            key = "p1", title = "t", body = "b", priority = MascotPromptPriority.AUTHORIZATION,
+            actions = listOf(MascotPromptChoice("allow", "允许"), MascotPromptChoice("deny", "拒绝")),
+        )
+        assertNull(single.normalizedAnswers(emptyMap()))
+        assertFalse(single.isQuestion)
+
+        val choiceQuestion = MascotPromptQuestion(
+            "q1", "部署到哪？", listOf(MascotPromptChoice("staging", "staging"), MascotPromptChoice("production", "production")),
+        )
+        assertEquals("production", MascotAnswerRules.normalize(choiceQuestion, "production"))
+        assertNull(MascotAnswerRules.normalize(choiceQuestion, "other"))
+
+        val freeQuestion = MascotPromptQuestion("q2", "怎么称呼？", freeForm = true)
+        assertEquals("小明", MascotAnswerRules.normalize(freeQuestion, " 小明 "))
+        assertNull(MascotAnswerRules.normalize(freeQuestion, "   "))
+
+        val multiQuestion = MascotPromptQuestion(
+            "q3", "选哪些？",
+            listOf(MascotPromptChoice("A", "A"), MascotPromptChoice("B", "B"), MascotPromptChoice("C", "C")),
+            multiSelect = true,
+        )
+        assertEquals("[\"A\",\"C\"]", MascotAnswerRules.normalize(multiQuestion, "[\"C\",\"A\"]"))
+        assertNull(MascotAnswerRules.normalize(multiQuestion, "[]"))
+        assertNull(MascotAnswerRules.normalize(multiQuestion, "[\"A\",\"A\"]"))
+        assertNull(MascotAnswerRules.normalize(multiQuestion, "[\"D\"]"))
+        assertNull(MascotAnswerRules.normalize(multiQuestion, "A"))
+        assertNull(MascotAnswerRules.normalize(multiQuestion, "[\"A\",1]"))
+
+        val request = MascotPromptRequest(
+            "p2", "标题", "", MascotPromptPriority.QUESTION,
+            questions = listOf(multiQuestion, freeQuestion),
+            timeoutMs = 5_000,
+        )
+        val answers = request.normalizedAnswers(mapOf("q3" to "[\"B\",\"A\"]", "q2" to " 你好 "))
+        assertEquals(mapOf("q3" to "[\"A\",\"B\"]", "q2" to "你好"), answers)
+        assertNull(request.normalizedAnswers(mapOf("q3" to "[\"A\"]")))
+        assertNull(request.normalizedAnswers(mapOf("q3" to "[\"A\"]", "q2" to " ", "q4" to "x")))
+    }
+}

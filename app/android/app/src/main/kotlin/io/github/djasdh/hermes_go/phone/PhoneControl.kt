@@ -30,6 +30,16 @@ import io.github.djasdh.hermes_go.phone.background.HandoffMoveState
 import io.github.djasdh.hermes_go.phone.background.BackgroundControl
 import io.github.djasdh.hermes_go.phone.background.BackgroundPreview
 import io.github.djasdh.hermes_go.phone.background.SecureSettingsGrant
+import io.github.djasdh.hermes_go.phone.mascot.MascotArgumentException
+import io.github.djasdh.hermes_go.phone.mascot.MascotAskSpec
+import io.github.djasdh.hermes_go.phone.mascot.MascotNoticeKind
+import io.github.djasdh.hermes_go.phone.mascot.MascotPromptChoice
+import io.github.djasdh.hermes_go.phone.mascot.MascotPromptPriority
+import io.github.djasdh.hermes_go.phone.mascot.MascotPromptQuestion
+import io.github.djasdh.hermes_go.phone.mascot.MascotPromptRequest
+import io.github.djasdh.hermes_go.phone.mascot.MascotPromptResponse
+import io.github.djasdh.hermes_go.phone.mascot.MascotToolCodec
+import io.github.djasdh.hermes_go.phone.mascot.MascotToolRequest
 import io.github.djasdh.hermes_go.phone.trace.PhoneTrace
 import io.github.djasdh.hermes_go.phone.trace.PhoneTraceGate
 import io.github.djasdh.hermes_go.phone.trace.PhoneTraceStore
@@ -264,6 +274,9 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
             } catch (_: PhoneTaskSessions.CapacityExceeded) {
                 return PhoneTaskSessions.CAPACITY_MESSAGE
             }
+            // 先提交 run 结束围栏，再撤回该会话的吉祥物气泡、授权/反问与工具反问等待。
+            PhoneRegistry.mascotHost?.clearSession(sessionId)
+            retireMascotAsks(sessionId, runId, "ended")
             if (task != null) {
                 cleanupIo.execute {
                     try {
@@ -277,8 +290,177 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         }
 
         override fun endLaunch() {
+            retireMascotAsks(null, null, "ended")
             sessions.retire()
         }
+
+        override fun mascot(caller: PhoneCaller, args: Map<String, Any?>): ToolOutput {
+            sessions.detachedRefusal(caller)?.let { return ToolOutput(it, isError = true) }
+            return handleMascotTool(caller, args)
+        }
+    }
+
+    /** 正在等待用户回答的工具反问：按调用回合隔离，回合结束/关闭开关时取消并回执未回答。 */
+    private class MascotAskWaiter(val sessionId: String, val runId: String) {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        @Volatile var response: MascotPromptResponse? = null
+        val finish: (MascotPromptResponse) -> Unit = { value ->
+            if (done.compareAndSet(false, true)) {
+                response = value
+                latch.countDown()
+            }
+        }
+    }
+
+    private val mascotAsks = HashMap<String, MascotAskWaiter>()
+
+    private fun retireMascotAsks(sessionId: String?, runId: String?, reason: String) {
+        val due = synchronized(mascotAsks) {
+            mascotAsks.filter { (_, waiter) ->
+                (sessionId == null || waiter.sessionId == sessionId) &&
+                    (runId == null || waiter.runId == runId)
+            }
+        }
+        for ((key, waiter) in due) {
+            synchronized(mascotAsks) { mascotAsks.remove(key) }
+            PhoneRegistry.mascotHost?.dismissPrompt(key, reason)
+            waiter.finish(MascotPromptResponse.Cancelled(reason))
+        }
+    }
+
+    /**
+     * `phone_mascot` 的实际执行：
+     * - 参数由 [MascotToolCodec] 严格校验（与 Python schema 一致），不接受任意命令；
+     * - 只读写无障碍服务上的吉祥物组件；授权/反问由该组件回调，工具调用在桥接线程等待；
+     * - ask 超时/取消/忙/不可用都返回结构化回执，不伪造用户答案。
+     */
+    private fun handleMascotTool(caller: PhoneCaller, rawArgs: Map<String, Any?>): ToolOutput {
+        val request = try {
+            MascotToolCodec.parse(rawArgs)
+        } catch (error: MascotArgumentException) {
+            return ToolOutput(
+                Json.write(mapOf("ok" to false, "reason" to "invalid", "message" to error.message)),
+                isError = true,
+            )
+        }
+        val host = PhoneRegistry.mascotHost
+        if (host == null) {
+            return ToolOutput(
+                Json.write(mapOf("ok" to false, "reason" to "unavailable", "message" to "吉祥物悬浮层当前不可用（无障碍服务未连接）。")),
+                isError = true,
+            )
+        }
+        fun result(map: Map<String, Any?>): ToolOutput = ToolOutput(Json.write(map), isError = false)
+        fun status(): Map<String, Any?> = mapOf("ok" to true) + host.status()
+        return when (request) {
+            is MascotToolRequest.Show -> {
+                val ok = host.show(request.mood, request.text)
+                if (ok) result(mapOf("ok" to true, "visible" to true) + host.status())
+                else ToolOutput(Json.write(mapOf("ok" to false, "reason" to "unavailable")), isError = true)
+            }
+            MascotToolRequest.Hide -> {
+                val hidden = host.hide()
+                result(mapOf(
+                    "ok" to hidden,
+                    "hidden" to hidden,
+                    "reason" to if (hidden) null else "prompt_active",
+                ) + host.status())
+            }
+            is MascotToolRequest.Say -> {
+                val ok = host.say(request.text, MascotNoticeKind.SAY, request.mood)
+                result(mapOf("ok" to ok) + host.status())
+            }
+            is MascotToolRequest.Live -> {
+                val text = if (request.percent != null) "${request.text} · ${request.percent}%" else request.text
+                val ok = host.say(text, MascotNoticeKind.LIVE, request.mood)
+                result(mapOf("ok" to ok, "percent" to request.percent) + host.status())
+            }
+            is MascotToolRequest.Status -> result(status())
+            MascotToolRequest.Collapse -> {
+                val collapsed = host.collapse()
+                result(mapOf(
+                    "ok" to collapsed,
+                    "collapsed" to collapsed,
+                    "reason" to if (collapsed) null else "prompt_active",
+                ) + host.status())
+            }
+            is MascotToolRequest.Ask -> askMascot(caller, request.spec, host) { result(it) }
+        }
+    }
+
+    private fun askMascot(
+        caller: PhoneCaller,
+        spec: MascotAskSpec,
+        host: io.github.djasdh.hermes_go.phone.mascot.MascotHost,
+        result: (Map<String, Any?>) -> ToolOutput,
+    ): ToolOutput {
+        val key = "mascot-ask:${caller.sessionId}:${caller.callId}"
+        val question = MascotPromptQuestion(
+            qid = spec.qid,
+            text = spec.question,
+            choices = spec.choices.map { MascotPromptChoice(it, it) },
+            freeForm = spec.freeForm,
+            multiSelect = spec.multiSelect,
+        )
+        val prompt = MascotPromptRequest(
+            key = key,
+            title = AppStrings.get(app, R.string.mascot_title_ask),
+            body = "",
+            priority = MascotPromptPriority.QUESTION,
+            questions = listOf(question),
+            timeoutMs = spec.timeoutMs,
+            sessionId = caller.sessionId,
+        )
+        val waiter = MascotAskWaiter(caller.sessionId, caller.runId)
+        synchronized(mascotAsks) {
+            // 同一 callId 重复调用（不应发生）不覆盖旧等待。
+            if (key in mascotAsks) return result(mapOf("ok" to false, "answered" to false, "reason" to "busy"))
+            mascotAsks[key] = waiter
+        }
+        if (waiter.done.get()) {
+            synchronized(mascotAsks) { mascotAsks.remove(key) }
+            return result(mapOf("ok" to false, "answered" to false, "reason" to "ended"))
+        }
+        val presented = try {
+            host.presentPrompt(prompt, waiter.finish)
+        } catch (_: Exception) {
+            false
+        }
+        if (waiter.done.get()) {
+            // 展示期间回合结束：立即撤回，避免遗留孤儿卡片。
+            host.dismissPrompt(key, waiter.response?.let { (it as? MascotPromptResponse.Cancelled)?.reason } ?: "ended")
+            synchronized(mascotAsks) { mascotAsks.remove(key) }
+            val reason = (waiter.response as? MascotPromptResponse.Cancelled)?.reason ?: "ended"
+            return result(mapOf("ok" to false, "answered" to false, "reason" to reason))
+        }
+        if (!presented) {
+            synchronized(mascotAsks) { mascotAsks.remove(key) }
+            return result(mapOf("ok" to false, "answered" to false, "reason" to "busy"))
+        }
+        val completed = try {
+            waiter.latch.await(spec.timeoutMs + 1_500L, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (!completed) {
+            host.dismissPrompt(key, "timeout")
+            waiter.finish(MascotPromptResponse.Cancelled("timeout"))
+        }
+        synchronized(mascotAsks) { mascotAsks.remove(key) }
+        val response = waiter.response
+        val payload: Map<String, Any?> = when (response) {
+            is MascotPromptResponse.Answers -> {
+                val normalized = prompt.normalizedAnswers(response.answers)
+                if (normalized == null) mapOf("ok" to false, "answered" to false, "reason" to "invalid")
+                else mapOf("ok" to true, "answered" to true, "answers" to normalized)
+            }
+            is MascotPromptResponse.Action -> mapOf("ok" to false, "answered" to false, "reason" to "unsupported")
+            is MascotPromptResponse.Cancelled -> mapOf("ok" to false, "answered" to false, "reason" to response.reason)
+            null -> mapOf("ok" to false, "answered" to false, "reason" to "timeout")
+        }
+        return result(payload)
     }
 
     internal val selfCheck = PhoneSelfCheck(sessions, background, SystemClock::elapsedRealtime,
@@ -360,6 +542,11 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         if (!enabled) {
             // l10n:keep agent stop reason
             sessions.stopAll("手机操控已关闭")
+            PhoneRegistry.mascotHost?.let { host ->
+                host.clearSession(null)
+                host.hide()
+            }
+            retireMascotAsks(null, null, "disabled")
             shell.cancelAll()
             stopSelfChecks()
             background.sealTask()
@@ -451,7 +638,14 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
     }
     internal fun parkedDisplay(taskId: Long): Map<String, Any?>? = sessions.parkedDisplay(taskId)
     internal fun localTurnStarted(launch: Long, session: String): Boolean = sessions.localTurnStarted(launch, session)
-    internal fun localSessionRemoved(launch: Long, session: String): Boolean = sessions.sessionRemoved(launch, session)
+    internal fun localSessionRemoved(launch: Long, session: String): Boolean {
+        val removed = sessions.sessionRemoved(launch, session)
+        if (removed) {
+            PhoneRegistry.mascotHost?.clearSession(session)
+            retireMascotAsks(session, null, "session-ended")
+        }
+        return removed
+    }
     fun retryTaskCleanup(taskId: Long): Boolean = sessions.retryCleanup(taskId)
     fun resumeTask(taskId: Long): Boolean {
         val record = sessions.task(taskId) ?: return false
@@ -599,6 +793,12 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
     }
 
     data class LiveTask(val id: Long, val line: String?, val app: String?, val paused: Boolean)
+
+    /** 当前显示的任务是否运行在后台虚拟屏（不触发吉祥物自动出现）。 */
+    fun liveTaskOnBackground(): Boolean {
+        val view = displaySelection.view() ?: return false
+        return background.hasTask(view.owner) || background.ownsTask(view.owner)
+    }
 
     fun takeOverCandidate(takeover: HandoffTakeover?): HandoffTakeover? =
         takeover?.takeIf { background.ownsTask(it.owner) }

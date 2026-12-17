@@ -19,6 +19,13 @@ internal interface PhoneCallHost {
 
     /** 启动代结束时回收未完成的任务、后台屏与本代已结束回合记录。 */
     fun endLaunch()
+
+    /**
+     * 吉祥物工具调用（不占手机任务配额、不需要屏幕租约）。默认不可用；
+     * PhoneControl 校验调用归属后转发到 PhoneRegistry.mascotHost。
+     */
+    fun mascot(caller: PhoneCaller, args: Map<String, Any?>): ToolOutput =
+        ToolOutput("""{"ok":false,"reason":"unavailable","message":"吉祥物悬浮层当前不可用"}""", isError = true)
 }
 
 internal fun interface PhoneCallAdmission {

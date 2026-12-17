@@ -4,12 +4,38 @@ import io.github.djasdh.hermes_go.hermes.contract.HermesExtensions
 import io.github.djasdh.hermes_go.hermes.interaction.HermesInteraction
 import io.github.djasdh.hermes_go.hermes.phone.PhoneExtension
 import io.github.djasdh.hermes_go.hermes.phone.PhoneView
+import io.github.djasdh.hermes_go.phone.mascot.MascotTiming
 
 internal typealias Fields = Map<String, Any?>
 internal typealias BridgeCall = Pair<String, Fields>
 
 @Suppress("UNCHECKED_CAST")
 internal fun Any?.fields(): Fields = this as? Fields ?: emptyMap()
+
+/** 当前会话的实时进度，供吉祥物气泡展示（不替代通知卡片）。 */
+internal data class HermesMascotFeed(
+    val sessionId: String,
+    val text: String,
+    /** `reply` 或 `tool`。 */
+    val kind: String,
+    val signature: String,
+)
+
+/** 吉祥物对当前授权/反问的只读投影；动作仍由 [HermesCoordinator.respond]/[answerMascot] 校验。 */
+internal data class HermesMascotPrompt(
+    val sessionId: String,
+    val profile: String,
+    val prompt: HermesInteraction,
+    val actions: List<Pair<String, String>>,
+    val directQuestion: DirectQuestion?,
+) {
+    data class DirectQuestion(
+        val text: String,
+        val choices: List<String>,
+        val freeForm: Boolean,
+        val multiSelect: Boolean,
+    )
+}
 
 internal sealed interface StateChange {
     data object Ignored : StateChange
@@ -53,6 +79,99 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
     val prompt: HermesInteraction? get() = shown?.state?.prompt
     val phoneView: PhoneView? get() = shown?.takeIf { it.state.active }?.let { phones.forSession(it.id) }
     val connectionEpoch: String? get() = currentEpoch
+
+    /**
+     * 当前显示会话的实时气泡内容：流式文本优先于工具进度，最后是最近一句回复。
+     * 仅返回展示文本与稳定签名；签名相同不刷新 5 秒计时。
+     */
+    fun mascotFeed(): HermesMascotFeed? {
+        val session = shown ?: return null
+        val state = session.state
+        val text: String
+        val kind: String
+        when {
+            state.streaming && state.latestAssistantText.isNotBlank() -> {
+                text = state.latestAssistantText
+                kind = "reply"
+            }
+            state.toolActive -> {
+                text = state.toolPercent?.let { "正在执行工具 · $it%" } ?: "正在执行工具"
+                kind = "tool"
+            }
+            state.latestAssistantText.isNotBlank() -> {
+                text = state.latestAssistantText
+                kind = "reply"
+            }
+            else -> return null
+        }
+        return HermesMascotFeed(session.id, text, kind, "${session.id}\u0000$kind\u0000$text")
+    }
+
+    /**
+     * 吉祥物反问/授权投影。授权只暴露 [actions] 已允许的按钮；澄清单题（含单选多选/输入）
+     * 给出结构化问题，其余复杂澄清只给「去查看」。
+     */
+    fun mascotPrompt(): HermesMascotPrompt? {
+        val session = shown ?: return null
+        val prompt = session.state.prompt ?: return null
+        val pairs = actions(session, phoneView).mapNotNull { action ->
+            val id = action["id"] as? String ?: return@mapNotNull null
+            val text = action["text"] as? String ?: return@mapNotNull null
+            id to text
+        }
+        var direct: HermesMascotPrompt.DirectQuestion? = null
+        if (prompt.kind == "clarify" && prompt.questions.size == 1 &&
+            prompt.choices.size <= MascotTiming.MAX_CHOICES) {
+            val multi = prompt.multiSelect && !prompt.freeForm && prompt.choices.isNotEmpty()
+            val single = !prompt.needsReview && (prompt.freeForm || prompt.choices.isNotEmpty())
+            if (multi || single) {
+                val text = prompt.questions.firstOrNull() ?: prompt.text
+                direct = HermesMascotPrompt.DirectQuestion(
+                    text = text,
+                    choices = if (multi || prompt.choices.isNotEmpty()) prompt.choices else emptyList(),
+                    freeForm = if (multi) false else prompt.choices.isEmpty() && prompt.freeForm,
+                    multiSelect = multi,
+                )
+            }
+        }
+        return HermesMascotPrompt(session.id, session.profile, prompt, pairs, direct)
+    }
+
+    /**
+     * 吉祥物卡片提交的答案。与通知/应用内共用同一校验与回执路由：
+     * - 授权只能选择当前 `actions()` 中的动作（`open` 由应用导航另处理）；
+     * - 澄清单题按 [HermesInteraction.mascotClarifyAnswer] 校验并生成 `desktop.answer`。
+     */
+    fun answerMascotPrompt(
+        sessionId: String,
+        promptId: String,
+        kind: String,
+        actionId: String? = null,
+        answer: String? = null,
+    ): BridgeCall? {
+        val session = shown ?: return null
+        if (session.id != sessionId) return null
+        val prompt = session.state.prompt ?: return null
+        if (prompt.promptId != promptId || prompt.kind != kind) return null
+        val epoch = session.state.epoch ?: return null
+        if (prompt.kind == "approval") {
+            val id = actionId ?: return null
+            if (id == "open" || actions(session, phoneView).none { it["id"] == id }) return null
+            return respond(id)
+        }
+        val raw = answer ?: return null
+        val normalized = prompt.mascotClarifyAnswer(raw) ?: return null
+        return "desktop.answer" to linkedMapOf(
+            "session_id" to sessionId,
+            "execution_generation" to prompt.generation,
+            "prompt_id" to prompt.promptId,
+            "requestId" to prompt.requestId,
+            "kind" to prompt.kind,
+            "answer" to normalized,
+            "profile" to session.profile,
+            "epoch" to epoch,
+        )
+    }
 
     fun reset() {
         sessions.clear()

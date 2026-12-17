@@ -2,7 +2,7 @@
 
 部署到 ``$HERMES_HOME/plugins/hermes-phone/`` 后由 Hermes 调用 ``register(ctx)``：
 先把生命周期钩子交给 ``PhoneLifecycle.register(ctx)``，再从
-``hermes_mcp.phone.TOOLS`` 动态注册与 Kotlin 清单一致的 16 个工具（排除
+``hermes_mcp.phone.TOOLS`` 动态注册与 Kotlin 清单一致的 17 个工具（排除
 ``diagnostics``），统一加 ``phone_`` 前缀并归入 ``phone`` 工具集。
 """
 

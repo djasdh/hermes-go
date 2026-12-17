@@ -25,7 +25,7 @@ TOOLS_DIR = Path(__file__).resolve().parents[1]
 EXPECTED = {
     "apps", "open", "intent", "calendar_list", "notify", "clipboard", "screen",
     "tap", "tap_xy", "type", "scroll", "key", "collect", "run", "handoff",
-    "android_shell", "diagnostics",
+    "android_shell", "diagnostics", "mascot",
 }
 
 
@@ -201,6 +201,73 @@ class PhoneValidationTests(unittest.TestCase):
             phone.validate("android_shell", {"command": "echo a\u202eb"})
         with self.assertRaises(ToolError):
             phone.validate("diagnostics", {"section": "appErrors"})
+
+    def test_mascot_schema_and_semantics(self) -> None:
+        self.assertEqual(phone.validate("mascot", {"action": "show"}), {"action": "show"})
+        self.assertEqual(
+            phone.validate("mascot", {"action": "show", "mood": "happy", "text": " 你好 "}),
+            {"action": "show", "mood": "happy", "text": "你好"},
+        )
+        self.assertEqual(
+            phone.validate("mascot", {"action": "say", "text": "第一行\n第二行", "mood": "working"}),
+            {"action": "say", "text": "第一行\n第二行", "mood": "working"},
+        )
+        self.assertEqual(
+            phone.validate("mascot", {"action": "live", "text": "执行工具", "percent": 42}),
+            {"action": "live", "text": "执行工具", "percent": 42},
+        )
+        self.assertEqual(
+            phone.validate("mascot", {"action": "ask", "question": "继续吗？"}),
+            {
+                "action": "ask",
+                "question": "继续吗？",
+                "free_form": True,
+                "multi_select": False,
+                "timeout_ms": 120000,
+            },
+        )
+        self.assertEqual(
+            phone.validate(
+                "mascot",
+                {
+                    "action": "ask",
+                    "question": "选哪些？",
+                    "choices": [" A ", "B"],
+                    "multi_select": True,
+                    "timeout_ms": 5000,
+                },
+            ),
+            {
+                "action": "ask",
+                "question": "选哪些？",
+                "choices": ["A", "B"],
+                "free_form": False,
+                "multi_select": True,
+                "timeout_ms": 5000,
+            },
+        )
+        self.assertEqual(phone.validate("mascot", {"action": "hide"}), {"action": "hide"})
+        self.assertEqual(phone.validate("mascot", {"action": "status"}), {"action": "status"})
+        self.assertEqual(phone.validate("mascot", {"action": "collapse"}), {"action": "collapse"})
+        for args in [
+            {"action": "hide", "text": "x"},
+            {"action": "say"},
+            {"action": "say", "text": "x", "percent": 1},
+            {"action": "live", "text": "x", "percent": 101},
+            {"action": "live", "text": "x", "percent": True},
+            {"action": "show", "mood": "angry"},
+            {"action": "ask", "question": "x", "choices": []},
+            {"action": "ask", "question": "x", "choices": ["A", "A"]},
+            {"action": "ask", "question": "x", "choices": ["A"], "free_form": True, "multi_select": True},
+            {"action": "ask", "question": "x", "multi_select": True},
+            {"action": "ask", "question": "x", "free_form": False},
+            {"action": "ask", "question": "x", "timeout_ms": 999},
+            {"action": "ask", "question": "x", "timeout_ms": 600001},
+            {"action": "ask", "question": "x", "text": "y"},
+            {"action": "status", "mood": "idle"},
+        ]:
+            with self.subTest(args=args), self.assertRaises(ToolError):
+                phone.validate("mascot", args)
 
     def test_intent_kind_fields(self) -> None:
         self.assertEqual(
@@ -665,6 +732,38 @@ class DeviceTests(unittest.TestCase):
             finally:
                 dev1.close()
                 dev2.close()
+
+    def test_mascot_device_mapping_and_structured_receipt(self) -> None:
+        seen: list[dict[str, Any]] = []
+
+        def handler(request: dict[str, Any]) -> dict[str, Any]:
+            seen.append(request)
+            if request["params"]["name"] != "mascot":
+                raise AssertionError(request)
+            args = request["params"]["arguments"]
+            if args["action"] == "ask":
+                return text_result(json.dumps({"ok": True, "answered": True,
+                                               "answers": {"mascot": '["A","B"]'}}))
+            return text_result(json.dumps({"ok": True, "visible": False, "text": "你好"}))
+
+        with bridge_env(handler) as (_bridge, _):
+            dev = device_module.Device()
+            try:
+                data, _ = dev.call("mascot", {"action": "ask", "question": "选哪些？",
+                                               "choices": ["A", "B"], "multi_select": True,
+                                               "timeout_ms": 5000})
+                self.assertTrue(data["answered"])
+                self.assertEqual(data["answers"], {"mascot": '["A","B"]'})
+                self.assertEqual(seen[-1]["params"]["arguments"], {
+                    "action": "ask", "question": "选哪些？", "choices": ["A", "B"],
+                    "free_form": False, "multi_select": True, "timeout_ms": 5000,
+                })
+                self.assertEqual(seen[-1]["params"]["_meta"]["dsh-go/phone-caller"]["runLifecycle"], 1)
+                data, _ = dev.call("mascot", {"action": "show", "mood": "happy"})
+                self.assertFalse(data["visible"])
+                self.assertEqual(data["text"], "你好")
+            finally:
+                dev.close()
 
 
     def test_dispatch_anomalies_and_empty_content_mark_write_possible(self) -> None:

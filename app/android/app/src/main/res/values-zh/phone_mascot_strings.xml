@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hermes 吉祥物悬浮组件文案（phone/mascot）。 -->
+<resources>
+    <string name="mascot_window_title">Hermes 吉祥物</string>
+    <string name="mascot_avatar_description">Hermes 吉祥物。点按回看最近一条消息，拖动可吸附到屏幕边缘</string>
+    <string name="mascot_pause">暂停</string>
+    <string name="mascot_resume">继续</string>
+    <string name="mascot_stop">停止</string>
+    <string name="mascot_back">回到 Hermes</string>
+    <string name="mascot_prompt_remaining">%1$d 秒后失效</string>
+    <string name="mascot_input_hint">输入回答</string>
+    <string name="mascot_submit">发送</string>
+    <string name="mascot_skip">稍后</string>
+    <string name="mascot_answer_required">请选择选项或输入回答</string>
+    <string name="mascot_title_ask">Hermes 想问你</string>
+</resources>

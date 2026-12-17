@@ -487,6 +487,9 @@ object PhoneRegistry {
     /** Process-wide arbiter for native and engine questions; presenters do not call one another. */
     @Volatile var promptGate: UserGate? = null
 
+    /** 吉祥物悬浮组件宿主；无障碍服务连接时注册，断开/销毁时清除。 */
+    @Volatile internal var mascotHost: io.github.djasdh.hermes_go.phone.mascot.MascotHost? = null
+
     /** Set by the core; see [ControlListener]. */
     @Volatile var controlListener: ControlListener? = null
 

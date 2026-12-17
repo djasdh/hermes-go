@@ -62,8 +62,21 @@ import io.github.djasdh.hermes_go.phone.UserGate
 import io.github.djasdh.hermes_go.phone.PhoneTasks
 import io.github.djasdh.hermes_go.phone.PhonePromptPresenter
 import io.github.djasdh.hermes_go.phone.PhonePromptUi
+import io.github.djasdh.hermes_go.phone.PromptChoice
 import io.github.djasdh.hermes_go.phone.PromptPresentation
 import io.github.djasdh.hermes_go.phone.MainThreadCall
+import io.github.djasdh.hermes_go.phone.mascot.MascotControlHooks
+import io.github.djasdh.hermes_go.phone.mascot.MascotHost
+import io.github.djasdh.hermes_go.phone.mascot.MascotNoticeKind
+import io.github.djasdh.hermes_go.phone.mascot.MascotOverlay
+import io.github.djasdh.hermes_go.phone.mascot.MascotPromptChoice
+import io.github.djasdh.hermes_go.phone.mascot.MascotPromptPriority
+import io.github.djasdh.hermes_go.phone.mascot.MascotPromptRequest
+import io.github.djasdh.hermes_go.phone.mascot.MascotPromptResponse
+import io.github.djasdh.hermes_go.phone.mascot.MascotMood
+import io.github.djasdh.hermes_go.phone.mascot.MascotTiming
+import io.github.djasdh.hermes_go.phone.mascot.MascotVisibilityPolicy
+import io.github.djasdh.hermes_go.hermes.HermesNotifications
 import kotlin.math.roundToInt
 import io.github.djasdh.hermes_go.theme.ThemeAccent
 import android.animation.ValueAnimator
@@ -212,10 +225,90 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
 
     /** The phone's own island came or went (LiveActivity found out on its thread), or Hermes said something new. */
 
+    /** 主屏操控自动显示时，吉祥物上的暂停/继续/停止/回到应用与原胶囊共用同一任务守卫。 */
+    private val mascotHooks = object : MascotControlHooks {
+        override fun isActive(): Boolean = !destroying && pill != null && statusText != null && !onBackground() && screen == null
+        override fun isPaused(): Boolean = paused
+        override fun togglePause() = this@ControlOverlay.togglePause()
+        override fun stop() = stopFromPill()
+        override fun back() = backToApp()
+    }
+
+    private val mascotUi: MascotOverlay by lazy {
+        MascotOverlay(
+            context = service,
+            wm = wm,
+            area = ::safeArea,
+            palette = { islandColors() },
+            onPromptReleased = { HermesNotifications.active?.republishMascot() },
+        )
+    }
+
+    /** 供 PhoneControl 与 HermesNotifications 使用的吉祥物宿主；所有窗口操作回到主线程。 */
+    private val mascotHost = object : MascotHost {
+        override fun setAutoVisible(on: Boolean) {
+            onMain(1_000) { if (!destroying) mascotUi.setAutoVisible(on) }
+        }
+
+        override fun show(mood: MascotMood?, text: String?): Boolean =
+            onMain(1_500) { !destroying && mascotUi.show(mood, text) } ?: false
+
+        override fun hide(): Boolean = onMain(1_500) { !destroying && mascotUi.hide() } ?: false
+
+        override fun say(text: String, kind: MascotNoticeKind, mood: MascotMood?): Boolean =
+            onMain(1_500) { !destroying && mascotUi.say(text, kind, mood) } ?: false
+
+        override fun collapse(): Boolean = onMain(1_500) { !destroying && mascotUi.collapse() } ?: false
+
+        override fun status(): Map<String, Any?> =
+            onMain(1_000) {
+                if (destroying) mapOf("available" to false, "visible" to false)
+                else mascotUi.snapshot().toMap() + ("available" to true)
+            } ?: mapOf("available" to false, "visible" to false)
+
+        override fun publishFeed(sessionId: String, text: String, kind: MascotNoticeKind): Boolean =
+            onMain(1_000) { !destroying && mascotUi.publishFeed(sessionId, text, kind) } ?: false
+
+        override fun clearSession(sessionId: String?) {
+            onMain(1_000) { if (!destroying) mascotUi.clearSession(sessionId) }
+        }
+
+        override fun clearFeed(sessionId: String?) {
+            onMain(1_000) { if (!destroying) mascotUi.clearFeed(sessionId) }
+        }
+
+        override fun presentPrompt(request: MascotPromptRequest, onResponse: (MascotPromptResponse) -> Unit): Boolean =
+            onMain(1_500) { !destroying && mascotUi.presentPrompt(request, onResponse) } ?: false
+
+        override fun dismissPrompt(key: String, reason: String) {
+            onMain(1_000) { if (!destroying) mascotUi.dismissPrompt(key, reason) }
+        }
+
+        override fun activePromptKey(): String? = onMain(1_000) { if (destroying) null else mascotUi.activePromptKey() }
+
+        override fun setControlHooks(hooks: MascotControlHooks?) {
+            onMain(1_000) { if (!destroying) mascotUi.setControlHooks(hooks) }
+        }
+
+        override fun setPassThrough(on: Boolean) {
+            onMain(1_000) { if (!destroying) mascotUi.setPassThrough(on) }
+        }
+
+        override fun setCaptureHidden(hidden: Boolean) {
+            onMain(1_000) { if (!destroying) mascotUi.setCaptureHidden(hidden) }
+        }
+
+        override fun destroy() {
+            onMain(1_000) { mascotUi.destroy() }
+        }
+    }
+
     init {
         spot = OverlayPrefs.spot(overlayPrefs)
         fold.setAutoFold(OverlayPrefs.from(overlayPrefs).autoFold, SystemClock.uptimeMillis())
         overlayPrefs.registerOnSharedPreferenceChangeListener(prefsListener)
+        PhoneRegistry.mascotHost = mascotHost
+        main.post { HermesNotifications.active?.republishMascot(resetHost = true) }
     }
 
     private class Pending<T : Any> {
@@ -444,8 +537,10 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
             handoffCard?.root?.visibility = v
             screen?.setHidden(captureHidden)
             beam.setHidden(captureHidden || passThrough)
+            mascotUi.setCaptureHidden(captureHidden)
         }
-        return hide && (pill != null || confirmCard != null || handoffCard != null || screen != null || beam.attached)
+        return (hide || mascotUi.attachedRoots().isNotEmpty()) &&
+            (pill != null || confirmCard != null || handoffCard != null || screen != null || beam.attached || mascotUi.attachedRoots().isNotEmpty())
     }
 
     /** Screen off, lock, 停止 elsewhere, service going away: answer everything pending with STOP. */
@@ -487,11 +582,12 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         }
         val roots = listOfNotNull(confirmCard?.root, handoffCard?.root, pill?.root?.takeIf { it.isShown }, ball?.root?.takeIf { it.isShown },
             screen?.root?.takeIf { it.isShown })
-        roots.firstNotNullOfOrNull { find(it) }?.let { v ->
+        val center = roots.firstNotNullOfOrNull { find(it) }?.let { v ->
             val loc = IntArray(2)
             v.getLocationOnScreen(loc)
             (loc[0] + v.width / 2) to (loc[1] + v.height / 2)
         }
+        center ?: mascotUi.findTextCenter(label)
     }
 
     /** Debug probe: puts the control in [form] (ball, capsule, card) as the person's taps would. */
@@ -537,6 +633,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
                 }
                 beam.relayout()
                 screen?.relayout()
+                mascotUi.relayout()
                 confirmCard?.let { place(it.root, it.params, top = false) }
                 handoffCard?.let { place(it.root, it.params, top = true) }
             }
@@ -545,6 +642,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
 
     fun destroy() {
         destroying = true
+        if (PhoneRegistry.mascotHost === mascotHost) PhoneRegistry.mascotHost = null
         sharedPrompt?.ticket?.stop()
         pendingConfirm?.resolve(Decision.STOP)
         pendingHandoff?.resolve(HandoffResult.STOP)
@@ -555,6 +653,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
             dismissHandoff()
             removePill(animated = false)
             syncAwake()
+            runCatching { mascotUi.destroy() }
         }
     }
 
@@ -764,6 +863,37 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         // Window visibility is only re-laid when the screen window came or went: mid-morph the
         // capsule may be up, transparent, while the ball still shows.
         if (switched) syncWindows() else { syncPreview(); syncBeam() }
+        syncMascotAuto()
+    }
+
+    /**
+     * 吉祥物自动出现范围：仅主屏操控（含 Hermes 退到后台）——有显示中的主屏任务状态、
+     * 不是后台虚拟屏预览，也不是后台窗口；授权/反问与 Agent 主动召唤由吉祥物组件自行保持。
+     */
+    private var lastMascotAuto: Boolean? = null
+    private var lastMascotPaused: Boolean? = null
+
+    private fun syncMascotAuto() {
+        if (destroying) return
+        val auto = MascotVisibilityPolicy.autoVisible(
+            hasMainControl = pill != null,
+            hasStatus = statusText != null,
+            backgroundPreview = onBackground(),
+            backgroundTask = PhoneControl.peek()?.liveTaskOnBackground() == true,
+            backgroundScreenWindow = screen != null,
+        )
+        if (lastMascotAuto != auto) {
+            lastMascotAuto = auto
+            lastMascotPaused = null
+            mascotUi.setAutoVisible(auto)
+        }
+        if (auto && lastMascotPaused != paused) {
+            lastMascotPaused = paused
+            mascotUi.setControlHooks(mascotHooks)
+        } else if (!auto && lastMascotPaused != null) {
+            lastMascotPaused = null
+            mascotUi.setControlHooks(null)
+        }
     }
 
     /**
@@ -839,6 +969,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         val b = ball
         pill = null
         syncAwake()
+        syncMascotAuto()
         // A capsule taken away under the finger: endDrag finds no capsule, so the drag ends here.
         dragFrom = null
         dragAt = null
@@ -1254,6 +1385,54 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
             setPadding(dp(6), dp(6), dp(6), dp(6))
             addView(PhonePromptUi.card(service, p), FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        }
+        // 授权/反问优先展示在吉祥物卡片内：两条确认路径共用同一输入守卫、计时与回执票据；
+        // 有「在主屏接手」动作的交接保留原卡片（特殊按钮流程），吉祥物不可用/忙时也回退原卡片。
+        val content = p.ticket.content
+        if (content.takeover == null) {
+            val key = "phone:${p.nonce}"
+            val request = MascotPromptRequest(
+                key = key,
+                title = PhonePromptUi.title(service, content),
+                body = content.text,
+                priority = MascotPromptPriority.AUTHORIZATION,
+                actions = content.choices.map { choice ->
+                    MascotPromptChoice(choice.name, PhonePromptUi.label(service, choice))
+                },
+                timeoutMs = (p.ticket.remainingMs + 500L).coerceIn(1_000L, MascotTiming.PROMPT_MAX_MS),
+                expiresAt = p.ticket.deadline,
+            )
+            val onResponse: (MascotPromptResponse) -> Unit = { response ->
+                if (p.live) {
+                    when (response) {
+                        is MascotPromptResponse.Action -> {
+                            val choice = PromptChoice.entries.firstOrNull { it.name == response.value }
+                            if (choice != null) p.choose(choice)
+                        }
+                        is MascotPromptResponse.Answers -> Unit
+                        is MascotPromptResponse.Cancelled -> if (response.reason == "dismissed") p.dismiss()
+                    }
+                }
+            }
+            if (mascotUi.presentPrompt(request, onResponse)) {
+                if (!p.markShown()) {
+                    mascotUi.dismissPrompt(key, "stale")
+                    return null
+                }
+                sharedPrompt = p
+                holdFold(FoldClock.Hold.CONFIRM)
+                renderPill()
+                return {
+                    val wasCurrent = sharedPrompt === p
+                    if (wasCurrent) sharedPrompt = null
+                    mascotUi.dismissPrompt(key, "settled")
+                    if (wasCurrent) {
+                        releaseFold(FoldClock.Hold.CONFIRM)
+                        renderPill()
+                    }
+                    p.retire()
+                }
+            }
         }
         showWindow(root)
         val layout = params(top = false, keepScreenOn = true)
@@ -1949,6 +2128,8 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
             beam.setHidden(captureHidden || on)
             any = true
         }
+        // 吉祥物全部窗口同样在注入手势期间不可触摸（含授权/反问卡片与输入框）。
+        mascotUi.setPassThrough(on)
         return any
     }
 
@@ -1959,8 +2140,9 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         screen?.let { it.root to it.params },
     )
 
-    /** Every window of this control, the beam's included. */
-    private fun ownRoots(): List<View> = windows().map { it.first } + listOfNotNull(beam.root.takeIf { beam.attached })
+    /** Every window of this control, the beam's and mascot's included. */
+    private fun ownRoots(): List<View> = windows().map { it.first } + listOfNotNull(beam.root.takeIf { beam.attached }) +
+        mascotUi.attachedRoots()
 
     /** Main-thread identity check, including invisible roots during a display capture. */
     internal fun ownsWindow(windowId: Int): Boolean = windowId >= 0 && ownRoots().any { root ->

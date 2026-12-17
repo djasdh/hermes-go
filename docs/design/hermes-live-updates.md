@@ -30,6 +30,14 @@
 
 `promote` 是请求提升的意图，最终是否提升由系统决定。Android 16 起使用 AndroidX Core 1.17.0（Apache-2.0）请求 [Live Updates](https://developer.android.com/develop/ui/views/notifications/live-update)。普通消息只更新通知；执行工具、操控手机、等待用户处理时请求提升。无提升能力时保留标准通知、按钮与内联回复。用户从聊天页铃铛进入通知或实时活动授权设置。划掉后本轮不重复发布。
 
+## 吉祥物气泡与授权/反问
+
+Android 无障碍服务连接时，`HermesNotifications` 还把当前显示会话的最近回复、流式文本与工具进度
+同步给吉祥物悬浮组件（`PhoneRegistry.mascotHost`）：内容变化才刷新，新内容覆盖旧内容，
+最后更新 5 秒后只在吉祥物保留头像的情况下隐藏气泡，点按可回看。会话授权/反问优先展示在吉祥物卡片，
+复用本文件所述的通知动作限制、校验与 `desktop.answer` 回执/epoch 隔离；系统通知继续作为降级与锁屏入口。
+实现见 [Hermes 吉祥物悬浮组件](mascot-overlay.md)。
+
 ## 回执和隔离
 
 Desktop `src/store/native-notifications.ts` 的 `kind` 在授权、反问、完成、失败时分别为 `approval`、`input`、`turnDone`、`turnError`，仅进行态省略。`approve:<请求ID>` 和 `reject:<请求ID>` 映射为 `once` 和 `deny`。Android 系统 Intent 只持有随机票据和动作索引。

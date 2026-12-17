@@ -42,6 +42,10 @@ _INTENT_KINDS = (
     "navigate",
     "settings",
 )
+_MASCOT_ACTIONS = ("show", "hide", "say", "live", "ask", "status", "collapse")
+_MASCOT_MOODS = ("idle", "working", "thinking", "waiting", "happy")
+_MASCOT_MAX_CHOICES = 12
+_MASCOT_CHOICE_MAX = 120
 _DIAGNOSTIC_SECTIONS = ("summary", "evidence", "app_errors", "engine", "failure", "voice")
 _OBSERVATION_PATTERN = r"^[sb][1-9][0-9]*$"
 _DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
@@ -284,6 +288,29 @@ TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
             "end_date": {"type": "string", "minLength": 10, "maxLength": 10, "pattern": _DATE_PATTERN},
         },
         ["start_date", "end_date"],
+    ),
+    "mascot": _tool(
+        "本机 Hermes 吉祥物：show 显示/召唤，hide 隐藏，say 说话，live 更新实时文本与进度，"
+        "ask 反问用户并等待选项/输入/多选回答，status 查询，collapse 收起气泡。"
+        "无手机操控任务时也可主动召唤；授权与反问优先保持。只能展示本机固定文案与结构，不执行任意命令。",
+        {
+            "action": {"type": "string", "enum": list(_MASCOT_ACTIONS)},
+            "text": {"type": "string", "maxLength": 2000, "description": "show/say/live 的正文"},
+            "mood": {"type": "string", "enum": list(_MASCOT_MOODS)},
+            "percent": {"type": "integer", "minimum": 0, "maximum": 100},
+            "question": {"type": "string", "maxLength": 500},
+            "choices": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": _MASCOT_MAX_CHOICES,
+                "uniqueItems": True,
+                "items": {"type": "string", "minLength": 1, "maxLength": _MASCOT_CHOICE_MAX},
+            },
+            "free_form": {"type": "boolean"},
+            "multi_select": {"type": "boolean"},
+            "timeout_ms": {"type": "integer", "minimum": 1000, "maximum": 600000},
+        },
+        ["action"],
     ),
     "notify": _tool(
         "给用户发一条手机通知。",
@@ -634,6 +661,99 @@ def _validate_intent(args: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _mascot(args: dict[str, Any]) -> dict[str, Any]:
+    """校验 phone_mascot 的按动作字段、文本上限与选项/输入/多选组合。"""
+    action = args["action"]
+    allowed = {
+        "show": {"action", "text", "mood"},
+        "hide": {"action"},
+        "say": {"action", "text", "mood"},
+        "live": {"action", "text", "mood", "percent"},
+        "ask": {"action", "question", "choices", "free_form", "multi_select", "timeout_ms"},
+        "status": {"action"},
+        "collapse": {"action"},
+    }[action]
+    unknown = sorted(set(args) - allowed)
+    if unknown:
+        raise _invalid(f"mascot {action} 不接受字段：{', '.join(unknown)}")
+    result: dict[str, Any] = {"action": action}
+
+    def bounded_text(field: str, limit: int, *, allow_newline: bool) -> str:
+        value = args[field]
+        if not isinstance(value, str):
+            raise _invalid(f"{field} 必须是字符串")
+        text = value.strip()
+        if not text:
+            raise _invalid(f"{field} 不能为空")
+        if "\x00" in text:
+            raise _invalid(f"{field} 不能包含 NUL")
+        if not allow_newline and any(char in "\r\n" for char in text):
+            raise _invalid(f"{field} 必须是单行文本")
+        if _utf16_len(text) > limit:
+            raise _invalid(f"{field} 超过 {limit} 字符上限")
+        return text
+
+    if "mood" in args:
+        if args["mood"] not in _MASCOT_MOODS:
+            raise _invalid("mood 只能是 idle/working/thinking/waiting/happy")
+        result["mood"] = args["mood"]
+    if action in ("show", "say", "live"):
+        if action != "show" and "text" not in args:
+            raise _invalid(f"mascot {action} 需要 text")
+        if "text" in args:
+            result["text"] = bounded_text("text", 2000, allow_newline=True)
+        if action == "live" and "percent" in args:
+            percent = args["percent"]
+            if isinstance(percent, bool) or not isinstance(percent, int) or not 0 <= percent <= 100:
+                raise _invalid("percent 必须是 0–100 的整数")
+            result["percent"] = percent
+        if action == "show":
+            return result
+        if action in ("say", "live"):
+            return result
+    if action == "ask":
+        question = bounded_text("question", 500, allow_newline=True)
+        result["question"] = question
+        raw_choices = args.get("choices")
+        choices: list[str] = []
+        if raw_choices is not None:
+            if not isinstance(raw_choices, list) or not (1 <= len(raw_choices) <= _MASCOT_MAX_CHOICES):
+                raise _invalid(f"choices 需要 1–{_MASCOT_MAX_CHOICES} 个选项")
+            for item in raw_choices:
+                if not isinstance(item, str):
+                    raise _invalid("choices 的每一项必须是字符串")
+                choice = item.strip()
+                if not choice or "\x00" in choice or any(char in "\r\n" for char in choice):
+                    raise _invalid("choices 的每一项必须是非空单行字符串")
+                if _utf16_len(choice) > _MASCOT_CHOICE_MAX:
+                    raise _invalid(f"choices 的每一项最多 {_MASCOT_CHOICE_MAX} 字符")
+                if choice in choices:
+                    raise _invalid("choices 不能有重复选项")
+                choices.append(choice)
+        multi = args.get("multi_select", False)
+        if not isinstance(multi, bool):
+            raise _invalid("multi_select 必须是布尔值")
+        free_form = args.get("free_form", not choices)
+        if not isinstance(free_form, bool):
+            raise _invalid("free_form 必须是布尔值")
+        if not choices and not free_form:
+            raise _invalid("没有选项时必须允许输入（free_form 不能为 false）")
+        if multi and not choices:
+            raise _invalid("multi_select 需要 choices")
+        if multi and free_form:
+            raise _invalid("multi_select 不能与 free_form 同时开启")
+        timeout = args.get("timeout_ms", 120000)
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1000 <= timeout <= 600000:
+            raise _invalid("timeout_ms 必须是 1000–600000 的整数")
+        if choices:
+            result["choices"] = choices
+        result["free_form"] = free_form
+        result["multi_select"] = multi
+        result["timeout_ms"] = timeout
+        return result
+    return result
+
+
 def validate(name: str, args: Any) -> dict[str, Any]:
     """按严格单层 schema 与递归语义校验返回规范化参数。"""
 
@@ -656,6 +776,8 @@ def validate(name: str, args: Any) -> dict[str, Any]:
         if display == "background":
             raise _invalid("后台屏只能用 app 打开应用")
         return {"url": _non_blank(args["url"], "url"), "display": display}
+    if name == "mascot":
+        return _mascot(args)
     if name == "intent":
         return _validate_intent(args)
     if name == "calendar_list":
