@@ -18,7 +18,7 @@ async function setup(t: TestContext) {
   const request = (method: string, params: Record<string, unknown>) =>
     harness.call('desktop.request', { method, params })
   const flush = () => harness.call('gateway.request', { method: 'test.echo' })
-  return { gateway, request, flush }
+  return { gateway, harness, request, flush }
 }
 
 test('新建会话（请求时无 sid）后的无 profile 事件归属到创建 Profile', async t => {
@@ -77,6 +77,40 @@ test('失败或被拒请求不建立持久归属，后续事件不被污染', as
   await flush()
   await assert.rejects(
     request('approval.respond', { session_id: sid, profile: 'ghost', prompt_id: 'p-fail', choice: 'once' }),
+  )
+})
+
+test('同 sid 多 Profile 来源不唯一时不猜测归属，legacy 事件仍原样发布', async t => {
+  const { gateway, harness, request, flush } = await setup(t)
+  const sid = 's'
+  gateway.reply = ({ method, params }) => {
+    if (method !== 'session.resume') {
+      if (method === 'approval.respond') return { prompt_id: params.prompt_id, status: 'resolved' }
+      return
+    }
+    const replay_epoch = params.profile === 'alpha' ? 'epoch-alpha' : 'epoch-beta'
+    return { session_id: sid, stored_session_id: sid, running: true, authority_epoch: 1,
+      execution_generation: 2, revision: 1, last_sequence: 0, replay_epoch,
+      prompts: [], messages: [], pending: [] }
+  }
+  await request('session.resume', { session_id: sid, profile: 'alpha' })
+  await request('session.resume', { session_id: sid, profile: 'beta' })
+
+  const mark = harness.mark()
+  gateway.emitEvent({ session_id: sid, replay_epoch: 'unknown', seq: 1, type: 'approval.request',
+    payload: { prompt_id: 'p', execution_generation: 2, choices: ['once'] } })
+  await flush()
+
+  const published = harness.messages.slice(mark).some(message => message.type === 'event'
+    && message.event === 'gateway.event' && (message.data as { type?: string })?.type === 'approval.request')
+  assert.equal(published, true, '未知来源的 legacy gateway.event 仍须原样发布')
+
+  // 两个候选均无法唯一确定：不得拿最后一项 beta，也不得用 default 猜测分发。
+  await assert.rejects(
+    request('approval.respond', { session_id: sid, profile: 'beta', prompt_id: 'p', choice: 'once' }),
+  )
+  await assert.rejects(
+    request('approval.respond', { session_id: sid, profile: 'alpha', prompt_id: 'p', choice: 'once' }),
   )
 })
 

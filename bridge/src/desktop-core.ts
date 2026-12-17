@@ -7,7 +7,7 @@ import type { GatewayClient } from './official.ts'
 
 type Fields = Record<string, unknown>
 type Barrier = {
-  frames: Array<{ event: Fields; profile: string }>
+  frames: Array<{ event: Fields; profile: string | undefined }>
   bytes: number
   readers: number
   epoch?: string
@@ -21,8 +21,8 @@ export class DesktopCore {
   private readonly sessions = new DesktopSession(randomUUID())
   private readonly stream = new DesktopStream()
   private readonly barriers = new Map<string, Barrier>()
-  /** 仅成功结算的快照写入归属；失败/被拒请求不得污染后续事件路由。 */
-  private readonly sessionProfiles = new Map<string, string>()
+  /** 仅成功结算的快照写入归属；同 sid 可有多个 Profile，失败/被拒请求不得污染。 */
+  private readonly sessionProfiles = new Map<string, Set<string>>()
   /** replay_epoch 精确归属：同 sid 多 Profile 时据此消歧，不按最近请求猜测。 */
   private readonly replayProfiles = new Map<string, { sessionId: string; profile: string }>()
   private closed = false
@@ -36,8 +36,8 @@ export class DesktopCore {
     this.replayProfiles.clear()
   }
 
-  /** 恢复期只有一个候选 Barrier 时按其归属路由；多候选时不猜测。 */
-  private barrierProfile(sessionId: string): string | undefined {
+  /** 唯一候选返回归属；无候选 null；多候选 undefined（歧义，不猜测）。 */
+  private barrierProfile(sessionId: string): string | null | undefined {
     let found: string | undefined
     for (const key of this.barriers.keys()) {
       try {
@@ -49,11 +49,15 @@ export class DesktopCore {
         // 非法键不参与路由
       }
     }
-    return found
+    return found ?? null
   }
 
-  /** 对齐官方 normalizeCanonicalEvent：事件自带 profile 优先，已知 replay_epoch 精确归属，再回退会话绑定。 */
-  private routeProfile(event: Fields): string {
+  /**
+   * 对齐官方 normalizeCanonicalEvent：事件自带 profile 优先，已知 replay_epoch
+   * 精确归属。无唯一候选时返回 undefined——事件仍可按 legacy gateway.event
+   * 发布，但不得写入任何 Profile 的协议状态。
+   */
+  private routeProfile(event: Fields): string | undefined {
     if (typeof event.profile === 'string' && event.profile) return canonicalProfile(event.profile)
     const sessionId = event.session_id
     if (typeof sessionId !== 'string' || !sessionId) return 'default'
@@ -62,7 +66,12 @@ export class DesktopCore {
       const owner = this.replayProfiles.get(epoch)
       if (owner && owner.sessionId === sessionId) return owner.profile
     }
-    return this.barrierProfile(sessionId) ?? this.sessionProfiles.get(sessionId) ?? 'default'
+    const barrier = this.barrierProfile(sessionId)
+    if (barrier === undefined) return undefined
+    if (barrier !== null) return barrier
+    const profiles = this.sessionProfiles.get(sessionId)
+    if (profiles === undefined || profiles.size === 0) return 'default'
+    return profiles.size === 1 ? [...profiles][0] : undefined
   }
 
   event(event: Fields): void {
@@ -83,14 +92,15 @@ export class DesktopCore {
     this.forward(event, profile)
   }
 
-  private forward(event: Fields, profile: string): void {
+  private forward(event: Fields, profile: string | undefined): void {
     // 控制帧不属于文本流，尤其不能让终态过滤丢失授权结算和重放缺口通知。
     const type = String(event.type)
     const filtered = type.startsWith('message.') || type.startsWith('tool.') || type === 'session.info'
       || type === 'approval.request' || type === 'clarify.request'
-      ? this.stream.accept(event, profile) : event
+      ? this.stream.accept(event, profile ?? 'default') : event
     if (!filtered) return
-    if (typeof filtered.session_id === 'string' && isRecord(filtered.payload)) {
+    // 来源不唯一时只按 legacy gateway.event 原样发布，不写入任何 Profile 的协议状态。
+    if (profile !== undefined && typeof filtered.session_id === 'string' && isRecord(filtered.payload)) {
       // 非法 pending 元素不能进入 Desktop 的 pending 投影。
       if (!Array.isArray(filtered.payload.pending) || filtered.payload.pending.every(isRecord)) {
         this.sessions.event(filtered, profile)
@@ -140,7 +150,9 @@ export class DesktopCore {
           throw new BridgeError('STALE_SNAPSHOT', '会话已有更新，请重新加载')
         }
         // 仅成功结算的快照建立归属；失败/被拒请求不得污染后续事件路由。
-        this.sessionProfiles.set(result.session_id, profile)
+        const profiles = this.sessionProfiles.get(result.session_id) ?? new Set<string>()
+        profiles.add(profile)
+        this.sessionProfiles.set(result.session_id, profiles)
         if (typeof result.replay_epoch === 'string' && result.replay_epoch) {
           this.replayProfiles.set(result.replay_epoch, { sessionId: result.session_id, profile })
         }
