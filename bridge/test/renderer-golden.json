@@ -1,0 +1,565 @@
+[
+  {
+    "hidden": false,
+    "frames": [
+      {
+        "event": {
+          "session_id": "segment-identity-replay",
+          "type": "message.start",
+          "payload": {
+            "turn_id": "turn-a"
+          }
+        },
+        "wait": 0,
+        "state": {
+          "busy": true,
+          "turnLive": true,
+          "awaitingResponse": true,
+          "needsInput": false,
+          "rows": []
+        }
+      },
+      {
+        "event": {
+          "session_id": "segment-identity-replay",
+          "type": "message.delta",
+          "payload": {
+            "text": "Commentary",
+            "offset": 0,
+            "segment": 0,
+            "turn_id": "turn-a"
+          }
+        },
+        "wait": 0,
+        "state": {
+          "busy": true,
+          "turnLive": true,
+          "awaitingResponse": true,
+          "needsInput": false,
+          "rows": []
+        }
+      },
+      {
+        "event": {
+          "session_id": "segment-identity-replay",
+          "type": "message.delta",
+          "payload": {
+            "text": " before the tool, streamed once.",
+            "offset": 10,
+            "segment": 0,
+            "turn_id": "turn-a"
+          }
+        },
+        "wait": 300,
+        "state": {
+          "busy": true,
+          "turnLive": true,
+          "awaitingResponse": false,
+          "needsInput": false,
+          "rows": [
+            {
+              "role": "assistant",
+              "pending": true,
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "Commentary before the tool, streamed once."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "session_id": "segment-identity-replay",
+          "type": "message.interim",
+          "payload": {
+            "text": "Commentary before the tool, streamed once.",
+            "already_streamed": true,
+            "segment": 0,
+            "turn_id": "turn-a"
+          }
+        },
+        "wait": 0,
+        "state": {
+          "busy": true,
+          "turnLive": true,
+          "awaitingResponse": false,
+          "needsInput": false,
+          "rows": [
+            {
+              "role": "assistant",
+              "pending": false,
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "Commentary before the tool, streamed once."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "session_id": "segment-identity-replay",
+          "type": "tool.start",
+          "payload": {
+            "name": "terminal",
+            "tool_id": "call-1"
+          }
+        },
+        "wait": 0,
+        "state": {
+          "busy": true,
+          "turnLive": true,
+          "awaitingResponse": false,
+          "needsInput": false,
+          "rows": [
+            {
+              "role": "assistant",
+              "pending": false,
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "Commentary before the tool, streamed once."
+                }
+              ]
+            },
+            {
+              "role": "assistant",
+              "pending": true,
+              "parts": [
+                {
+                  "type": "tool-call",
+                  "toolName": "terminal",
+                  "toolCallId": "call-1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "session_id": "segment-identity-replay",
+          "type": "message.start",
+          "payload": {
+            "turn_id": "turn-a"
+          }
+        },
+        "wait": 0,
+        "state": {
+          "busy": true,
+          "turnLive": true,
+          "awaitingResponse": false,
+          "needsInput": false,
+          "rows": [
+            {
+              "role": "assistant",
+              "pending": false,
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "Commentary before the tool, streamed once."
+                }
+              ]
+            },
+            {
+              "role": "assistant",
+              "pending": true,
+              "parts": [
+                {
+                  "type": "tool-call",
+                  "toolName": "terminal",
+                  "toolCallId": "call-1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "session_id": "segment-identity-replay",
+          "type": "message.delta",
+          "payload": {
+            "text": "Commentary",
+            "offset": 0,
+            "segment": 0,
+            "turn_id": "turn-a"
+          }
+        },
+        "wait": 0,
+        "state": {
+          "busy": true,
+          "turnLive": true,
+          "awaitingResponse": false,
+          "needsInput": false,
+          "rows": [
+            {
+              "role": "assistant",
+              "pending": false,
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "Commentary before the tool, streamed once."
+                }
+              ]
+            },
+            {
+              "role": "assistant",
+              "pending": true,
+              "parts": [
+                {
+                  "type": "tool-call",
+                  "toolName": "terminal",
+                  "toolCallId": "call-1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "session_id": "segment-identity-replay",
+          "type": "message.delta",
+          "payload": {
+            "text": " before the tool, streamed once.",
+            "offset": 10,
+            "segment": 0,
+            "turn_id": "turn-a"
+          }
+        },
+        "wait": 300,
+        "state": {
+          "busy": true,
+          "turnLive": true,
+          "awaitingResponse": false,
+          "needsInput": false,
+          "rows": [
+            {
+              "role": "assistant",
+              "pending": false,
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "Commentary before the tool, streamed once."
+                }
+              ]
+            },
+            {
+              "role": "assistant",
+              "pending": true,
+              "parts": [
+                {
+                  "type": "tool-call",
+                  "toolName": "terminal",
+                  "toolCallId": "call-1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "session_id": "segment-identity-replay",
+          "type": "message.interim",
+          "payload": {
+            "text": "Commentary before the tool, streamed once.",
+            "already_streamed": true,
+            "segment": 0,
+            "turn_id": "turn-a"
+          }
+        },
+        "wait": 0,
+        "state": {
+          "busy": true,
+          "turnLive": true,
+          "awaitingResponse": false,
+          "needsInput": false,
+          "rows": [
+            {
+              "role": "assistant",
+              "pending": false,
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "Commentary before the tool, streamed once."
+                }
+              ]
+            },
+            {
+              "role": "assistant",
+              "pending": true,
+              "parts": [
+                {
+                  "type": "tool-call",
+                  "toolName": "terminal",
+                  "toolCallId": "call-1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "session_id": "segment-identity-replay",
+          "type": "tool.complete",
+          "payload": {
+            "name": "terminal",
+            "tool_id": "call-1",
+            "result": "ok"
+          }
+        },
+        "wait": 0,
+        "state": {
+          "busy": true,
+          "turnLive": true,
+          "awaitingResponse": false,
+          "needsInput": false,
+          "rows": [
+            {
+              "role": "assistant",
+              "pending": false,
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "Commentary before the tool, streamed once."
+                }
+              ]
+            },
+            {
+              "role": "assistant",
+              "pending": true,
+              "parts": [
+                {
+                  "type": "tool-call",
+                  "toolName": "terminal",
+                  "toolCallId": "call-1",
+                  "result": "ok"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "session_id": "segment-identity-replay",
+          "type": "message.delta",
+          "payload": {
+            "text": "A different final answer.",
+            "offset": 0,
+            "segment": 1,
+            "turn_id": "turn-a"
+          }
+        },
+        "wait": 300,
+        "state": {
+          "busy": true,
+          "turnLive": true,
+          "awaitingResponse": false,
+          "needsInput": false,
+          "rows": [
+            {
+              "role": "assistant",
+              "pending": false,
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "Commentary before the tool, streamed once."
+                }
+              ]
+            },
+            {
+              "role": "assistant",
+              "pending": true,
+              "parts": [
+                {
+                  "type": "tool-call",
+                  "toolName": "terminal",
+                  "toolCallId": "call-1",
+                  "result": "ok"
+                },
+                {
+                  "type": "text",
+                  "text": "A different final answer."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "session_id": "segment-identity-replay",
+          "type": "message.complete",
+          "payload": {
+            "text": "A different final answer."
+          }
+        },
+        "wait": 0,
+        "state": {
+          "busy": false,
+          "turnLive": false,
+          "awaitingResponse": false,
+          "needsInput": false,
+          "rows": [
+            {
+              "role": "assistant",
+              "pending": false,
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "Commentary before the tool, streamed once."
+                }
+              ]
+            },
+            {
+              "role": "assistant",
+              "pending": false,
+              "parts": [
+                {
+                  "type": "tool-call",
+                  "toolName": "terminal",
+                  "toolCallId": "call-1",
+                  "result": "ok"
+                },
+                {
+                  "type": "text",
+                  "text": "A different final answer."
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "hidden": true,
+    "frames": [
+      {
+        "event": {
+          "session_id": "running-false-flush-session",
+          "type": "session.info",
+          "payload": {
+            "running": true
+          }
+        },
+        "wait": 0,
+        "state": {
+          "busy": true,
+          "turnLive": true,
+          "awaitingResponse": false,
+          "needsInput": false,
+          "rows": []
+        }
+      },
+      {
+        "event": {
+          "session_id": "running-false-flush-session",
+          "type": "message.start",
+          "payload": {}
+        },
+        "wait": 0,
+        "state": {
+          "busy": true,
+          "turnLive": true,
+          "awaitingResponse": true,
+          "needsInput": false,
+          "rows": []
+        }
+      },
+      {
+        "event": {
+          "session_id": "running-false-flush-session",
+          "type": "message.delta",
+          "payload": {
+            "text": "partial "
+          }
+        },
+        "wait": 300,
+        "state": {
+          "busy": true,
+          "turnLive": true,
+          "awaitingResponse": false,
+          "needsInput": false,
+          "rows": [
+            {
+              "role": "assistant",
+              "pending": true,
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "partial "
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "session_id": "running-false-flush-session",
+          "type": "message.delta",
+          "payload": {
+            "text": "tail"
+          }
+        },
+        "wait": 40,
+        "state": {
+          "busy": true,
+          "turnLive": true,
+          "awaitingResponse": false,
+          "needsInput": false,
+          "rows": [
+            {
+              "role": "assistant",
+              "pending": true,
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "partial tail"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "session_id": "running-false-flush-session",
+          "type": "session.info",
+          "payload": {
+            "running": false
+          }
+        },
+        "wait": 400,
+        "state": {
+          "busy": false,
+          "turnLive": false,
+          "awaitingResponse": false,
+          "needsInput": false,
+          "rows": [
+            {
+              "role": "assistant",
+              "pending": false,
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "partial tail"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

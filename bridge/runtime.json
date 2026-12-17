@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "runtime": "hermes-headless",
+  "protocolVersion": 2,
+  "hostVersion": "0.3.0",
+  "upstream": {
+    "project": "NousResearch/hermes-agent",
+    "hermesVersion": "1.0.4",
+    "hermesCommit": "3158e0779add50282a6fa69e16e4eb2a26a9a623",
+    "sharedCommit": "446e305fe5508432c6980f06e43d92dab74d0ba0",
+    "desktopCommit": "446e305fe5508432c6980f06e43d92dab74d0ba0"
+  },
+  "node": {
+    "minimumMajor": 24,
+    "testedVersion": "24.22.1"
+  },
+  "pythonVersion": "3.14.11",
+  "capabilities": [
+    "gateway-client",
+    "gateway-canonical-protocol",
+    "gateway-reconnect",
+    "gateway-server-requests",
+    "json-lines-host",
+    "desktop-state",
+    "desktop-history",
+    "desktop-interactions",
+    "desktop-leases",
+    "prepared-submissions",
+    "desktop-stream"
+  ]
+}

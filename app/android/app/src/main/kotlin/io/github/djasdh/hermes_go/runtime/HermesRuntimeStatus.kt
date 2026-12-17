@@ -24,6 +24,7 @@ data class HermesRuntimeStatus(
     val canonical: Boolean? = null,
     val profileId: String? = null,
     val instanceId: String? = null,
+    val epoch: String? = null,
     val error: String? = null,
     val errorCode: String? = null,
     val installProgress: Int? = null,
@@ -38,6 +39,7 @@ data class HermesRuntimeStatus(
         "canonical" to canonical,
         "profileId" to profileId,
         "instanceId" to instanceId,
+        "epoch" to epoch.takeIf { connection == "connected" },
         "error" to error,
         "errorCode" to errorCode,
         "installProgress" to installProgress,
@@ -67,6 +69,11 @@ data class HermesRuntimeStatus(
                 copy(
                     phase = if (state == "connected") HermesRuntimePhase.RUNNING else phase,
                     connection = state ?: connection,
+                    epoch = when (state) {
+                        "connected" -> data["epoch"] as? String
+                        null -> epoch
+                        else -> null
+                    },
                     canonical = data?.get("canonical") as? Boolean ?: canonical,
                     profileId = (data?.get("profileId") as? String)?.takeIf { it.isNotEmpty() } ?: profileId,
                     instanceId = (data?.get("instanceId") as? String)?.takeIf { it.isNotEmpty() } ?: instanceId,

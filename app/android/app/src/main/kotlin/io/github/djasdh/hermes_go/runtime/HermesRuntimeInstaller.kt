@@ -241,6 +241,7 @@ class HermesRuntimeInstaller(
             JSONObject()
                 .put("schema", 1)
                 .put("runtime", manifest.runtime)
+                .put("protocolVersion", manifest.protocolVersion)
                 .put("hostVersion", manifest.hostVersion)
                 .put("runtimeVersion", manifest.runtimeVersion)
                 .put("abi", manifest.abi)
@@ -251,6 +252,7 @@ class HermesRuntimeInstaller(
                 .put("hermesVersion", manifest.hermesVersion)
                 .put("hermesCommit", manifest.hermesCommit)
                 .put("sharedCommit", manifest.sharedCommit)
+                .put("desktopCommit", manifest.desktopCommit)
                 .put("nodeVersion", manifest.nodeVersion)
                 .put("nodeMinimumMajor", manifest.nodeMinimumMajor)
                 .put("pythonVersion", manifest.pythonVersion)
@@ -262,6 +264,9 @@ class HermesRuntimeInstaller(
     }
 
     private fun validateManifest(manifest: HermesRuntimeManifest) {
+        if (manifest.protocolVersion != HermesRuntimeManifest.SUPPORTED_PROTOCOL) {
+            throw Failure("RUNTIME_PROTOCOL_INCOMPATIBLE", "Unsupported Bridge protocol: ${manifest.protocolVersion}")
+        }
         if (manifest.runtime != "hermes-headless") {
             throw Failure("RUNTIME_MANIFEST_INVALID", "Unsupported Hermes runtime: ${manifest.runtime}")
         }

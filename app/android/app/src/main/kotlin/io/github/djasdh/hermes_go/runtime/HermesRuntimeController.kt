@@ -184,7 +184,7 @@ class HermesRuntimeController private constructor(private val app: Context) {
     @Volatile private var process: HermesBridgeProcess? = null
     @Volatile private var phoneEndpoint: HermesPhoneEndpoint? = null
     internal val notifications by lazy {
-        HermesNotifications(app, { method, args, done -> call(method, HermesJson.fromMap(args), done) }, ::emit)
+        HermesNotifications(app, { method, args, done -> call(method, HermesJson.fromMap(args), done) })
     }
 
     private var focusSession: String? = null
@@ -410,7 +410,7 @@ class HermesRuntimeController private constructor(private val app: Context) {
             // A failed install/update rolls back to the previous complete
             // version. Keep reporting that version as usable instead of
             // pretending nothing is installed, and let start use it.
-            val available = paths.installed
+            val available = paths.installed && paths.activeVersion?.let { paths.selectableVersionFailure(it) == null } == true
             val remaining = if (available) runtimeSnapshot() else emptyMap()
             update(installFailureStatus(status, remaining, available, error))
             available
@@ -527,7 +527,9 @@ class HermesRuntimeController private constructor(private val app: Context) {
             main.post {
                 if (phoneEndpoint !== endpoint) return@post
                 notifications.bridge(event.name, event.data.fields())
-                emit(mapOf("type" to "status", "status" to next.toMap()))
+                if (event.name == "bridge.ready" || event.name == "connection.state") {
+                    emit(mapOf("type" to "status", "status" to next.toMap()))
+                }
                 emit(bridgeEvent)
             }
             if (event.name == "bridge.ready") {
@@ -614,6 +616,7 @@ class HermesRuntimeController private constructor(private val app: Context) {
         } ?: emptyList<String>()
         return mapOf(
             "runtime" to json.optString("runtime", "hermes-headless"),
+            "protocolVersion" to json.optInt("protocolVersion"),
             "hostVersion" to json.optString("hostVersion", json.optString("bridgeVersion")),
             "runtimeVersion" to json.optString("runtimeVersion"),
             "abi" to json.optString("abi"),
@@ -621,6 +624,7 @@ class HermesRuntimeController private constructor(private val app: Context) {
             "hermesVersion" to json.optString("hermesVersion"),
             "hermesCommit" to json.optString("hermesCommit"),
             "sharedCommit" to json.optString("sharedCommit"),
+            "desktopCommit" to json.optString("desktopCommit"),
             "nodeVersion" to json.optString("nodeVersion"),
             "nodeMinimumMajor" to json.optInt("nodeMinimumMajor", 24),
             "bridgeVersion" to json.optString("bridgeVersion"),

@@ -90,6 +90,12 @@ data class HermesRuntimePaths(
         try {
             val json = JSONObject(manifestFile.readText(Charsets.UTF_8))
             val runtime = json.optString("runtime")
+            if (json.optInt("protocolVersion") != HermesRuntimeManifest.SUPPORTED_PROTOCOL) {
+                return HermesRuntimeInstaller.Failure(
+                    "RUNTIME_PROTOCOL_INCOMPATIBLE",
+                    "Runtime version $version requires a different Bridge protocol",
+                )
+            }
             if (runtime != "hermes-headless") {
                 return HermesRuntimeInstaller.Failure(
                     "RUNTIME_MANIFEST_INCOMPATIBLE",

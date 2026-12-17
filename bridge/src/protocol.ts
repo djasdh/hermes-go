@@ -8,7 +8,7 @@
  * Outbound (bridge -> parent):
  *   {"type":"result","id":"1","result":{...}}
  *   {"type":"error","id":"1","error":{"code":"...","message":"...","data":...}}
- *   {"type":"event","event":"gateway.event","data":{...}}
+ *   {"type":"event","event":"desktop.changed","data":{...}}
  */
 
 export type BridgeRequestId = string | number

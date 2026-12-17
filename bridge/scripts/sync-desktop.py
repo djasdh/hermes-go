@@ -1,11 +1,14 @@
 """按锁定的 Git 提交和内容摘要提取 Desktop 的无界面依赖。"""
 
 import hashlib
+import argparse
+import json
 from pathlib import Path
 import subprocess
 
 
-REV = '446e305fe5508432c6980f06e43d92dab74d0ba0'
+BRIDGE = Path(__file__).resolve().parents[1]
+REV = json.loads((BRIDGE / 'runtime.json').read_text())['upstream']['desktopCommit']
 TARGET = Path(__file__).resolve().parents[2] / 'third_party/hermes-desktop'
 FILES = {
     'LICENSE': '15557f5853f3906298ffc1da1b977def39b65bd7f7c63d6cc3d5161ea5c505e3',
@@ -17,9 +20,9 @@ FILES = {
 }
 
 
-def fetch(path, digest):
+def fetch(path, digest, desktop):
     source = path if path == 'LICENSE' else 'apps/desktop/src/' + path
-    raw = subprocess.check_output([
+    raw = (desktop.parents[1] / source).read_bytes() if desktop else subprocess.check_output([
         'gh', 'api', f'repos/NousResearch/hermes-agent/contents/{source}?ref={REV}',
         '-H', 'Accept: application/vnd.github.raw+json',
     ])
@@ -36,7 +39,14 @@ def fetch(path, digest):
 
 
 if __name__ == '__main__':
-    files = {Path(path).name: fetch(path, digest) for path, digest in FILES.items()}
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--desktop', type=Path, help='本地锁定版 apps/desktop 目录，同时提取全部状态模块')
+    args = parser.parse_args()
+    desktop = args.desktop.resolve() if args.desktop else None
+    files = {Path(path).name: fetch(path, digest, desktop) for path, digest in FILES.items()}
     TARGET.mkdir(exist_ok=True)
     for name, data in files.items():
         (TARGET / name).write_bytes(data)
+    if desktop:
+        for module in ('state', 'stream', 'journal', 'history', 'interactions', 'transcript'):
+            subprocess.run(['node', BRIDGE / 'scripts' / f'extract-{module}.mjs', desktop], check=True)

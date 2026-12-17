@@ -16,6 +16,23 @@ env:
   TZ: Asia/Shanghai
 
 jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: bridge
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24.22.1'
+          cache: npm
+          cache-dependency-path: bridge/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
   tooling:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -64,7 +81,7 @@ jobs:
   ci-ok:
     name: CI OK
     runs-on: ubuntu-24.04
-    needs: [app, tooling]
+    needs: [app, tooling, desktop]
     if: always()
     steps:
-      - run: test '${{ needs.app.result }}' = success && test '${{ needs.tooling.result }}' = success
+      - run: test '${{ needs.app.result }}' = success && test '${{ needs.tooling.result }}' = success && test '${{ needs.desktop.result }}' = success

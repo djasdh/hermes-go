@@ -46,7 +46,7 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
   Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
     final safe = params ?? const <String, Object?>{};
     calls.add(_FakeCall(method, safe));
-    if (method == 'gateway.request') {
+    if (method == 'desktop.request') {
       final gatewayMethod = safe['method'] as String? ?? '';
       final rawParams = safe['params'];
       final gatewayParams = rawParams is Map ? rawParams.cast<String, Object?>() : const <String, Object?>{};
@@ -59,8 +59,10 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
 
   List<Map<String, Object?>> gatewayParamsFor(String gatewayMethod) => [
     for (final call in calls)
-      if (call.method == 'gateway.request' && call.params['method'] == gatewayMethod) _innerParams(call),
+      if (call.method == 'desktop.request' && call.params['method'] == gatewayMethod) _innerParams(call),
   ];
+
+  void emitEvent(Map<Object?, Object?> event) => _events.add(event);
 
   Future<void> close() => _events.close();
 }
@@ -138,8 +140,24 @@ Map<String, Object?> _snapshot({
   'subscription_id': ?subscriptionId,
   'running': running,
   'info': {'model': model, 'provider': provider, 'approval_mode': approvalMode, 'title': title},
-  'messages': messages,
-  'prompts': prompts,
+  'desktopState': {
+    'epoch': 'epoch-1',
+    'profile': 'default',
+    'session_id': sessionId,
+    'stored_session_id': storedSessionId,
+    'version': 1,
+    'state': {
+      'messages': messages,
+      'busy': running,
+      'model': model,
+      'provider': provider,
+      'revision': revision,
+      'executionGeneration': executionGeneration,
+      'title': title,
+      'prompts': prompts,
+      'queue': <Object?>[],
+    },
+  },
 };
 
 List<Map<String, Object?>> _defaultStoredRows() => [
@@ -189,8 +207,20 @@ class _HistoryGateway {
       title: '历史会话 B',
       subscriptionId: 'sub-2',
       messages: [
-        {'role': 'user', 'text': '恢复的问题', 'timestamp': 1700000000},
-        {'role': 'assistant', 'text': '恢复的回答'},
+        {
+          'id': 'u1',
+          'role': 'user',
+          'parts': [
+            {'type': 'text', 'text': '恢复的问题'},
+          ],
+        },
+        {
+          'id': 'a1',
+          'role': 'assistant',
+          'parts': [
+            {'type': 'text', 'text': '恢复的回答'},
+          ],
+        },
       ],
     ),
   };
@@ -256,10 +286,11 @@ class _HistoryGateway {
           'operation': operation,
         };
       case 'session.title':
-        return {
-          'title': params['title'] ?? '',
-          'session_key': params['session_id'] ?? '',
-        };
+        return {'title': params['title'] ?? '', 'session_key': params['session_id'] ?? ''};
+      case 'session.sidebar':
+        return {'session_id': params['session_id'] ?? '', 'pinned': params['pinned'] == true};
+      case 'session.delete':
+        return {'session_id': params['session_id'] ?? '', 'deleted': true};
       case 'session.detach':
         return {'ok': true};
       case 'session.most_recent':
@@ -455,13 +486,10 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, '删除'));
     await tester.pumpAndSettle();
 
-    final mutate = client.gatewayParamsFor('session.mutate');
-    expect(mutate, hasLength(1));
-    expect(mutate.single['session_id'], 'stored-2');
-    expect(mutate.single['operation'], 'delete');
-    expect(mutate.single['expected_revision'], 4);
-    expect(mutate.single['expected_generation'], 1);
-    expect(mutate.single['payload'], equals(<String, Object?>{}));
+    final delete = client.gatewayParamsFor('session.delete');
+    expect(delete, hasLength(1));
+    expect(delete.single, {'session_id': 'runtime-2'});
+    expect(client.gatewayParamsFor('session.mutate'), isEmpty);
     expect(controller.sessions.map((session) => session.id), ['stored-1']);
     expect(find.text('历史会话 B'), findsNothing);
   });
@@ -498,6 +526,31 @@ void main() {
     final titleCalls = client.gatewayParamsFor('session.title');
     expect(titleCalls, hasLength(1), reason: '$titleCalls');
     expect(titleCalls.single, {'session_id': 'runtime-new', 'title': '草稿标题'});
+    client.emitEvent({
+      'type': 'bridge',
+      'event': 'desktop.changed',
+      'data': {
+        'epoch': 'epoch-1',
+        'profile': 'default',
+        'session_id': 'runtime-new',
+        'stored_session_id': 'stored-new',
+        'baseVersion': 0,
+        'version': 1,
+        'patch': {
+          'busy': false,
+          'model': 'deepseek-chat',
+          'provider': 'deepseek',
+          'revision': 1,
+          'executionGeneration': 0,
+          'title': '草稿标题',
+          'prompts': <Object?>[],
+          'queue': <Object?>[],
+        },
+        'messageStart': 0,
+        'messageTail': <Object?>[],
+      },
+    });
+    await tester.pumpAndSettle();
     expect(controller.hasProvisionalSession, isFalse);
     expect(controller.sessionTitle, '草稿标题');
     expect(controller.sessions.firstWhere((row) => row.id == 'stored-new').title, '草稿标题');
@@ -527,11 +580,9 @@ void main() {
     await tester.tap(pinItem);
     await tester.pumpAndSettle();
 
-    final mutate = client.gatewayParamsFor('session.mutate').single;
-    expect(mutate['session_id'], 'stored-2');
-    expect(mutate['operation'], 'sidebar');
-    expect(mutate['payload'], equals({'pinned': true}));
-    expect(mutate.containsKey('expected_generation'), isFalse);
+    final sidebar = client.gatewayParamsFor('session.sidebar').single;
+    expect(sidebar, {'session_id': 'runtime-2', 'pinned': true});
+    expect(client.gatewayParamsFor('session.mutate'), isEmpty);
     final row = controller.sessions.firstWhere((item) => item.id == 'stored-2');
     expect(row.pinned, isTrue);
     expect(controller.sessions.first.pinned, isTrue);
@@ -550,11 +601,7 @@ void main() {
     final gateway = _HistoryGateway();
     client.onGateway = (method, params) async {
       if (method == 'session.export') {
-        return {
-          'format': 'md',
-          'filename': 'hermes_session_stored-1.md',
-          'content': '# 历史会话 A\n\n导出正文',
-        };
+        return {'format': 'md', 'filename': 'hermes_session_stored-1.md', 'content': '# 历史会话 A\n\n导出正文'};
       }
       return gateway.call(method, params);
     };

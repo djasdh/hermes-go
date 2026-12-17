@@ -9,29 +9,6 @@ import { singleFlightSessionResume } from '../../third_party/hermes-desktop/sing
 
 type DesktopEvent = Parameters<CanonicalDesktopProtocol['event']>[0]
 
-/**
- * `method` 中冒号前的部分用于隔离调用模式（例如内部 request 与 gateway.request
- * 的结果形状不同，后者传 `gateway:session.resume`）。resume 的两种 wire 等价方法
- * 归一到 session.resume，同时保留模式前缀。
- */
-function resumeMode(method: string): string {
-  const separator = method.lastIndexOf(':')
-  const prefix = separator === -1 ? '' : method.slice(0, separator + 1)
-  const base = separator === -1 ? method : method.slice(separator + 1)
-
-  return `${prefix}${base === 'session.activate' ? 'session.resume' : base}`
-}
-
-/** 喂入 observeSnapshot 时把网关模式前缀还原为官方协议认识的方法名。 */
-function snapshotMethod(method: string): string {
-  const separator = method.lastIndexOf(':')
-  const base = separator === -1 ? method : method.slice(separator + 1)
-
-  return base === 'session.create' || base === 'session.resume' || base === 'session.activate'
-    ? base
-    : method
-}
-
 /** 只克隆事件外壳与 payload 顶层；官方协议只会改写这两个层级的字段。 */
 function cloneEvent(event: Record<string, unknown>, profile: string): DesktopEvent {
   const payload = event.payload
@@ -74,19 +51,6 @@ export class DesktopSession {
     this.protocol.event(cloneEvent(event, profile))
   }
 
-  /**
-   * 让现有 gateway.request 的创建/恢复结果进入官方协议，但不改写原快照。
-   * 浅拷贝即可隔离官方内部写入的 pending_submissions 等顶层字段。
-   */
-  observeSnapshot(
-    method: string,
-    params: Record<string, unknown>,
-    snapshot: Record<string, unknown>,
-  ): void {
-    const clone = Array.isArray(snapshot) ? [...snapshot] : { ...snapshot }
-    this.protocol.result(snapshotMethod(method), { ...params }, clone)
-  }
-
   request(
     method: string,
     params: Record<string, unknown>,
@@ -120,18 +84,14 @@ export class DesktopSession {
     }
 
     if (method === 'session.resume' || method === 'session.activate') {
-      return this.resume(method, input, () => this.execute(method, input, send))
+      return this.resume(input, () => this.execute(method, input, send))
     }
 
     return this.execute(method, input, send)
   }
 
-  /**
-   * 仅封装 singleFlight 逻辑：同连接、同 Profile、同会话、同模式与同消息语义合并，
-   * 其他 Profile、连接、模式与语义保持独立。供内部 request 与现有 gateway.request 路径共用。
-   */
-  async resume<T>(
-    method: string,
+  /** 按连接、Profile、会话和消息语义合并恢复请求。 */
+  private async resume<T>(
     params: Record<string, unknown>,
     run: () => Promise<T>,
   ): Promise<T> {
@@ -139,9 +99,7 @@ export class DesktopSession {
     if (typeof params.session_id !== 'string' || !params.session_id ||
       Object.keys(params).some(key => !['session_id', 'profile', 'omit_messages'].includes(key))) return run()
     const profile = canonicalProfile(params.profile)
-    // 官方 singleFlight 以连接 + 传入的 stored id 作为键，因此把模式、Profile、会话
-    // 组合进 stored id；同时仍把真实连接与 Profile 交给 scope，保持连接隔离。
-    const flightKey = JSON.stringify([resumeMode(method), profile, params.session_id])
+    const flightKey = JSON.stringify([profile, params.session_id])
 
     return singleFlightSessionResume(flightKey, run, {
       requiresMessages: params.omit_messages !== true,

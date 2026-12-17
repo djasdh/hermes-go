@@ -127,47 +127,40 @@ class HermesSessionApi {
         'redact': redact,
       });
 
-  Future<Map<String, Object?>> mutate(Map<String, Object?> params) => _gateway.call('session.mutate', params);
-
-  /// Typed helper for `session.mutate` including the revision fence.
-  Future<Map<String, Object?>> mutateSession({
-    required String sessionId,
-    required String operation,
-    required int expectedRevision,
-    String? requestId,
-    Map<String, Object?> payload = const {},
-    int? expectedGeneration,
-  }) =>
-      _gateway.call('session.mutate', {
-        'session_id': sessionId,
-        'request_id': requestId ?? 'hermes-go-${DateTime.now().microsecondsSinceEpoch}',
-        'expected_revision': expectedRevision,
-        'operation': operation,
-        'payload': payload,
-        'expected_generation': ?expectedGeneration,
-      });
-
   Future<Map<String, Object?>> title(String sessionId, String title) =>
       _gateway.call('session.title', {'session_id': sessionId, 'title': title});
+
+  Future<Map<String, Object?>> sidebar(String sessionId, bool pinned) =>
+      _gateway.call('session.sidebar', {'session_id': sessionId, 'pinned': pinned});
 
   Future<Map<String, Object?>> delete(String sessionId) =>
       _gateway.call('session.delete', {'session_id': sessionId});
 
   Future<Map<String, Object?>> detach(
     String sessionId, {
-    String? subscriptionId,
+    String? consumer,
     String? endReason = 'tui_close',
-  }) =>
-      _gateway.call('session.detach', {
-        'session_id': sessionId,
-        'subscription_id': ?subscriptionId,
-        'end_reason': ?endReason,
-      });
+  }) => _gateway.callWithConsumer(
+    'session.detach',
+    {'session_id': sessionId, 'end_reason': ?endReason},
+    consumer: consumer,
+  );
 
-  Future<Map<String, Object?>> interrupt(String sessionId, int executionGeneration) =>
+  Future<Map<String, Object?>> model(
+    String sessionId, {
+    required String model,
+    required String provider,
+    String? confirm,
+  }) => _gateway.call('session.model', {
+    'session_id': sessionId,
+    'payload': {'model': model, 'provider': provider},
+    'confirm': ?confirm,
+  });
+
+  Future<Map<String, Object?>> interrupt(String sessionId, [int? executionGeneration]) =>
       _gateway.call('session.interrupt', {
         'session_id': sessionId,
-        'execution_generation': executionGeneration,
+        'execution_generation': ?executionGeneration,
       });
 
   Future<Map<String, Object?>> promptSubmit(Map<String, Object?> params) =>
@@ -273,8 +266,16 @@ class HermesSessionApi {
   Future<Map<String, Object?>> undo(String sessionId, {Map<String, Object?> params = const {}}) =>
       _gateway.call('session.undo', {'session_id': sessionId, ...params});
 
-  Future<Map<String, Object?>> compress(String sessionId, {Map<String, Object?> params = const {}}) =>
-      _gateway.call('session.compress', {'session_id': sessionId, ...params});
+  Future<Map<String, Object?>> compress(
+    String sessionId, {
+    String? focus,
+    String? focusTopic,
+    Map<String, Object?> params = const {},
+  }) => _gateway.call('session.compress', {
+    'session_id': sessionId,
+    ...params,
+    'focus_topic': ?(focusTopic ?? focus),
+  });
 
   Future<Map<String, Object?>> save(String sessionId, {Map<String, Object?> params = const {}}) =>
       _gateway.call('session.save', {'session_id': sessionId, ...params});

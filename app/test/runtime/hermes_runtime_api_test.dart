@@ -30,7 +30,7 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
   Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
     final safe = params ?? const <String, Object?>{};
     calls.add(_FakeCall(method, safe));
-    if (method != 'gateway.request') return null;
+    if (method != 'desktop.request') return null;
     final rpc = safe['method'] as String? ?? '';
     final rpcParams = (safe['params'] as Map?)?.cast<String, Object?>() ?? const <String, Object?>{};
     if (rpc == 'runtime.describe') return describeResult;
@@ -39,7 +39,7 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
 
   List<_FakeCall> rpcCalls(String method) => [
     for (final call in calls)
-      if (call.method == 'gateway.request' && call.params['method'] == method) call,
+      if (call.method == 'desktop.request' && call.params['method'] == method) call,
   ];
 
   Future<void> close() => _events.close();
@@ -58,21 +58,18 @@ void main() {
     await runtime.close();
   });
 
-  test('session facade forwards list/resume/export/mutate arguments', () async {
+  test('session facade forwards list/resume/export and Desktop mutation arguments', () async {
     await api.sessions.storedList(query: 'date', cursor: 'c1', limit: 20);
     await api.sessions.liveList(limit: 40);
     await api.sessions.resume('stored-1');
     await api.sessions.info('runtime-1');
     await api.sessions.exportSession('runtime-1');
-    await api.sessions.mutateSession(
-      sessionId: 'runtime-1',
-      operation: 'rename',
-      expectedRevision: 4,
-      requestId: 'req-1',
-      payload: {'title': '新标题'},
-    );
+    await api.sessions.title('runtime-1', '新标题');
+    await api.sessions.sidebar('runtime-1', true);
+    await api.sessions.model('runtime-1', model: 'm1', provider: 'p1');
+    await api.sessions.compress('runtime-1', focus: '重点');
     await api.sessions.delete('runtime-1');
-    await api.sessions.detach('runtime-1', subscriptionId: 'sub-1');
+    await api.sessions.detach('runtime-1', consumer: 'flutter-temp-1');
     await api.sessions.interrupt('runtime-1', 7);
     await api.sessions.steer('runtime-1', 7, '换个方向');
     await api.sessions.branchStored('stored-1');
@@ -89,16 +86,26 @@ void main() {
       'format': 'md',
       'redact': false,
     });
-    expect(runtime.rpcCalls('session.mutate').single.params['params'], {
+    expect(runtime.rpcCalls('session.title').single.params['params'], {
       'session_id': 'runtime-1',
-      'request_id': 'req-1',
-      'expected_revision': 4,
-      'operation': 'rename',
-      'payload': {'title': '新标题'},
+      'title': '新标题',
     });
+    expect(runtime.rpcCalls('session.sidebar').single.params['params'], {
+      'session_id': 'runtime-1',
+      'pinned': true,
+    });
+    expect(runtime.rpcCalls('session.model').single.params['params'], {
+      'session_id': 'runtime-1',
+      'payload': {'model': 'm1', 'provider': 'p1'},
+    });
+    expect(runtime.rpcCalls('session.compress').single.params['params'], {
+      'session_id': 'runtime-1',
+      'focus_topic': '重点',
+    });
+    expect(runtime.rpcCalls('session.mutate'), isEmpty);
+    expect(runtime.rpcCalls('session.detach').single.params['consumer'], 'flutter-temp-1');
     expect(runtime.rpcCalls('session.detach').single.params['params'], {
       'session_id': 'runtime-1',
-      'subscription_id': 'sub-1',
       'end_reason': 'tui_close',
     });
     expect(runtime.rpcCalls('session.interrupt').single.params['params'], {

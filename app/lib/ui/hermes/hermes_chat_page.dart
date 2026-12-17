@@ -115,7 +115,7 @@ class _HermesChatPageState extends State<HermesChatPage> {
   }
 
   Future<void> _send() async {
-    if (_controller.commandRunning || _controller.sessionBusy || _controller.starting) {
+    if (_controller.commandRunning || _controller.sessionBusy || _controller.starting || _controller.submittingPrompt) {
       return;
     }
     final text = _composer.text;
@@ -212,6 +212,7 @@ class _HermesChatPageState extends State<HermesChatPage> {
             _controller.turnRunning &&
             _controller.status.canonical != false &&
             !_controller.sessionBusy &&
+            !_controller.submittingPrompt &&
             (_composer.text.trim().isNotEmpty || _controller.pendingImages.isNotEmpty);
         return SafeArea(
           child: Column(
@@ -281,14 +282,30 @@ class _HermesChatPageState extends State<HermesChatPage> {
               if (status.phase == HermesRuntimePhase.installing)
                 LinearProgressIndicator(value: (status.installProgress ?? 0) / 100),
               Expanded(
-                child: _controller.messages.isEmpty
-                    ? _welcome(context)
-                    : ListView.builder(
-                        controller: _scroll,
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                        itemCount: _controller.messages.length,
-                        itemBuilder: (context, index) => _message(context, _controller.messages[index]),
+                child: Column(
+                  children: [
+                    if (_controller.hasOlderMessages)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: TextButton(
+                          onPressed: _controller.loadingOlderMessages
+                              ? null
+                              : () => unawaited(_controller.loadOlderMessages()),
+                          child: Text(_controller.loadingOlderMessages ? '加载中…' : '加载更早消息'),
+                        ),
                       ),
+                    Expanded(
+                      child: _controller.messages.isEmpty
+                          ? _welcome(context)
+                          : ListView.builder(
+                              controller: _scroll,
+                              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                              itemCount: _controller.messages.length,
+                              itemBuilder: (context, index) => _message(context, _controller.messages[index]),
+                            ),
+                    ),
+                  ],
+                ),
               ),
               if (_controller.error != null)
                 Container(
@@ -458,7 +475,9 @@ class _HermesChatPageState extends State<HermesChatPage> {
                     const SizedBox(width: 6),
                     IconButton.filled(
                       tooltip: busy && _controller.turnRunning ? '停止任务' : '发送',
-                      onPressed: busy && _controller.turnRunning
+                      onPressed: _controller.submittingPrompt
+                          ? null
+                          : busy && _controller.turnRunning
                           ? () => unawaited(_controller.stopTurn())
                           : () => unawaited(_send()),
                       icon: Icon(busy && _controller.turnRunning ? Icons.stop : Icons.arrow_upward),
@@ -582,16 +601,27 @@ class _HermesChatPageState extends State<HermesChatPage> {
       case HermesChatRole.assistant:
         return Padding(
           padding: const EdgeInsets.only(top: 12, right: 20),
-          child: message.text.isEmpty
-              ? Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (message.text.isNotEmpty)
+                HermesMarkdown(message.text, style: const TextStyle(fontSize: 15, height: 1.55))
+              else if (!message.interrupted)
+                Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
                     const SizedBox(width: 8),
                     Text('思考中…', style: TextStyle(color: scheme.onSurfaceVariant)),
                   ],
-                )
-              : HermesMarkdown(message.text, style: const TextStyle(fontSize: 15, height: 1.55)),
+                ),
+              if (message.interrupted)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text('已中断', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                ),
+            ],
+          ),
         );
       case HermesChatRole.tool:
         return Container(
@@ -719,7 +749,7 @@ class _QuestionsState extends State<_Questions> {
   Widget _question(Map<Object?, Object?> question) {
     final id = question['qid'] as String;
     final choices = question['choices'];
-    final multi = question['multi_select'] == true;
+    final multi = question['multiSelect'] == true || question['multi_select'] == true;
     final selected = <String>{};
     if (multi && answers[id] != null) {
       try {

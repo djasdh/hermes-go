@@ -1,6 +1,6 @@
 {
   "name": "hermes-go-node-bridge",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Hermes Go headless runtime host: JSON Lines stdio wrapper around the official @hermes/shared GatewayClient",
@@ -23,5 +23,8 @@
     "tsx": "^4.23.16",
     "typescript": "^5.9.0",
     "ws": "^8.23.2"
+  },
+  "dependencies": {
+    "nanostores": "1.4.2"
   }
 }

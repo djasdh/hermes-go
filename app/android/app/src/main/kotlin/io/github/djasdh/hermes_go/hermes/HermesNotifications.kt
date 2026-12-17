@@ -23,7 +23,6 @@ import java.util.concurrent.Executors
 internal class HermesNotifications(
     private val context: Context,
     private val call: (String, Fields, (Result<Any?>) -> Unit) -> Unit,
-    private val publish: (Fields) -> Unit,
 ) {
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val renderer = LiveNotification(context)
@@ -35,12 +34,10 @@ internal class HermesNotifications(
     private val refresh = Runnable { scheduled = false; render() }
     private var last: Fields? = null
     private val inFlight = mutableSetOf<HermesInteraction>()
-    private val resuming = mutableMapOf<String, Any>()
-    private val displayed = mutableMapOf<String, List<HermesInteraction>>()
-    private val deadlines = mutableMapOf<String, Runnable>()
-    private var reconnect = emptyList<String>()
+    private val resyncing = mutableSetOf<Pair<String, String>>()
     private var binding: Binding? = null
     private var offline = false
+    private var lifecycle = 0
 
     // 界面文字允许流式更新，只有动作所指的对象发生变化才换票。
     private class Binding(val turn: Any, val prompt: HermesInteraction?, val task: Long?, val actions: List<String>) {
@@ -62,106 +59,72 @@ internal class HermesNotifications(
     fun clear() {
         handler.removeCallbacksAndMessages(null)
         scheduled = false
-        deadlines.clear()
+        lifecycle++
         binding = null
         last = null
-        reconnect = emptyList()
         offline = false
-        resuming.clear()
         inFlight.clear()
+        resyncing.clear()
         state.reset()
-        displayed.keys.toList().forEach(::sync)
         manager.cancel(ID)
     }
 
     fun bridge(name: String, data: Fields) {
-        if (name == "connection.state") {
-            if (data["state"] == "connected") {
-                offline = false
-                val ids = reconnect
-                reconnect = emptyList()
-                ids.forEach(::resume)
-                schedule()
-            } else {
-                offline = true
-                reconnect = state.activeSessions
-                resuming.clear()
-                binding = null
-                last = null
-                manager.cancel(ID)
+        when (name) {
+            "connection.state" -> when (data["state"]) {
+                "connected" -> {
+                    val previous = state.connectionEpoch
+                    if (!state.bindConnectionEpoch(data["epoch"])) {
+                        disconnect()
+                        return
+                    }
+                    if (previous != null && previous != state.connectionEpoch) {
+                        lifecycle++
+                        binding = null
+                        last = null
+                        inFlight.clear()
+                        resyncing.clear()
+                        manager.cancel(ID)
+                    }
+                    offline = false
+                    schedule()
+                }
+                else -> disconnect()
             }
-            return
+            "desktop.changed" -> {
+                if (offline) return
+                when (val change = state.applyChanged(data)) {
+                    is StateChange.Applied -> schedule()
+                    is StateChange.NeedState -> requestState(change.sessionId, change.profile)
+                    StateChange.Ignored -> Unit
+                }
+            }
         }
-        if (name != "gateway.event" && name != "gateway.server_request") return
-        val id = if (name == "gateway.server_request") data["params"].fields()["session_id"] as? String
-            else (data["session_id"] ?: data["payload"].fields()["session_id"]) as? String
-        if (id.isNullOrBlank() || id.length > 512) return
-        if (data["type"] == "session.replay_gap") {
-            resume(id)
-            return
-        }
-        state.bridge(name, data)
-        sync(id)
-        schedule()
     }
 
-    private fun resume(id: String) {
-        if (id in resuming || offline || resuming.size >= 32) return
-        val token = Any()
-        resuming[id] = token
+    private fun disconnect() {
+        offline = true
+        lifecycle++
+        binding = null
+        last = null
+        inFlight.clear()
+        resyncing.clear()
+        state.reset()
+        manager.cancel(ID)
+    }
+
+    private fun requestState(sessionId: String, profile: String) {
+        if (offline) return
+        val key = profile to sessionId
+        if (!resyncing.add(key)) return
+        val token = lifecycle
         schedule()
-        call("gateway.request", mapOf("method" to "session.resume", "params" to mapOf("session_id" to id))) { outcome ->
-            if (resuming[id] !== token) return@call
-            resuming.remove(id)
-            val snapshot = outcome.getOrNull().fields()
-            if (snapshot["session_id"] == id && snapshot["running"] is Boolean) {
-                state.restore(snapshot)
-            } else {
-                state.forget(id)
-            }
-            sync(id)
+        call("desktop.state", mapOf("session_id" to sessionId, "profile" to profile)) { outcome ->
+            if (lifecycle != token || offline) return@call
+            resyncing.remove(key)
+            state.applyState(outcome.getOrNull().fields())
             schedule()
         }
-    }
-
-    private fun sync(id: String) {
-        // 有界的会话表淘汰旧会话时同步撤销 UI 中持有的授权。
-        for (old in displayed.keys.toList()) {
-            if (old != id && state.pending(old) == null) {
-                displayed.remove(old)
-                deadlines.remove(old)?.let(handler::removeCallbacks)
-                publish(promptEvent(old))
-            }
-        }
-        val queue = state.pendingQueue(id)
-        val prompt = queue.firstOrNull()
-        if (displayed[id].orEmpty() == queue) return
-        if (displayed[id]?.firstOrNull() === prompt && prompt != null) {
-            displayed[id] = queue
-            publish(promptEvent(id))
-            return
-        }
-        deadlines.remove(id)?.let(handler::removeCallbacks)
-        if (prompt == null) displayed.remove(id) else {
-            displayed[id] = queue
-            val seconds = (state.source(prompt)["timeout_s"] as? Number)?.toLong()
-            if (seconds != null && seconds in 1..86400L) {
-                // 以 Gateway 快照为准，客户端计时到期不能代替用户发送决定。
-                val deadline = Runnable { if (state.pending(id) === prompt) resume(id) }
-                deadlines[id] = deadline
-                handler.postDelayed(deadline, seconds * 1000)
-            }
-        }
-        publish(promptEvent(id))
-    }
-
-    fun promptEvent(id: String): Fields {
-        val prompts = state.pendingQueue(id).map { p ->
-            val raw = state.source(p)
-            raw + mapOf("kind" to p.kind, "approvalKind" to raw["kind"], "prompt_id" to p.promptId, "requestId" to p.requestId,
-                "execution_generation" to p.generation, "choices" to p.choices, "session_id" to p.sessionId)
-        }
-        return mapOf("type" to "interaction", "session_id" to id, "prompt" to prompts.firstOrNull(), "prompts" to prompts)
     }
 
     private fun schedule() {
@@ -171,12 +134,14 @@ internal class HermesNotifications(
         }
     }
 
-    private fun Binding.current() = turn === state.turn && prompt === state.prompt && task == state.phoneView?.taskId
+    private fun Binding.current() =
+        turn === state.turn && prompt === state.prompt && task == state.phoneView?.taskId
 
     internal fun render() {
         val card = state.card
         val turn = state.turn
-        if (offline || card == null || turn == null || state.sessionId in resuming || !manager.areNotificationsEnabled()) {
+        val key = state.shownKey
+        if (offline || card == null || turn == null || key in resyncing || !manager.areNotificationsEnabled()) {
             if (last != null) manager.cancel(ID)
             last = null
             binding = null
@@ -228,7 +193,9 @@ internal class HermesNotifications(
             render()
             return
         }
-        if (context.getSystemService(KeyguardManager::class.java).isDeviceLocked || offline || state.sessionId in resuming) return
+        if (context.getSystemService(KeyguardManager::class.java).isDeviceLocked || offline) return
+        val key = state.shownKey
+        if (key != null && key in resyncing) return
         val id = ticket.actions.getOrNull(index.toIntOrNull() ?: return) ?: return
         val sid = state.sessionId ?: return
         val task = state.phoneView
@@ -250,33 +217,11 @@ internal class HermesNotifications(
         send(ticket.prompt, command) {}
     }
 
-    fun answer(args: Fields, done: (Boolean) -> Unit) {
-        val p = state.find(args["requestId"] as? String, args["session_id"] as? String,
-            (args["execution_generation"] as? Number)?.toLong(), args["prompt_id"] as? String)
-        if (p == null || p.kind != args["kind"] || offline || p.sessionId in resuming) return done(false)
-        val answer = args["answer"] as? String ?: return done(false)
-        val command = if (args["answers"] is Map<*, *>) {
-            val answers = args["answers"].fields().mapValues { it.value as? String ?: return done(false) }
-            if (answers.keys != p.questions.map { it.qid }.toSet()) return done(false)
-            p.respondAnswers(answers)
-        } else p.respond(answer, args["reason"] as? String)
-        if (command == null) return done(false)
-        send(p, command, done)
-    }
-
     private fun send(p: HermesInteraction?, command: BridgeCall, done: (Boolean) -> Unit) {
         if (p != null && !inFlight.add(p)) return done(false)
         call(command.first, command.second) { outcome ->
-            val result = outcome.getOrNull().fields()
-            val ok = when {
-                p == null -> outcome.isSuccess
-                p.requestId != null -> result["delivered"] == true
-                else -> result["prompt_id"] == p.promptId && result["status"] in setOf("resolved", "already_resolved")
-            }
-            if (p != null && inFlight.remove(p) && ok) {
-                state.settled(p)
-                sync(p.sessionId)
-            }
+            val ok = if (p == null) outcome.isSuccess else outcome.getOrNull() == true
+            if (p != null) inFlight.remove(p)
             schedule()
             done(ok)
         }

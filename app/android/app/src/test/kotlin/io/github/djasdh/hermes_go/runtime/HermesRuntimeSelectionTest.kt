@@ -61,6 +61,12 @@ class HermesRuntimeSelectionTest {
         writeCompleteVersion(paths, "mismatch", manifestVersion = "other")
         assertFailure(coordinator.selectRuntime("mismatch"), "RUNTIME_MANIFEST_MISMATCH")
 
+        for (protocol in listOf(null, 1, 3)) {
+            val version = "incompatible-$protocol"
+            writeCompleteVersion(paths, version, protocol = protocol)
+            assertFailure(coordinator.selectRuntime(version), "RUNTIME_PROTOCOL_INCOMPATIBLE")
+        }
+
         val requiredFiles = listOf(
             "opt/hermes-go/bridge/bridge.cjs",
             "opt/hermes-go/bin/node",
@@ -406,6 +412,7 @@ class HermesRuntimeSelectionTest {
         version: String,
         manifestVersion: String = version,
         omitted: Set<String> = emptySet(),
+        protocol: Int? = 2,
     ) {
         writeRootfs(paths.versionRootfs(version), omitted)
         paths.versionManifest(version).apply {
@@ -413,6 +420,7 @@ class HermesRuntimeSelectionTest {
             writeText(
                 JSONObject()
                     .put("runtime", "hermes-headless")
+                    .put("protocolVersion", protocol)
                     .put("hostVersion", "0.2.0")
                     .put("bridgeVersion", "0.2.0")
                     .put("runtimeVersion", manifestVersion)
@@ -441,6 +449,7 @@ class HermesRuntimeSelectionTest {
             .joinToString("") { "%02x".format(it) }
         return JSONObject()
             .put("runtime", "hermes-headless")
+            .put("protocolVersion", 2)
             .put("hostVersion", "0.2.0")
             .put("bridgeVersion", "0.2.0")
             .put("runtimeVersion", version)

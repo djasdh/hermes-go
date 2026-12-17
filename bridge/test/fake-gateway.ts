@@ -1,4 +1,4 @@
-import { createServer, type Server } from 'node:http'
+import { createServer, type RequestListener, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { WebSocketServer, WebSocket } from 'ws'
 
@@ -37,6 +37,7 @@ export class FakeHermesGateway {
   readonly connections: WebSocket[] = []
   /** 由场景注入应答，可在 RPC 返回前发送真实 WebSocket 帧。 */
   reply?: (request: FakeGatewayRequest) => unknown
+  history?: RequestListener
   url = ''
 
   async start(): Promise<void> {
@@ -47,6 +48,7 @@ export class FakeHermesGateway {
 
   constructor() {
     this.http = createServer((_request, response) => {
+      if (this.history) return this.history(_request, response)
       response.writeHead(404)
       response.end()
     })

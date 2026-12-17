@@ -25,6 +25,8 @@ class HermesRuntimeInstallerTest {
         val manifest = """
             {
               "runtime": "hermes-headless",
+              "protocolVersion": 2,
+              "desktopCommit": "desktop-test",
               "hostVersion": "0.2.0",
               "runtimeVersion": "test",
               "abi": "arm64-v8a",
@@ -67,6 +69,9 @@ class HermesRuntimeInstallerTest {
         assertTrue(installer.installIfNeeded())
         assertTrue(paths.installed)
         assertEquals("test", paths.activeVersion)
+        val installed = paths.versionManifest("test").inputStream().use(HermesRuntimeManifest::parse)
+        assertEquals(2, installed.protocolVersion)
+        assertEquals("desktop-test", installed.desktopCommit)
         assertTrue(File(paths.selectedRootfs, "opt/hermes-go/bridge/bridge.cjs").isFile)
         assertTrue(File(paths.selectedRootfs, "opt/hermes-go/bin/hermes").isFile)
         assertTrue(File(paths.selectedRootfs, "opt/hermes-go/python/bin/python3.14").isFile)
@@ -81,6 +86,7 @@ class HermesRuntimeInstallerTest {
         val manifest = """
             {
               "runtime": "hermes-headless",
+              "protocolVersion": 2,
               "hostVersion": "0.2.0",
               "runtimeVersion": "bad-digest",
               "abi": "arm64-v8a",
@@ -138,6 +144,7 @@ class HermesRuntimeInstallerTest {
         val manifest = """
             {
               "runtime": "hermes-headless",
+              "protocolVersion": 2,
               "hostVersion": "0.2.0",
               "runtimeVersion": "bad-manifest",
               "abi": "arm64-v8a",
