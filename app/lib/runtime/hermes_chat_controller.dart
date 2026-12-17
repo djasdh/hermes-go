@@ -24,10 +24,9 @@ class HermesChatMessage {
     this.label,
     this.imageCount = 0,
     this.local = false,
-    this.optimisticUser = false,
-    this.sourceText,
     this.failed = false,
     this.queued = false,
+    this.interrupted = false,
   });
 
   final int id;
@@ -43,21 +42,18 @@ class HermesChatMessage {
   /// Title shown by system cards (e.g. `/status` or `/usage`).
   final String? label;
 
-  /// Number of images sent with an optimistic user bubble.
+  /// Number of image attachment refs on a user message.
   int imageCount;
 
-  /// True while this optimistic user bubble is waiting in the server queue.
+  /// True while this user message is a projected queued prompt awaiting its turn.
   bool queued;
 
-  /// Controller-local row (notice/command/error/optimistic bubble). Desktop
+  /// Controller-local row (transient notice/command/error card). Desktop
   /// snapshot rows are rebuilt from the authoritative state on every change.
   final bool local;
 
-  /// Local user bubble awaiting confirmation in the Desktop message list.
-  final bool optimisticUser;
-
-  /// Raw prompt text used to match an optimistic bubble against Desktop state.
-  final String? sourceText;
+  /// Official ChatMessage.interrupted marker for a stopped assistant reply.
+  bool interrupted;
 }
 
 /// An image picked on the phone and queued for the next prompt.
@@ -81,21 +77,15 @@ class HermesQueuedPrompt {
     required this.admissionId,
     required this.text,
     this.status = 'queued',
-    this.messageId,
     this.displayTextValue,
-    this.imageCount = 0,
   });
 
   final String admissionId;
   final String text;
   final String status;
 
-  /// Optimistic user bubble created for this queued prompt.
-  final int? messageId;
-
   /// Optional presentation text supplied by the Desktop queue row.
   final String? displayTextValue;
-  final int imageCount;
 
   String get displayText {
     final override = displayTextValue?.trim();
@@ -128,8 +118,9 @@ class HermesPendingPrompt {
     this.question,
     this.choices = const [],
     this.multiSelect = false,
+    this.freeForm = false,
+    this.needsReview = false,
     this.clarifyQids = const [],
-    this.nativeInteraction = false,
     this.questions = const [],
     this.answers = const {},
     this.approvalKind,
@@ -153,11 +144,12 @@ class HermesPendingPrompt {
   final String? question;
   final List<String> choices;
   final bool multiSelect;
+  final bool freeForm;
+  final bool needsReview;
 
   /// Server-request batch clarify question ids (`qid`s), forwarded through
   /// `desktop.answer` with the expected `{answers}` map.
   final List<String> clarifyQids;
-  final bool nativeInteraction;
   final List<Map<Object?, Object?>> questions;
   final Map<Object?, Object?> answers;
 
@@ -243,6 +235,9 @@ class HermesChatController extends ChangeNotifier {
   bool starting = false;
   bool turnRunning = false;
 
+  /// Transient anti-double-submit UI guard; never mirrors chat state.
+  bool submittingPrompt = false;
+
   // Models / provider credentials.
   List<HermesModelProvider> modelProviders = const [];
   String? currentModel;
@@ -297,11 +292,8 @@ class HermesChatController extends ChangeNotifier {
   String? _sessionId;
   String? _storedSessionId;
   String? _sessionTitle;
-  String? _sessionSubscriptionId;
-  int? _sessionRevision;
   int? _executionGeneration;
   int _nextMessageId = 0;
-  int _requestSeq = 0;
   int _temporaryConsumerSeq = 0;
   String? _profileName;
   bool _initialized = false;
@@ -320,13 +312,12 @@ class HermesChatController extends ChangeNotifier {
   Map<String, Object?>? _desktopStateRaw;
   String? _desktopEpoch;
   String? _desktopProfile;
+  String? _connectionEpoch;
   int _desktopVersion = 0;
   bool _desktopInitialized = false;
   bool _desktopSnapshotInFlight = false;
   bool _desktopSnapshotAgain = false;
   final Map<String, int> _desktopMessageIds = {};
-  final Map<String, int> _queuedBubbleIds = {};
-  final List<HermesQueuedPrompt> _optimisticQueued = [];
 
   String? get sessionId => _sessionId;
   String? get storedSessionId => _storedSessionId;
@@ -612,15 +603,10 @@ class HermesChatController extends ChangeNotifier {
     await _waitForSessionAction();
     final text = raw.trim();
     final images = List<HermesPendingImage>.of(pendingImages);
-    if ((text.isEmpty && images.isEmpty) || turnRunning || sessionBusy) return;
-    final bubble = (display?.trim().isNotEmpty ?? false) ? display!.trim() : text;
+    if ((text.isEmpty && images.isEmpty) || turnRunning || sessionBusy || submittingPrompt) return;
     final promptText = text.isNotEmpty ? text : (images.isNotEmpty ? '看看这张图片里有什么？' : '');
     error = null;
-    _pendingPrompts.clear();
-    _promptErrors.clear();
-    _add(HermesChatRole.user, bubble, imageCount: images.length, optimisticUser: true, sourceText: promptText);
-    _executionGeneration = null;
-    turnRunning = true;
+    submittingPrompt = true;
     if (images.isNotEmpty) sendingImages = true;
     _notify();
     var seq = _sessionSwitchSeq;
@@ -635,31 +621,23 @@ class HermesChatController extends ChangeNotifier {
       }
       final attachments = await _attachImagesForSubmit(activeSessionId, images);
       if (seq != _sessionSwitchSeq || _sessionId != activeSessionId) return;
-      final result = await _gatewayRequest('prompt.submit', {
+      await _gatewayRequest('prompt.submit', {
         'session_id': activeSessionId,
         'text': promptText,
-        'submission_id': 'dart-${DateTime.now().microsecondsSinceEpoch}',
         if (attachments.isNotEmpty) 'attachments': attachments,
-      });
+      }, display: display);
+      if (seq != _sessionSwitchSeq || _sessionId != activeSessionId) return;
       if (images.isNotEmpty) {
         final sentIds = images.map((image) => image.id).toSet();
         pendingImages = List.unmodifiable(pendingImages.where((image) => !sentIds.contains(image.id)));
       }
-      if (seq != _sessionSwitchSeq || _sessionId != activeSessionId) return;
-      _applySessionPayload(_map(result));
-      turnRunning = true;
-      final generation = _int(_map(result)['generation'] ?? _map(result)['execution_generation']);
-      if (generation != null) _executionGeneration ??= generation;
-      _rebuildMessages();
     } catch (failure) {
       if (seq != _sessionSwitchSeq || (activeSessionId != null && _sessionId != activeSessionId)) {
-        _notify();
         return;
       }
-      turnRunning = false;
       error = _describe(failure);
-      _notify();
     } finally {
+      submittingPrompt = false;
       sendingImages = false;
       _notify();
     }
@@ -703,12 +681,12 @@ class HermesChatController extends ChangeNotifier {
     final text = raw.trim();
     final images = List<HermesPendingImage>.of(pendingImages);
     if (text.isEmpty && images.isEmpty) return;
-    if (!turnRunning || sessionBusy || status.canonical == false) return;
+    if (!turnRunning || sessionBusy || status.canonical == false || submittingPrompt) return;
     final activeSessionId = _sessionId;
     if (activeSessionId == null) return;
-    final bubbleText = (display?.trim().isNotEmpty ?? false) ? display!.trim() : text;
     final promptText = text.isNotEmpty ? text : (images.isNotEmpty ? '看看这张图片里有什么？' : '');
     error = null;
+    submittingPrompt = true;
     if (images.isNotEmpty) sendingImages = true;
     _notify();
     try {
@@ -716,126 +694,26 @@ class HermesChatController extends ChangeNotifier {
       if (_sessionId != activeSessionId) return;
       final attachments = await _attachImagesForSubmit(activeSessionId, images);
       if (_sessionId != activeSessionId) return;
-      final result = await _gatewayRequest('prompt.submit', {
+      await _gatewayRequest('prompt.submit', {
         'session_id': activeSessionId,
         'text': promptText,
-        'submission_id': 'dart-${DateTime.now().microsecondsSinceEpoch}',
         'queued': true,
         if (attachments.isNotEmpty) 'attachments': attachments,
-      });
+      }, display: display);
       if (_sessionId != activeSessionId) return;
       if (images.isNotEmpty) {
         final sentIds = images.map((image) => image.id).toSet();
         pendingImages = List.unmodifiable(pendingImages.where((image) => !sentIds.contains(image.id)));
-      }
-      final admissionId = _text(result['admission_id']) ?? _text(result['input_id']);
-      final statusText = (_text(result['status']) ?? 'queued').toLowerCase();
-      if (admissionId != null) {
-        _adoptQueuedPrompt(
-          admissionId: admissionId,
-          bubbleText: bubbleText,
-          promptText: promptText,
-          imageCount: images.length,
-          queued: statusText != 'started' && statusText != 'streaming',
-        );
-      } else {
-        _add(HermesChatRole.user, bubbleText, imageCount: images.length, optimisticUser: true);
       }
     } catch (failure) {
       error = _describe(failure);
       final trimmed = raw.trim();
       if (trimmed.isNotEmpty) prefillText = raw;
     } finally {
+      submittingPrompt = false;
       sendingImages = false;
       _notify();
     }
-  }
-
-  void _adoptQueuedPrompt({
-    required String admissionId,
-    required String bubbleText,
-    required String promptText,
-    required int imageCount,
-    required bool queued,
-  }) {
-    _optimisticQueued.removeWhere((prompt) => prompt.admissionId == admissionId);
-    if (queued) {
-      final existing = _findQueuedPrompt(admissionId);
-      final messageId = existing?.messageId ?? _queuedBubbleIds[admissionId];
-      _optimisticQueued.add(
-        HermesQueuedPrompt(
-          admissionId: admissionId,
-          text: promptText,
-          status: 'queued',
-          messageId: messageId,
-          displayTextValue: bubbleText,
-          imageCount: imageCount,
-        ),
-      );
-      _mergeQueuedPrompts();
-    } else {
-      _add(HermesChatRole.user, bubbleText, imageCount: imageCount, optimisticUser: true);
-    }
-    _rebuildMessages();
-  }
-
-  HermesQueuedPrompt? _findQueuedPrompt(String admissionId) {
-    for (final prompt in queuedPrompts) {
-      if (prompt.admissionId == admissionId) return prompt;
-    }
-    return null;
-  }
-
-  /// Merges the authoritative Desktop queue with optimistic local submissions.
-  void _mergeQueuedPrompts({bool fromSnapshot = false, bool reconcileQueue = false}) {
-    final rawQueue = (_desktopStateRaw?['queue'] is List) ? _desktopStateRaw!['queue'] as List : const <Object?>[];
-    final parsed = <HermesQueuedPrompt>[];
-    final parsedIds = <String>{};
-    final previousById = <String, HermesQueuedPrompt>{for (final prompt in queuedPrompts) prompt.admissionId: prompt};
-    for (final raw in rawQueue) {
-      if (raw is! Map) continue;
-      final item = raw.cast<Object?, Object?>();
-      final id = _text(item['id']) ?? _text(item['admission_id']);
-      if (id == null || !parsedIds.add(id)) continue;
-      final status = (_text(item['serverStatus']) ?? _text(item['status']) ?? 'queued').toLowerCase();
-      final text = _text(item['text']) ?? '';
-      final displayText = _text(item['displayText']);
-      final previous = previousById[id];
-      final messageId = previous?.messageId ?? _queuedBubbleIds[id];
-      parsed.add(
-        HermesQueuedPrompt(
-          admissionId: id,
-          text: text,
-          status: status,
-          messageId: messageId,
-          displayTextValue: displayText,
-          imageCount: previous?.imageCount ?? 0,
-        ),
-      );
-    }
-    if (fromSnapshot) {
-      _optimisticQueued.clear();
-    } else if (reconcileQueue) {
-      _optimisticQueued.removeWhere((prompt) => !parsedIds.contains(prompt.admissionId));
-    } else {
-      _optimisticQueued.removeWhere((prompt) => parsedIds.contains(prompt.admissionId));
-    }
-    for (final optimistic in _optimisticQueued) {
-      if (parsedIds.contains(optimistic.admissionId)) continue;
-      final previous = previousById[optimistic.admissionId];
-      parsedIds.add(optimistic.admissionId);
-      parsed.add(
-        HermesQueuedPrompt(
-          admissionId: optimistic.admissionId,
-          text: optimistic.text,
-          status: optimistic.status,
-          messageId: previous?.messageId ?? optimistic.messageId ?? _queuedBubbleIds[optimistic.admissionId],
-          displayTextValue: optimistic.displayTextValue,
-          imageCount: optimistic.imageCount,
-        ),
-      );
-    }
-    queuedPrompts = List.unmodifiable(parsed);
   }
 
   Future<bool> cancelQueuedPrompt(HermesQueuedPrompt prompt) async {
@@ -846,20 +724,6 @@ class HermesChatController extends ChangeNotifier {
     _notify();
     try {
       await _gatewayRequest('prompt.cancel', {'session_id': sessionId, 'admission_id': prompt.admissionId});
-      if (_sessionId == sessionId) {
-        _optimisticQueued.removeWhere((item) => item.admissionId == prompt.admissionId);
-        final raw = _desktopStateRaw;
-        if (raw != null && raw['queue'] is List) {
-          raw['queue'] = [
-            for (final item in raw['queue'] as List)
-              if (item is! Map || ((_text(item['id']) ?? _text(item['admission_id'])) != prompt.admissionId)) item,
-          ];
-        }
-        final messageId = prompt.messageId ?? _queuedBubbleIds.remove(prompt.admissionId);
-        queuedPrompts = List.unmodifiable(queuedPrompts.where((item) => item.admissionId != prompt.admissionId));
-        if (messageId != null) messages.removeWhere((message) => message.id == messageId);
-        _rebuildMessages();
-      }
       return true;
     } catch (failure) {
       error = _describe(failure);
@@ -882,8 +746,7 @@ class HermesChatController extends ChangeNotifier {
       // 在请求中断前固定任务编号；等 Gateway 接受本轮停止后，仅停止当时的手机任务。
       final phone = await _phone.status();
       if (id != _sessionId || generation != _executionGeneration || !turnRunning) return;
-      final result = await _gatewayRequest('session.interrupt', {'session_id': id, 'execution_generation': generation});
-      _applySessionPayload(_map(result));
+      await _gatewayRequest('session.interrupt', {'session_id': id, 'execution_generation': generation});
       if (id != _sessionId || generation != _executionGeneration) return;
       for (final task in phone.tasks) {
         if (task.sessionId == id && task.active && task.id != null && !task.finishing) {
@@ -892,7 +755,6 @@ class HermesChatController extends ChangeNotifier {
       }
       if (id != _sessionId || generation != _executionGeneration) return;
       _add(HermesChatRole.notice, '已请求停止当前任务');
-      turnRunning = false;
       _notify();
     } catch (failure) {
       error = _describe(failure);
@@ -922,6 +784,8 @@ class HermesChatController extends ChangeNotifier {
     final trimmedReason = reason?.trim();
     try {
       final accepted = await _gateway.answer({
+        'epoch': _desktopEpoch ?? status.epoch,
+        'profile': _desktopProfile ?? 'default',
         'session_id': prompt.sessionId,
         'execution_generation': prompt.executionGeneration,
         'prompt_id': prompt.promptId,
@@ -940,12 +804,6 @@ class HermesChatController extends ChangeNotifier {
         return;
       }
       error = null;
-      _removePrompt(prompt, notify: false);
-      if (prompt.kind == HermesPromptKind.approval) {
-        _add(HermesChatRole.notice, answer == 'deny' ? '已拒绝授权请求' : '已提交授权决定');
-      } else {
-        _add(HermesChatRole.notice, '已回复：$answer');
-      }
     } catch (failure) {
       _promptErrors[prompt.key] = _describe(failure);
     } finally {
@@ -1063,7 +921,7 @@ class HermesChatController extends ChangeNotifier {
     try {
       await _ensureConnected();
       await _ensureSession();
-      final result = await _mutateSession('model', {'model': model, 'provider': providerSlug});
+      final result = await _sessionModel({'model': model, 'provider': providerSlug});
       if (_text(result['status']) == 'confirmation_required') {
         final token = _text(result['confirm']);
         if (token == null) {
@@ -1098,11 +956,10 @@ class HermesChatController extends ChangeNotifier {
     try {
       await _ensureConnected();
       await _ensureSession();
-      final result = await _mutateSession('model', {
+      final result = await _sessionModel({
         'model': pending.model,
         'provider': pending.providerSlug,
-        'confirm': pending.confirmToken,
-      });
+      }, confirm: pending.confirmToken);
       if (_text(result['status']) == 'confirmation_required') {
         throw const HermesRuntimeException('MODEL_CONFIRM', 'Hermes 再次要求确认，模型未切换');
       }
@@ -1136,11 +993,8 @@ class HermesChatController extends ChangeNotifier {
     required bool makeDefault,
     required bool confirmed,
   }) async {
-    _applySessionPayload(result);
     final resolvedModel = _text(result['model']) ?? requestedModel;
     final resolvedProvider = _text(result['provider']) ?? requestedProvider;
-    currentModel = resolvedModel;
-    currentProvider = resolvedProvider;
     final deferred = _text(result['status']) == 'deferred';
 
     var defaultSaved = false;
@@ -1172,9 +1026,6 @@ class HermesChatController extends ChangeNotifier {
     }
 
     await loadModels(silent: true);
-    // The committed mutation result is authoritative for the live session.
-    currentModel = resolvedModel;
-    currentProvider = resolvedProvider;
     final buffer = StringBuffer();
     if (deferred) {
       buffer.write('模型将在下一轮开始生效');
@@ -1464,11 +1315,6 @@ class HermesChatController extends ChangeNotifier {
   /// snapshot (transcript, fences, model/approval info and pending prompts).
   Future<bool> resumeSession(String sessionId) async {
     if (sessionBusy) return false;
-    if (turnRunning) {
-      sessionActionError = '当前任务正在运行，请先停止或等待完成后再切换会话';
-      _notify();
-      return false;
-    }
     if (commandRunning || modelBusy || modelConfirmation != null) {
       sessionActionError = '请先完成或取消当前操作后再切换会话';
       _notify();
@@ -1489,11 +1335,10 @@ class HermesChatController extends ChangeNotifier {
     }
   }
 
-  /// Renames the current session or a stored history row. The active/live
-  /// session prefers the Desktop `session.title` RPC (which also persists a
-  /// runtime-only draft); older gateways fall back to
-  /// `session.mutate operation=rename` without a generation fence. Cold stored
-  /// rows are attached with `session.resume` first to read the revision.
+  /// Renames the current session or a stored history row through the Desktop
+  /// `session.title` operation. Cold stored rows are briefly attached with a
+  /// temporary consumer so the runtime id can be targeted without moving the
+  /// foreground lease.
   Future<bool> renameSession(String sessionId, String title) async {
     final trimmed = title.trim();
     if (trimmed.isEmpty) {
@@ -1507,8 +1352,7 @@ class HermesChatController extends ChangeNotifier {
     _notify();
     try {
       await _ensureConnected();
-      final isCurrent = _isCurrentHistoryId(sessionId);
-      if (isCurrent) {
+      if (_isCurrentHistoryId(sessionId)) {
         await _renameCurrentSessionTitle(trimmed);
         return true;
       }
@@ -1516,25 +1360,21 @@ class HermesChatController extends ChangeNotifier {
         throw const HermesRuntimeException('UNSUPPORTED', '当前 Hermes 连接不支持重命名历史会话');
       }
       final consumer = _newTemporaryConsumer();
-      final snapshot = await _gatewayRequest('session.resume', {'session_id': sessionId}, consumer: consumer);
+      final snapshot = await _gatewayRequest('session.resume', {
+        'session_id': sessionId,
+        ..._profileFields(),
+      }, consumer: consumer);
       final runtimeId = _snapshotRuntimeId(snapshot, sessionId);
-      final subscriptionId = _text(snapshot['subscription_id']);
       try {
-        final revision = _snapshotRevision(snapshot);
-        if (revision == null) {
-          throw const HermesRuntimeException('SESSION_STATE_UNAVAILABLE', '无法读取会话版本，请刷新后重试');
-        }
-        final result = await _gatewayRequest('session.mutate', {
-          'session_id': sessionId,
-          'request_id': _newRequestId(),
-          'expected_revision': revision,
-          'operation': 'rename',
-          'payload': {'title': trimmed},
+        final result = await _gatewayRequest('session.title', {
+          'session_id': runtimeId,
+          'title': trimmed,
+          ..._profileFields(),
         });
         _applyLocalSessionTitle(sessionId, _text(result['title']) ?? trimmed);
         return true;
       } finally {
-        await _detachConsumer(runtimeId, consumer, subscriptionId: subscriptionId);
+        await _detachConsumer(runtimeId, consumer);
       }
     } catch (failure) {
       sessionActionError = _describe(failure);
@@ -1579,33 +1419,14 @@ class HermesChatController extends ChangeNotifier {
     if (runtimeId == null) {
       throw const HermesRuntimeException('SESSION_CREATE_FAILED', 'Hermes 没有返回 session_id');
     }
-    try {
-      final result = await _gatewayRequest('session.title', {'session_id': runtimeId, 'title': title});
-      final saved = _text(result['title']) ?? title;
-      _sessionTitle = saved;
-      _applyLocalSessionTitle(_storedSessionId ?? runtimeId, saved);
-      return saved;
-    } catch (failure) {
-      if (!_isMethodUnsupported(failure)) rethrow;
-    }
-    final result = await _mutateSession('rename', {'title': title}, withGeneration: false);
-    _applySessionPayload(result);
+    final result = await _gatewayRequest('session.title', {
+      'session_id': runtimeId,
+      'title': title,
+      ..._profileFields(),
+    });
     final saved = _text(result['title']) ?? title;
-    _sessionTitle = saved;
-    _applyLocalSessionTitle(_storedSessionId ?? _sessionId ?? runtimeId, saved);
+    _applyLocalSessionTitle(_storedSessionId ?? runtimeId, saved);
     return saved;
-  }
-
-  bool _isMethodUnsupported(Object failure) {
-    final reason = _rpcReason(failure).toLowerCase();
-    final code = _rpcCode(failure);
-    return reason == 'method_not_found' ||
-        reason == 'unsupported_command' ||
-        reason.contains('method not found') ||
-        reason.contains('unknown method') ||
-        code == 4018 ||
-        code == -32601 ||
-        code == -32602;
   }
 
   void _upsertCurrentSessionSummary({required String title}) {
@@ -1638,8 +1459,7 @@ class HermesChatController extends ChangeNotifier {
     ]);
   }
 
-  /// Pins or unpins a session through the canonical `session.mutate
-  /// operation=sidebar` metadata command (revision fence only).
+  /// Pins or unpins a session through the Desktop `session.sidebar` operation.
   Future<bool> setSessionPinned(String sessionId, bool pinned) async {
     if (sessionBusy) return false;
     _beginSessionAction();
@@ -1647,38 +1467,41 @@ class HermesChatController extends ChangeNotifier {
     _notify();
     try {
       await _ensureConnected();
-      final isCurrent = _isCurrentHistoryId(sessionId);
-      if (isCurrent) {
+      if (_isCurrentHistoryId(sessionId)) {
         await _ensureSession();
-        final result = await _mutateSession('sidebar', {'pinned': pinned}, withGeneration: false);
+        final runtimeId = _sessionId;
+        if (runtimeId == null) {
+          throw const HermesRuntimeException('SESSION_NOT_FOUND', '当前还没有会话');
+        }
+        final result = await _gatewayRequest('session.sidebar', {
+          'session_id': runtimeId,
+          'pinned': pinned,
+          ..._profileFields(),
+        });
         final saved = result['pinned'] is bool ? result['pinned'] as bool : pinned;
-        _applyLocalSessionPin(_storedSessionId ?? _sessionId ?? sessionId, saved);
+        _applyLocalSessionPin(_storedSessionId ?? runtimeId, saved);
         return true;
       }
       if (status.canonical == false) {
         throw const HermesRuntimeException('UNSUPPORTED', '当前 Hermes 连接不支持置顶历史会话');
       }
       final consumer = _newTemporaryConsumer();
-      final snapshot = await _gatewayRequest('session.resume', {'session_id': sessionId}, consumer: consumer);
+      final snapshot = await _gatewayRequest('session.resume', {
+        'session_id': sessionId,
+        ..._profileFields(),
+      }, consumer: consumer);
       final runtimeId = _snapshotRuntimeId(snapshot, sessionId);
-      final subscriptionId = _text(snapshot['subscription_id']);
       try {
-        final revision = _snapshotRevision(snapshot);
-        if (revision == null) {
-          throw const HermesRuntimeException('SESSION_STATE_UNAVAILABLE', '无法读取会话版本，请刷新后重试');
-        }
-        final result = await _gatewayRequest('session.mutate', {
-          'session_id': sessionId,
-          'request_id': _newRequestId(),
-          'expected_revision': revision,
-          'operation': 'sidebar',
-          'payload': {'pinned': pinned},
+        final result = await _gatewayRequest('session.sidebar', {
+          'session_id': runtimeId,
+          'pinned': pinned,
+          ..._profileFields(),
         });
         final saved = result['pinned'] is bool ? result['pinned'] as bool : pinned;
         _applyLocalSessionPin(sessionId, saved);
         return true;
       } finally {
-        await _detachConsumer(runtimeId, consumer, subscriptionId: subscriptionId);
+        await _detachConsumer(runtimeId, consumer);
       }
     } catch (failure) {
       sessionActionError = _describe(failure);
@@ -1689,10 +1512,10 @@ class HermesChatController extends ChangeNotifier {
     }
   }
 
-  /// Deletes a stored session with the canonical Desktop/TUI sequence:
-  /// `session.resume` for the CAS tuple, then `session.mutate operation=delete`
-  /// with revision + execution generation fences. A refused delete releases the
-  /// temporary viewer attachment. Older gateways use `session.delete`.
+  /// Deletes a session through the Desktop `session.delete` operation. Cold
+  /// stored rows are briefly attached with a temporary consumer so the
+  /// runtime id can be targeted; the Node adapter owns mutation identity and
+  /// revision fencing.
   Future<bool> deleteSession(String sessionId) async {
     if (sessionBusy) return false;
     final wasCurrent = _isCurrentHistoryId(sessionId);
@@ -1707,31 +1530,20 @@ class HermesChatController extends ChangeNotifier {
     _notify();
     try {
       await _ensureConnected();
-      final canonical = status.canonical != false;
-      if (canonical) {
-        final consumer = _newTemporaryConsumer();
-        final snapshot = await _gatewayRequest('session.resume', {'session_id': sessionId}, consumer: consumer);
-        final runtimeId = _snapshotRuntimeId(snapshot, sessionId);
-        final subscriptionId = _text(snapshot['subscription_id']);
-        try {
-          final revision = _snapshotRevision(snapshot);
-          final generation = _snapshotGeneration(snapshot);
-          if (revision == null || generation == null) {
-            throw const HermesRuntimeException('SESSION_STATE_UNAVAILABLE', '无法读取会话版本，请刷新后重试');
-          }
-          await _gatewayRequest('session.mutate', {
-            'session_id': sessionId,
-            'request_id': _newRequestId(),
-            'expected_revision': revision,
-            'expected_generation': generation,
-            'operation': 'delete',
-            'payload': <String, Object?>{},
-          });
-        } finally {
-          await _detachConsumer(runtimeId, consumer, subscriptionId: subscriptionId);
-        }
+      if (wasCurrent && _sessionId != null) {
+        await _gatewayRequest('session.delete', {'session_id': _sessionId, ..._profileFields()});
       } else {
-        await _gatewayRequest('session.delete', {'session_id': sessionId});
+        final consumer = _newTemporaryConsumer();
+        final snapshot = await _gatewayRequest('session.resume', {
+          'session_id': sessionId,
+          ..._profileFields(),
+        }, consumer: consumer);
+        final runtimeId = _snapshotRuntimeId(snapshot, sessionId);
+        try {
+          await _gatewayRequest('session.delete', {'session_id': runtimeId, ..._profileFields()});
+        } finally {
+          await _detachConsumer(runtimeId, consumer);
+        }
       }
       _completeLocalDelete(sessionId, wasCurrent: wasCurrent);
       return true;
@@ -1760,7 +1572,6 @@ class HermesChatController extends ChangeNotifier {
     _sessionId = null;
     _storedSessionId = null;
     _sessionTitle = null;
-    _sessionRevision = null;
     _executionGeneration = null;
     turnRunning = false;
     sessionYolo = false;
@@ -1817,7 +1628,6 @@ class HermesChatController extends ChangeNotifier {
       late String runtimeId;
       String? detachId;
       String? detachConsumer;
-      String? subscriptionId;
       if (isCurrent) {
         final id = _sessionId;
         if (id == null) {
@@ -1826,10 +1636,12 @@ class HermesChatController extends ChangeNotifier {
         runtimeId = id;
       } else {
         detachConsumer = _newTemporaryConsumer();
-        final snapshot = await _gatewayRequest('session.resume', {'session_id': sessionId}, consumer: detachConsumer);
+        final snapshot = await _gatewayRequest('session.resume', {
+          'session_id': sessionId,
+          ..._profileFields(),
+        }, consumer: detachConsumer);
         runtimeId = _snapshotRuntimeId(snapshot, sessionId);
         detachId = runtimeId;
-        subscriptionId = _text(snapshot['subscription_id']);
       }
       try {
         final result = await _gatewayRequest('session.export', {
@@ -1848,7 +1660,7 @@ class HermesChatController extends ChangeNotifier {
         );
       } finally {
         if (detachId != null && detachConsumer != null) {
-          await _detachConsumer(detachId, detachConsumer, subscriptionId: subscriptionId);
+          await _detachConsumer(detachId, detachConsumer);
         }
       }
     } catch (failure) {
@@ -1875,44 +1687,14 @@ class HermesChatController extends ChangeNotifier {
     _autoRestoreDone = true;
     _autoRestoreSuppressed = true;
     _sessionSwitchSeq++;
-    final leavingSessionId = _sessionId;
-    if (leavingSessionId != null && queuedPrompts.isNotEmpty) {
-      for (final queued in List<HermesQueuedPrompt>.of(queuedPrompts)) {
-        try {
-          await _gatewayRequest('prompt.cancel', {'session_id': leavingSessionId, 'admission_id': queued.admissionId});
-        } catch (_) {
-          // Best effort: leaving the session must not be blocked by a stale
-          // queue row; Stop/interrupt below also halts the active turn.
-        }
-      }
-    }
-    if (turnRunning) {
-      final id = _sessionId;
-      final generation = _executionGeneration;
-      if (id != null && generation != null) {
-        try {
-          await _gatewayRequest('session.interrupt', {'session_id': id, 'execution_generation': generation});
-        } catch (failure) {
-          error = _describe(failure);
-        }
-      }
-    }
     final previousRuntimeId = _sessionId;
     if (previousRuntimeId != null) {
-      unawaited(
-        _detachConsumer(
-          previousRuntimeId,
-          HermesGatewayClient.defaultConsumer,
-          subscriptionId: _sessionSubscriptionId,
-          endReason: 'tui_close',
-        ),
-      );
+      unawaited(_detachConsumer(previousRuntimeId, HermesGatewayClient.defaultConsumer, endReason: 'tui_close'));
     }
     if (_sessionId != null) _retiredSessionIds.add(_sessionId!);
     _sessionId = null;
     _storedSessionId = null;
     _sessionTitle = null;
-    _sessionRevision = null;
     _executionGeneration = null;
     turnRunning = false;
     sessionYolo = false;
@@ -1951,20 +1733,26 @@ class HermesChatController extends ChangeNotifier {
         _add(HermesChatRole.notice, '当前还没有会话，先发送一条消息再压缩上下文');
         return;
       }
-      final payload = <String, Object?>{};
       final trimmed = focus?.trim() ?? '';
-      if (trimmed.isNotEmpty) payload['focus'] = trimmed;
-      final result = await _mutateSession('compress', payload);
-      _applySessionPayload(result);
+      final result = await _gatewayRequest('session.compress', {
+        'session_id': _sessionId,
+        if (trimmed.isNotEmpty) 'focus_topic': trimmed,
+        ..._profileFields(),
+      });
       final status = _text(result['status']);
       if (status == 'cancelled') {
         _add(HermesChatRole.notice, '已取消压缩');
         return;
       }
       final lines = _strings(result['lines']);
+      final hostAck = _map(result['host_ack']);
       final text = lines.isNotEmpty
           ? lines.join('\n')
-          : _text(result['summary']) ?? _text(result['message']) ?? _text(result['note']) ?? _text(result['output']);
+          : _text(result['summary']) ??
+                _text(result['message']) ??
+                _text(result['note']) ??
+                _text(result['output']) ??
+                _text(hostAck['output']);
       if (text != null) {
         _add(HermesChatRole.command, text, label: '/compress');
       } else if (status == 'noop' || status == 'nothing') {
@@ -1993,11 +1781,14 @@ class HermesChatController extends ChangeNotifier {
     try {
       await _ensureConnected();
       await _ensureSession();
-      final result = await _mutateSession('rename', {'title': trimmed}, withGeneration: false);
-      _applySessionPayload(result);
-      _sessionTitle = trimmed;
-      _applyLocalSessionTitle(_storedSessionId ?? _sessionId, trimmed);
-      _add(HermesChatRole.notice, '会话标题已更新：$trimmed');
+      final result = await _gatewayRequest('session.title', {
+        'session_id': _sessionId,
+        'title': trimmed,
+        ..._profileFields(),
+      });
+      final savedTitle = _text(result['title']) ?? trimmed;
+      _applyLocalSessionTitle(_storedSessionId ?? _sessionId, savedTitle);
+      _add(HermesChatRole.notice, '会话标题已更新：$savedTitle');
     } catch (failure) {
       _add(HermesChatRole.error, _describe(failure));
     } finally {
@@ -2196,9 +1987,34 @@ class HermesChatController extends ChangeNotifier {
 
   // -------------------------------------------------------------- session rpc
 
-  Future<Map<Object?, Object?>> _gatewayRequest(String method, Map<String, Object?> params, {String? consumer}) async {
-    final result = await _gateway.callWithConsumer(method, params, consumer: consumer);
+  Future<Map<Object?, Object?>> _gatewayRequest(
+    String method,
+    Map<String, Object?> params, {
+    String? consumer,
+    String? display,
+  }) async {
+    final result = await _gateway.callWithConsumer(method, params, consumer: consumer, display: display);
     return result.cast<Object?, Object?>();
+  }
+
+  Map<String, Object?> _profileFields() {
+    final profile = _desktopProfile;
+    if (profile == null || profile.isEmpty || profile == 'default') return const <String, Object?>{};
+    return {'profile': profile};
+  }
+
+  Future<Map<Object?, Object?>> _sessionModel(Map<String, Object?> payload, {String? confirm}) async {
+    await _ensureSession();
+    final runtimeId = _sessionId;
+    if (runtimeId == null) {
+      throw const HermesRuntimeException('SESSION_NOT_FOUND', '当前还没有会话');
+    }
+    return _gatewayRequest('session.model', {
+      'session_id': runtimeId,
+      'payload': payload,
+      'confirm': ?confirm,
+      ..._profileFields(),
+    });
   }
 
   String _newTemporaryConsumer() => 'flutter-temp-${++_temporaryConsumerSeq}';
@@ -2207,19 +2023,6 @@ class HermesChatController extends ChangeNotifier {
     final desktop = _map(snapshot['desktopState']);
     return _text(desktop['session_id']) ?? _text(snapshot['session_id']) ?? fallback;
   }
-
-  Map<Object?, Object?> _snapshotDesktopState(Map<Object?, Object?> snapshot) {
-    return _map(_map(snapshot['desktopState'])['state']);
-  }
-
-  int? _snapshotRevision(Map<Object?, Object?> snapshot) =>
-      _int(snapshot['revision']) ?? _int(_snapshotDesktopState(snapshot)['revision']);
-
-  int? _snapshotGeneration(Map<Object?, Object?> snapshot) =>
-      _int(snapshot['execution_generation']) ??
-      _int(snapshot['executionGeneration']) ??
-      _int(_snapshotDesktopState(snapshot)['executionGeneration']) ??
-      _int(_snapshotDesktopState(snapshot)['execution_generation']);
 
   Future<void> _ensureConnected() async {
     if (status.connection == 'connected') return;
@@ -2270,12 +2073,11 @@ class HermesChatController extends ChangeNotifier {
       throw const HermesRuntimeException('SESSION_CREATE_FAILED', 'Hermes 没有返回 session_id');
     }
     if (seq != _sessionSwitchSeq) {
-      _discardStaleForegroundAttachment(id, subscriptionId: _text(result['subscription_id']), endReason: 'tui_close');
+      _discardStaleForegroundAttachment(id, endReason: 'tui_close');
       throw const HermesRuntimeException('SESSION_SWITCHED', '会话状态已切换，请重试');
     }
     _sessionId = id;
     _sessionSwitchSeq++;
-    _sessionSubscriptionId = _text(result['subscription_id']);
     final info = _map(result['info']);
     _storedSessionId =
         _text(desktop['stored_session_id']) ??
@@ -2283,12 +2085,8 @@ class HermesChatController extends ChangeNotifier {
         _text(result['session_key']) ??
         _text(info['stored_session_id']) ??
         id;
-    _sessionTitle = _text(info['title']) ?? _text(result['title']);
-    _applySessionPayload(result);
-    final infoModel = _text(info['model']);
-    if (infoModel != null) currentModel = infoModel;
-    final infoProvider = _text(info['provider']);
-    if (infoProvider != null) currentProvider = infoProvider;
+    _sessionTitle = null;
+    _executionGeneration = null;
     final infoMode = _text(info['approval_mode']);
     if (infoMode != null) {
       approvalMode = infoMode;
@@ -2298,67 +2096,6 @@ class HermesChatController extends ChangeNotifier {
     _applyDesktopResultSnapshot(result, resetLocalQueue: true);
     _notify();
   }
-
-  /// Revision/generation-fenced `session.mutate` with one automatic retry when
-  /// another client (or a prompt settling) moved the session fences. Metadata
-  /// renames carry no generation fence, matching Hermes Desktop/TUI.
-  Future<Map<Object?, Object?>> _mutateSession(
-    String operation,
-    Map<String, Object?> payload, {
-    bool allowFenceRetry = true,
-    bool withGeneration = true,
-  }) async {
-    final targetSessionId = _sessionId;
-    if (targetSessionId == null) {
-      throw const HermesRuntimeException('SESSION_NOT_FOUND', '当前还没有会话');
-    }
-    final seq = _sessionSwitchSeq;
-    bool stillCurrent() => seq == _sessionSwitchSeq && _sessionId == targetSessionId;
-    for (var attempt = 0; attempt < 2; attempt++) {
-      if (!stillCurrent()) {
-        throw const HermesRuntimeException('SESSION_SWITCHED', '会话已切换，请重试');
-      }
-      final revision = _sessionRevision ?? 0;
-      final generation = _executionGeneration ?? 0;
-      final requestId = _newRequestId();
-      try {
-        final result = await _gatewayRequest('session.mutate', {
-          'session_id': targetSessionId,
-          'request_id': requestId,
-          'expected_revision': revision,
-          if (withGeneration) 'expected_generation': generation,
-          'operation': operation,
-          'payload': payload,
-        });
-        if (!stillCurrent()) {
-          throw const HermesRuntimeException('SESSION_SWITCHED', '会话已切换，请重试');
-        }
-        _applySessionPayload(result);
-        return result;
-      } catch (failure) {
-        if (!stillCurrent()) {
-          throw const HermesRuntimeException('SESSION_SWITCHED', '会话已切换，请重试');
-        }
-        final reason = _rpcReason(failure);
-        final fenceMoved = reason == 'revision_conflict' || reason == 'stale_generation';
-        if (!fenceMoved || !allowFenceRetry || attempt > 0) rethrow;
-        final data = _rpcData(failure);
-        final nextRevision = _int(data['revision']);
-        final nextGeneration = _int(data['execution_generation']);
-        if (nextRevision != null) _sessionRevision = nextRevision;
-        if (nextGeneration != null) _executionGeneration = nextGeneration;
-        if (nextRevision == null || (withGeneration && nextGeneration == null)) {
-          await _refreshSessionFences(expectedSessionId: targetSessionId, expectedSeq: seq);
-        }
-        if (!stillCurrent()) {
-          throw const HermesRuntimeException('SESSION_SWITCHED', '会话已切换，请重试');
-        }
-      }
-    }
-    throw StateError('session.mutate retry loop exhausted');
-  }
-
-  String _newRequestId() => 'hermes-go-${DateTime.now().microsecondsSinceEpoch.toRadixString(16)}-${++_requestSeq}';
 
   bool _isCurrentHistoryId(String id) {
     if (id == _storedSessionId || id == _sessionId) return true;
@@ -2406,28 +2143,21 @@ class HermesChatController extends ChangeNotifier {
     );
   }
 
-  Future<void> _detachConsumer(String runtimeId, String consumer, {String? subscriptionId, String? endReason}) async {
+  Future<void> _detachConsumer(String runtimeId, String consumer, {String? endReason}) async {
     try {
       await _gatewayRequest('session.detach', {
         'session_id': runtimeId,
-        'subscription_id': ?subscriptionId,
         'end_reason': ?endReason,
+        ..._profileFields(),
       }, consumer: consumer);
     } catch (_) {
       // Best-effort consumer release; the session itself is unaffected.
     }
   }
 
-  void _discardStaleForegroundAttachment(String runtimeId, {String? subscriptionId, String? endReason}) {
+  void _discardStaleForegroundAttachment(String runtimeId, {String? endReason}) {
     if (_sessionId == runtimeId) return;
-    unawaited(
-      _detachConsumer(
-        runtimeId,
-        HermesGatewayClient.defaultConsumer,
-        subscriptionId: subscriptionId,
-        endReason: endReason,
-      ),
-    );
+    unawaited(_detachConsumer(runtimeId, HermesGatewayClient.defaultConsumer, endReason: endReason));
   }
 
   Future<bool> _resumeSessionInternal(String sessionId, {bool fromAutoRestore = false}) async {
@@ -2438,24 +2168,18 @@ class HermesChatController extends ChangeNotifier {
     if (previousRuntimeId != null && !sameTarget) {
       // Releasing the foreground consumer before attaching its replacement keeps
       // `session.detach` from racing with the new session under the same name.
-      await _detachConsumer(
-        previousRuntimeId,
-        HermesGatewayClient.defaultConsumer,
-        subscriptionId: _sessionSubscriptionId,
-        endReason: 'tui_close',
-      );
-      _sessionSubscriptionId = null;
+      await _detachConsumer(previousRuntimeId, HermesGatewayClient.defaultConsumer, endReason: 'tui_close');
       if (seq != _sessionSwitchSeq || status.connection != 'connected') return false;
     }
 
-    final snapshot = await _gatewayRequest('session.resume', {'session_id': sessionId});
+    final snapshot = await _gatewayRequest('session.resume', {'session_id': sessionId, ..._profileFields()});
     final desktop = _map(snapshot['desktopState']);
     final runtimeId = _text(desktop['session_id']) ?? _text(snapshot['session_id']) ?? sessionId;
     final snapshotInfo = _map(snapshot['info']);
     if (seq != _sessionSwitchSeq || status.connection != 'connected') {
       // A newer session transition superseded this resume: release the viewer
       // hold it acquired instead of leaking a live attachment.
-      _discardStaleForegroundAttachment(runtimeId, subscriptionId: _text(snapshot['subscription_id']));
+      _discardStaleForegroundAttachment(runtimeId);
       return false;
     }
 
@@ -2472,34 +2196,32 @@ class HermesChatController extends ChangeNotifier {
     }
     _retiredSessionIds.remove(runtimeId);
 
+    final infoMode = _text(snapshotInfo['approval_mode']);
+    final infoYolo = snapshotInfo['yolo'] == true;
     _sessionId = runtimeId;
     _storedSessionId = storedId;
-    _sessionTitle = _text(snapshotInfo['title']) ?? _text(snapshot['title']);
-    _sessionRevision = null;
+    _sessionTitle = null;
     _executionGeneration = null;
     _pendingPrompts.clear();
     _respondingPromptKeys.clear();
     _promptErrors.clear();
     _resetDesktopState();
-    _sessionSubscriptionId = _text(snapshot['subscription_id']);
     messages.clear();
     error = null;
     prefillText = null;
-    sessionYolo = false;
+    sessionYolo = infoYolo;
+    if (infoMode != null) {
+      approvalMode = infoMode;
+      approvalModeLoaded = true;
+    }
     modelConfirmation = null;
     queuedPrompts = const [];
     _cancellingQueuedIds.clear();
 
-    _applySessionPayload(snapshot);
     _applyDesktopResultSnapshot(snapshot, resetLocalQueue: true);
-    final statusText = _text(snapshot['status']);
-    turnRunning =
-        _desktopStateRaw?['busy'] == true ||
-        snapshot['running'] == true ||
-        statusText == 'working' ||
-        statusText == 'waiting' ||
-        statusText == 'streaming' ||
-        statusText == 'resuming';
+    if (_desktopStateRaw != null) {
+      turnRunning = _desktopStateRaw?['busy'] == true;
+    }
     if (_sessionTitle != null) {
       _applyLocalSessionTitle(storedId, _sessionTitle!);
     }
@@ -2514,7 +2236,7 @@ class HermesChatController extends ChangeNotifier {
     if (desktop.isNotEmpty && desktop['state'] is Map) {
       _applyDesktopSnapshotData(desktop, resetLocalQueue: resetLocalQueue);
     } else {
-      _mergeQueuedPrompts(fromSnapshot: resetLocalQueue);
+      _applyDesktopQueue();
       _rebuildMessages();
     }
   }
@@ -2555,32 +2277,6 @@ class HermesChatController extends ChangeNotifier {
     }
   }
 
-  Future<void> _refreshSessionFences({String? expectedSessionId, int? expectedSeq}) async {
-    final id = _sessionId;
-    if (id == null) return;
-    if (expectedSessionId != null && (expectedSessionId != id || expectedSeq != _sessionSwitchSeq)) return;
-    final consumer = _newTemporaryConsumer();
-    String? runtimeId;
-    String? subscriptionId;
-    try {
-      final snapshot = await _gatewayRequest('session.resume', {'session_id': id}, consumer: consumer);
-      runtimeId = _snapshotRuntimeId(snapshot, id);
-      subscriptionId = _text(snapshot['subscription_id']);
-      final stale =
-          id != _sessionId ||
-          (expectedSessionId != null && (expectedSessionId != _sessionId || expectedSeq != _sessionSwitchSeq));
-      if (stale) return;
-      _applySessionPayload(snapshot);
-      _applyDesktopResultSnapshot(snapshot);
-    } catch (_) {
-      // Best effort; the next mutation reports its own fence refusal.
-    } finally {
-      if (runtimeId != null) {
-        await _detachConsumer(runtimeId, consumer, subscriptionId: subscriptionId);
-      }
-    }
-  }
-
   Future<void> _loadBackendState() async {
     if (status.connection != 'connected') return;
     if (_backendLoadInFlight) {
@@ -2604,7 +2300,6 @@ class HermesChatController extends ChangeNotifier {
     _sessionId = null;
     _storedSessionId = null;
     _sessionTitle = null;
-    _sessionRevision = null;
     _executionGeneration = null;
     turnRunning = false;
     sessionYolo = false;
@@ -2625,6 +2320,7 @@ class HermesChatController extends ChangeNotifier {
     _autoRestoreDone = false;
     _autoRestoreSuppressed = false;
     _restoreFuture = null;
+    _connectionEpoch = null;
     _resetDesktopState();
     final pendingAction = _sessionActionDone;
     _sessionActionDone = null;
@@ -2685,6 +2381,7 @@ class HermesChatController extends ChangeNotifier {
         if (next is Map) {
           final wasConnected = status.connection == 'connected';
           status = HermesRuntimeStatus.fromMap(next.cast<Object?, Object?>());
+          _connectionEpoch = _epochText(status.epoch);
           _noteConnectionState(wasConnected: wasConnected, nextState: status.connection);
           _notify();
           if (!wasConnected && status.connection == 'connected') {
@@ -2711,7 +2408,9 @@ class HermesChatController extends ChangeNotifier {
         final state = _text(data['state']);
         if (state != null) {
           final wasConnected = status.connection == 'connected';
-          status = status.copyWithConnection(state);
+          final epoch = _epochText(data['epoch']);
+          _connectionEpoch = state == 'connected' ? (epoch ?? _epochText(status.epoch)) : null;
+          status = status.copyWithConnection(state, epoch: epoch ?? status.epoch);
           _noteConnectionState(wasConnected: wasConnected, nextState: state);
           _notify();
           if (!wasConnected && state == 'connected') {
@@ -2727,7 +2426,6 @@ class HermesChatController extends ChangeNotifier {
   // --------------------------------------------------------- desktop state
 
   void _resetDesktopState() {
-    _sessionSubscriptionId = null;
     _desktopStateRaw = null;
     _desktopEpoch = null;
     _desktopProfile = null;
@@ -2735,9 +2433,65 @@ class HermesChatController extends ChangeNotifier {
     _desktopInitialized = false;
     _desktopSnapshotAgain = false;
     _desktopMessageIds.clear();
-    _queuedBubbleIds.clear();
-    _optimisticQueued.clear();
   }
+
+  void _applyDesktopQueue() {
+    final rawQueue = (_desktopStateRaw?['queue'] is List) ? _desktopStateRaw!['queue'] as List : const <Object?>[];
+    final parsed = <HermesQueuedPrompt>[];
+    final seen = <String>{};
+    for (final raw in rawQueue) {
+      if (raw is! Map) continue;
+      final item = raw.cast<Object?, Object?>();
+      final id = _text(item['id']) ?? _text(item['admission_id']);
+      if (id == null || !seen.add(id)) continue;
+      final status = (_text(item['serverStatus']) ?? _text(item['status']) ?? 'queued').toLowerCase();
+      parsed.add(
+        HermesQueuedPrompt(
+          admissionId: id,
+          text: _text(item['text']) ?? '',
+          status: status,
+          displayTextValue: _text(item['displayText']),
+        ),
+      );
+    }
+    queuedPrompts = List.unmodifiable(parsed);
+  }
+
+  bool get hasOlderMessages {
+    final tail = _desktopStateRaw?['historyTail'];
+    return tail is Map && tail['possiblyTruncated'] == true;
+  }
+
+  bool get hasOlderHistory => hasOlderMessages;
+  bool get canLoadOlderMessages => hasOlderMessages;
+
+  bool loadingOlderMessages = false;
+
+  Future<bool> loadOlderMessages() async {
+    final sid = _sessionId;
+    if (sid == null || loadingOlderMessages || !hasOlderMessages) return false;
+    loadingOlderMessages = true;
+    error = null;
+    _notify();
+    try {
+      await _client.bridgeCall('desktop.history', {
+        'session_id': sid,
+        'older': true,
+        if (_desktopProfile != null && _desktopProfile!.isNotEmpty && _desktopProfile != 'default')
+          'profile': _desktopProfile,
+        if (_desktopEpoch != null) 'epoch': _desktopEpoch,
+      });
+      return true;
+    } catch (failure) {
+      error = _describe(failure);
+      return false;
+    } finally {
+      loadingOlderMessages = false;
+      _notify();
+    }
+  }
+
+  Future<bool> loadOlderHistory() => loadOlderMessages();
 
   String? _epochText(Object? value) {
     if (value == null) return null;
@@ -2750,18 +2504,16 @@ class HermesChatController extends ChangeNotifier {
     final sessionId = _text(data['session_id']);
     if (sessionId != null && _sessionId != null && sessionId != _sessionId) return;
     if (resetLocalQueue) {
-      _optimisticQueued.clear();
-      _queuedBubbleIds.clear();
       _desktopMessageIds.clear();
     }
     _desktopStateRaw = Map<String, Object?>.from(state);
-    _desktopEpoch = _epochText(data['epoch']);
+    _desktopEpoch = _epochText(data['epoch']) ?? _desktopEpoch;
     _desktopProfile = _text(data['profile']) ?? _desktopProfile;
     _desktopVersion = _int(data['version']) ?? 0;
     _desktopInitialized = true;
     final stored = _text(data['stored_session_id']);
     if (stored != null) _storedSessionId = stored;
-    _mergeQueuedPrompts(fromSnapshot: resetLocalQueue, reconcileQueue: true);
+    _applyDesktopQueue();
     _applyDesktopPrompts(_desktopStateRaw?['prompts']);
     _renderDesktopStateFields();
   }
@@ -2784,6 +2536,23 @@ class HermesChatController extends ChangeNotifier {
           if (result == null || result['state'] is! Map) continue;
           final returned = _text(result['session_id']);
           if (returned != null && returned != sid) continue;
+          final returnedProfile = _text(result['profile']);
+          if (returnedProfile != null && _desktopProfile != null && returnedProfile != _desktopProfile) {
+            continue;
+          }
+          final returnedEpoch = _epochText(result['epoch']);
+          final connectionEpoch = _connectionEpoch;
+          if (returnedEpoch != null &&
+              _desktopEpoch != null &&
+              returnedEpoch != _desktopEpoch &&
+              connectionEpoch != null &&
+              returnedEpoch != connectionEpoch) {
+            continue;
+          }
+          final returnedVersion = _int(result['version']);
+          if (returnedEpoch == _desktopEpoch && returnedVersion != null && returnedVersion < _desktopVersion) {
+            continue;
+          }
           _applyDesktopSnapshotData(result);
           _notify();
         } catch (_) {
@@ -2803,9 +2572,24 @@ class HermesChatController extends ChangeNotifier {
     final baseVersion = _int(data['baseVersion']) ?? 0;
     final epoch = _epochText(data['epoch']);
     final profile = _text(data['profile']);
+    if (_desktopProfile != null && profile != null && _desktopProfile!.isNotEmpty && profile != _desktopProfile) {
+      return;
+    }
+    final epochMismatch = _desktopEpoch != null && epoch != null && epoch != _desktopEpoch;
+    final connectionEpoch = _connectionEpoch;
+    if (epochMismatch) {
+      if (baseVersion == 0) {
+        if (connectionEpoch != null && epoch != connectionEpoch) return;
+      } else {
+        if (connectionEpoch != null && epoch == connectionEpoch) {
+          unawaited(_readDesktopSnapshot());
+        }
+        return;
+      }
+    }
     if (baseVersion == 0) {
       if (_desktopInitialized &&
-          epoch == _desktopEpoch &&
+          !epochMismatch &&
           (profile == null || profile == _desktopProfile) &&
           version <= _desktopVersion) {
         return;
@@ -2813,12 +2597,13 @@ class HermesChatController extends ChangeNotifier {
       _desktopStateRaw = <String, Object?>{};
       _desktopInitialized = true;
       _desktopEpoch = epoch ?? _desktopEpoch;
+      if (epoch != null) _connectionEpoch = epoch;
       _desktopProfile = profile ?? _desktopProfile;
       _applyDesktopPatch(data);
       _desktopVersion = version;
       final stored = _text(data['stored_session_id']);
       if (stored != null) _storedSessionId = stored;
-      _mergeQueuedPrompts(fromSnapshot: true);
+      _applyDesktopQueue();
       _applyDesktopPrompts(_desktopStateRaw?['prompts']);
       _renderDesktopStateFields();
       _notify();
@@ -2829,18 +2614,15 @@ class HermesChatController extends ChangeNotifier {
       return;
     }
     if (version <= _desktopVersion) return;
-    if (_desktopVersion != baseVersion ||
-        (epoch != null && epoch != _desktopEpoch) ||
-        (profile != null && _desktopProfile != null && profile != _desktopProfile)) {
+    if (_desktopVersion != baseVersion) {
       unawaited(_readDesktopSnapshot());
       return;
     }
-    final patchHasQueue = _map(data['patch']).containsKey('queue');
     _applyDesktopPatch(data);
     _desktopVersion = version;
     final stored = _text(data['stored_session_id']);
     if (stored != null) _storedSessionId = stored;
-    _mergeQueuedPrompts(reconcileQueue: patchHasQueue);
+    _applyDesktopQueue();
     _applyDesktopPrompts(_desktopStateRaw?['prompts']);
     _renderDesktopStateFields();
     _notify();
@@ -2877,8 +2659,6 @@ class HermesChatController extends ChangeNotifier {
       if (model is String) currentModel = model;
       final provider = state['provider'];
       if (provider is String) currentProvider = provider;
-      final revision = _int(state['revision']);
-      if (revision != null) _sessionRevision = revision;
       final generation = _int(state['executionGeneration']) ?? _int(state['execution_generation']);
       if (generation != null) _executionGeneration = generation;
       final busy = state['busy'];
@@ -2912,7 +2692,20 @@ class HermesChatController extends ChangeNotifier {
         final description = descriptionParts.where((part) => part.isNotEmpty).join('\n');
         var question = _text(p['question']);
         var choices = _strings(p['choices']);
-        var multiSelect = p['multi_select'] == true;
+        bool? boolField(List<String> keys) {
+          for (final key in keys) {
+            final value = p[key];
+            if (value is bool) return value;
+          }
+          return null;
+        }
+
+        var multiSelect = boolField(const ['multiSelect', 'multi_select']);
+        var freeForm = boolField(const ['freeForm', 'free_form']);
+        var needsReview = boolField(const ['needsReview', 'needs_review']);
+        bool questionMulti(Map<Object?, Object?> q) => q['multiSelect'] == true || q['multi_select'] == true;
+        bool questionFree(Map<Object?, Object?> q) =>
+            q['freeForm'] == true || q['free_form'] == true || _strings(q['choices']).isEmpty;
         if (!approval && questions.isNotEmpty) {
           if (question == null && questions.length == 1) {
             question = _text(questions.first['question']);
@@ -2927,7 +2720,13 @@ class HermesChatController extends ChangeNotifier {
           if (choices.isEmpty && questions.length == 1) {
             choices = _strings(questions.first['choices']);
           }
-          multiSelect = multiSelect || questions.any((q) => q['multi_select'] == true);
+          multiSelect ??= questions.any(questionMulti);
+          freeForm ??= questions.any(questionFree);
+          needsReview ??= questions.length > 1 || questions.any(questionMulti);
+        } else {
+          multiSelect ??= false;
+          freeForm ??= choices.isEmpty;
+          needsReview ??= approval && choices.any((choice) => choice != 'once' && choice != 'deny');
         }
         final promptId =
             _text(p['prompt_id']) ??
@@ -2948,6 +2747,8 @@ class HermesChatController extends ChangeNotifier {
             question: question,
             choices: choices.isNotEmpty ? choices : (approval ? details.choices : const <String>[]),
             multiSelect: multiSelect,
+            freeForm: freeForm,
+            needsReview: needsReview,
             clarifyQids: List.unmodifiable(
               [for (final q in questions) _text(q['qid']) ?? ''].where((id) => id.isNotEmpty),
             ),
@@ -2969,17 +2770,6 @@ class HermesChatController extends ChangeNotifier {
     _pendingPrompts
       ..clear()
       ..addAll(parsed);
-  }
-
-  void _removePrompt(HermesPendingPrompt prompt, {bool notify = true}) {
-    _pendingPrompts.removeWhere(
-      (item) =>
-          identical(item, prompt) ||
-          (prompt.promptId != null && item.promptId == prompt.promptId) ||
-          (prompt.bridgeRequestId != null && item.bridgeRequestId == prompt.bridgeRequestId),
-    );
-    _promptErrors.remove(prompt.key);
-    if (notify) _notify();
   }
 
   // ---------------------------------------------------------- rendering
@@ -3026,6 +2816,7 @@ class HermesChatController extends ChangeNotifier {
 
       if (role == 'user') {
         final imageRefs = attachmentRefs.where((ref) => ref.toLowerCase().contains('image')).length;
+        final queued = messageId.startsWith('user-queued-') && message['queuedTurnStarted'] != true;
         if (text.isNotEmpty || attachmentRefs.isNotEmpty) {
           rendered.add(
             HermesChatMessage(
@@ -3033,22 +2824,35 @@ class HermesChatController extends ChangeNotifier {
               role: HermesChatRole.user,
               text: text,
               imageCount: imageRefs,
+              queued: queued,
             ),
           );
         }
       } else if (role == 'assistant') {
-        if (text.isNotEmpty || (pending && toolParts.isEmpty)) {
+        final messageError = _text(message['error']);
+        final interrupted = message['interrupted'] == true;
+        if (text.isNotEmpty || interrupted || (pending && toolParts.isEmpty && messageError == null)) {
           rendered.add(
             HermesChatMessage(
               id: _stableId(_desktopMessageIds, 'm:$messageId:assistant'),
               role: HermesChatRole.assistant,
               text: text,
+              interrupted: interrupted,
             ),
           );
         }
         for (var i = 0; i < parts.length; i++) {
           if (_text(parts[i]['type']) != 'tool-call') continue;
           rendered.add(_renderToolPart(parts[i], 'm:$messageId:tool:$i'));
+        }
+        if (messageError != null) {
+          rendered.add(
+            HermesChatMessage(
+              id: _stableId(_desktopMessageIds, 'm:$messageId:error'),
+              role: HermesChatRole.error,
+              text: messageError,
+            ),
+          );
         }
       } else if (role == 'tool') {
         if (toolParts.isNotEmpty) {
@@ -3095,6 +2899,44 @@ class HermesChatController extends ChangeNotifier {
       }
     }
     return rendered;
+  }
+
+  static Object? _decodeResult(Object? value) {
+    Object? decoded = value;
+    if (value is String) {
+      final trimmed = value.trim();
+      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+        try {
+          decoded = jsonDecode(trimmed);
+        } on FormatException {
+          decoded = value;
+        }
+      }
+    }
+    return decoded;
+  }
+
+  /// 终端工具只展示输出和退出码。
+  static String? _formatResult(Object? value) {
+    final decoded = _decodeResult(value);
+    if (decoded is Map) {
+      final output = decoded['output'];
+      if (output is String) {
+        final buffer = StringBuffer(output.trimRight());
+        final error = decoded['error'];
+        if (error is String && error.trim().isNotEmpty) {
+          if (buffer.isNotEmpty) buffer.write('\n');
+          buffer.write(error.trim());
+        }
+        final code = decoded['exit_code'];
+        if (code is num && code != 0) {
+          buffer.write('\n[exit $code]');
+        }
+        final text = buffer.toString().trim();
+        return text.isEmpty ? null : text;
+      }
+    }
+    return _pretty(decoded);
   }
 
   HermesChatMessage _renderToolPart(Map<Object?, Object?> part, String key) {
@@ -3148,174 +2990,16 @@ class HermesChatController extends ChangeNotifier {
     );
   }
 
-  void _ensureQueuedMessageIds() {
-    var changed = false;
-    final next = <HermesQueuedPrompt>[];
-    for (final prompt in queuedPrompts) {
-      final id = prompt.messageId ?? _queuedBubbleIds[prompt.admissionId] ?? _nextMessageId++;
-      _queuedBubbleIds[prompt.admissionId] = id;
-      if (prompt.messageId != id) {
-        changed = true;
-        next.add(
-          HermesQueuedPrompt(
-            admissionId: prompt.admissionId,
-            text: prompt.text,
-            status: prompt.status,
-            messageId: id,
-            displayTextValue: prompt.displayTextValue,
-            imageCount: prompt.imageCount,
-          ),
-        );
-      } else {
-        next.add(prompt);
-      }
-    }
-    if (changed) queuedPrompts = List.unmodifiable(next);
-  }
-
-  List<HermesChatMessage> _renderQueuedMessages() {
-    _ensureQueuedMessageIds();
-    final rendered = <HermesChatMessage>[];
-    for (final prompt in queuedPrompts) {
-      final messageId = prompt.messageId ?? _queuedBubbleIds[prompt.admissionId];
-      if (messageId == null) continue;
-      rendered.add(
-        HermesChatMessage(
-          id: messageId,
-          role: HermesChatRole.user,
-          text: prompt.displayTextValue ?? prompt.text,
-          imageCount: prompt.imageCount,
-          queued: true,
-        ),
-      );
-    }
-    return rendered;
-  }
-
-  bool _matchesOptimisticUser(HermesChatMessage optimistic, HermesChatMessage desktop) {
-    final left = (optimistic.sourceText ?? optimistic.text).trim();
-    final right = desktop.text.trim();
-    if (left.isNotEmpty && left == right) return true;
-    if (left.isEmpty && desktop.imageCount >= optimistic.imageCount && optimistic.imageCount > 0) return true;
-    return false;
-  }
-
   void _rebuildMessages() {
-    final previousLocals = messages.where((message) => message.local).toList();
+    final localMessages = messages.where((message) => message.local).toList();
     final desktopMessages = _renderDesktopMessages();
-    HermesChatMessage? trailingDesktopUser;
-    for (final message in desktopMessages.reversed) {
-      if (message.role == HermesChatRole.user) {
-        trailingDesktopUser = message;
-        break;
-      }
-    }
-    final localMessages = <HermesChatMessage>[];
-    for (final message in previousLocals) {
-      if (message.optimisticUser &&
-          trailingDesktopUser != null &&
-          _matchesOptimisticUser(message, trailingDesktopUser)) {
-        continue;
-      }
-      localMessages.add(message);
-    }
-    final queuedMessages = _renderQueuedMessages();
     messages
       ..clear()
       ..addAll(desktopMessages)
-      ..addAll(queuedMessages)
       ..addAll(localMessages);
   }
 
-  void _applySessionPayload(Map<Object?, Object?> payload) {
-    final revision = _int(payload['revision']);
-    if (revision != null) _sessionRevision = revision;
-    final generation = _int(payload['execution_generation']);
-    if (generation != null) _executionGeneration = generation;
-
-    final info = payload['info'];
-    if (info is Map) {
-      final infoMap = info.cast<Object?, Object?>();
-      final model = _text(infoMap['model']);
-      if (model != null) currentModel = model;
-      final provider = _text(infoMap['provider']);
-      if (provider != null) currentProvider = provider;
-      final title = _text(infoMap['title']);
-      if (title != null) {
-        _sessionTitle = title;
-        _applyLocalSessionTitle(_storedSessionId ?? _sessionId, title);
-      }
-      final mode = _text(infoMap['approval_mode']);
-      if (mode != null) {
-        approvalMode = mode;
-        approvalModeLoaded = true;
-      }
-      if (infoMap.containsKey('yolo')) sessionYolo = infoMap['yolo'] == true;
-    } else {
-      final model = _text(payload['model']);
-      if (model != null) currentModel = model;
-      final provider = _text(payload['provider']);
-      if (provider != null) currentProvider = provider;
-      final title = _text(payload['title']);
-      if (title != null) {
-        _sessionTitle = title;
-        _applyLocalSessionTitle(_storedSessionId ?? _sessionId, title);
-      }
-      final mode = _text(payload['approval_mode']);
-      if (mode != null) {
-        approvalMode = mode;
-        approvalModeLoaded = true;
-      }
-      if (payload.containsKey('yolo')) sessionYolo = payload['yolo'] == true;
-    }
-  }
-
-  static Object? _decodeResult(Object? value) {
-    Object? decoded = value;
-    if (value is String) {
-      final trimmed = value.trim();
-      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
-        try {
-          decoded = jsonDecode(trimmed);
-        } on FormatException {
-          decoded = value;
-        }
-      }
-    }
-    return decoded;
-  }
-
-  /// 终端工具只展示输出和退出码。
-  static String? _formatResult(Object? value) {
-    final decoded = _decodeResult(value);
-    if (decoded is Map) {
-      final output = decoded['output'];
-      if (output is String) {
-        final buffer = StringBuffer(output.trimRight());
-        final error = decoded['error'];
-        if (error is String && error.trim().isNotEmpty) {
-          if (buffer.isNotEmpty) buffer.write('\n');
-          buffer.write(error.trim());
-        }
-        final code = decoded['exit_code'];
-        if (code is num && code != 0) {
-          buffer.write('\n[exit $code]');
-        }
-        final text = buffer.toString().trim();
-        return text.isEmpty ? null : text;
-      }
-    }
-    return _pretty(decoded);
-  }
-
-  HermesChatMessage _add(
-    HermesChatRole role,
-    String text, {
-    String? label,
-    int imageCount = 0,
-    bool optimisticUser = false,
-    String? sourceText,
-  }) {
+  HermesChatMessage _add(HermesChatRole role, String text, {String? label, int imageCount = 0}) {
     final message = HermesChatMessage(
       id: _nextMessageId++,
       role: role,
@@ -3323,8 +3007,6 @@ class HermesChatController extends ChangeNotifier {
       label: label,
       imageCount: imageCount,
       local: true,
-      optimisticUser: optimisticUser,
-      sourceText: sourceText,
     );
     messages.add(message);
     return message;
@@ -3428,13 +3110,14 @@ class HermesChatController extends ChangeNotifier {
 }
 
 extension on HermesRuntimeStatus {
-  HermesRuntimeStatus copyWithConnection(String connection) => HermesRuntimeStatus(
+  HermesRuntimeStatus copyWithConnection(String connection, {String? epoch}) => HermesRuntimeStatus(
     phase: phase,
     bridgeReady: bridgeReady,
     connection: connection,
     canonical: canonical,
     profileId: profileId,
     instanceId: instanceId,
+    epoch: epoch ?? this.epoch,
     error: error,
     installProgress: installProgress,
   );

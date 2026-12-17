@@ -55,6 +55,7 @@ class HermesGatewayClient {
     Map<String, Object?>? params, {
     Duration? timeout,
     String? consumer,
+    String? display,
   }) async {
     if (method.trim().isEmpty) {
       throw const HermesRuntimeException('INVALID_PARAMS', 'Gateway 方法名不能为空');
@@ -64,6 +65,7 @@ class HermesGatewayClient {
       'params': params ?? const <String, Object?>{},
       if (timeout != null) 'timeoutMs': timeout.inMilliseconds,
       'consumer': consumer ?? defaultConsumer,
+      'display': ?display,
     });
   }
 
@@ -77,7 +79,8 @@ class HermesGatewayClient {
     Map<String, Object?>? params, {
     Duration? timeout,
     String? consumer,
-  }) async => _asObject(await desktopRequest(method, params, timeout: timeout, consumer: consumer));
+    String? display,
+  }) async => _asObject(await desktopRequest(method, params, timeout: timeout, consumer: consumer, display: display));
 
   static Map<String, Object?> _asObject(Object? result) {
     if (result is Map) {
@@ -117,8 +120,7 @@ class HermesGatewayClient {
     return result is Map ? _asObject(result) : null;
   }
 
-  /// Delivers an interaction answer (same args as the native
-  /// `respondInteraction` channel) through the Node-owned interaction queue.
+  /// Delivers an interaction answer through the Node-owned interaction queue.
   Future<bool> answer(Map<String, Object?> args) => runtime.desktopAnswer(args);
 
   // ------------------------------------------------------------- capabilities

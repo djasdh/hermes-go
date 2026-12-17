@@ -36,6 +36,7 @@ class HermesRuntimeStatus {
     this.canonical,
     this.profileId,
     this.instanceId,
+    this.epoch,
     this.error,
     this.installProgress,
   });
@@ -48,6 +49,9 @@ class HermesRuntimeStatus {
   final bool? canonical;
   final String? profileId;
   final String? instanceId;
+
+  /// Bridge connection epoch; late frames from another epoch are ignored.
+  final String? epoch;
   final String? error;
   final int? installProgress;
 
@@ -66,6 +70,7 @@ class HermesRuntimeStatus {
       canonical: flag(map['canonical']),
       profileId: text(map['profileId']),
       instanceId: text(map['instanceId']),
+      epoch: text(map['epoch']),
       error: text(map['error']),
       installProgress: number(map['installProgress']),
     );
@@ -87,18 +92,12 @@ class HermesRuntimeClient {
   static const MethodChannel _methods = MethodChannel('hermes/runtime');
   static const EventChannel _events = EventChannel('hermes/runtime/events');
 
-  Future<bool> respondInteraction(Map<String, Object?> response) async =>
-      await _methods.invokeMethod<bool>('respondInteraction', response) ?? false;
-
-  /// Answers a Desktop interaction through the Node Bridge; accepts the same
-  /// arguments as [respondInteraction] and returns whether it was delivered.
+  /// Answers a Desktop interaction through the Node Bridge and returns whether
+  /// it was delivered.
   Future<bool> desktopAnswer(Map<String, Object?> args) async {
     final value = await bridgeCall('desktop.answer', args);
     return value == true;
   }
-
-  Future<Map<Object?, Object?>> pendingInteraction(String sessionId) async =>
-      await _methods.invokeMapMethod<Object?, Object?>('pendingInteraction', sessionId) ?? const {};
 
   Future<HermesRuntimeStatus> status() async {
     try {
