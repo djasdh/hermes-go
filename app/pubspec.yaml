@@ -18,6 +18,7 @@ dependencies:
   flutter_secure_storage: 11.2.0
   flutter_webrtc: 1.8.0
   flutter_markdown_plus: 1.1.0
+  webview_flutter: 4.14.1
 
 dev_dependencies:
   flutter_test:
@@ -42,6 +43,7 @@ flutter:
   assets:
     - assets/fonts/OFL.txt
     - assets/licenses/
+    - assets/web/motion_canvas/
   fonts:
     - family: JetBrainsMono
       fonts:
