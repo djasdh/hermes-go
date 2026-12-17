@@ -28,7 +28,7 @@ class _QueuedClient extends HermesRuntimeClient {
 
   @override
   Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
-    if (method == 'gateway.request') {
+    if (method == 'desktop.request') {
       final safe = params ?? const <String, Object?>{};
       calls.add(safe);
       final gatewayMethod = safe['method'];

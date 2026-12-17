@@ -46,7 +46,7 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
   Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
     final safe = params ?? const <String, Object?>{};
     calls.add(_FakeCall(method, safe));
-    if (method == 'gateway.request') {
+    if (method == 'desktop.request') {
       final gatewayMethod = safe['method'] as String? ?? '';
       final rawParams = safe['params'];
       final gatewayParams = rawParams is Map ? rawParams.cast<String, Object?>() : const <String, Object?>{};
@@ -59,7 +59,7 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
 
   List<Map<String, Object?>> gatewayParamsFor(String gatewayMethod) => [
     for (final call in calls)
-      if (call.method == 'gateway.request' && call.params['method'] == gatewayMethod) _innerParams(call),
+      if (call.method == 'desktop.request' && call.params['method'] == gatewayMethod) _innerParams(call),
   ];
 
   Future<void> close() => _events.close();
@@ -138,8 +138,24 @@ Map<String, Object?> _snapshot({
   'subscription_id': ?subscriptionId,
   'running': running,
   'info': {'model': model, 'provider': provider, 'approval_mode': approvalMode, 'title': title},
-  'messages': messages,
-  'prompts': prompts,
+  'desktopState': {
+    'epoch': 'epoch-1',
+    'profile': 'default',
+    'session_id': sessionId,
+    'stored_session_id': storedSessionId,
+    'version': 1,
+    'state': {
+      'messages': messages,
+      'busy': running,
+      'model': model,
+      'provider': provider,
+      'revision': revision,
+      'executionGeneration': executionGeneration,
+      'title': title,
+      'prompts': prompts,
+      'queue': <Object?>[],
+    },
+  },
 };
 
 List<Map<String, Object?>> _defaultStoredRows() => [
@@ -189,8 +205,20 @@ class _HistoryGateway {
       title: '历史会话 B',
       subscriptionId: 'sub-2',
       messages: [
-        {'role': 'user', 'text': '恢复的问题', 'timestamp': 1700000000},
-        {'role': 'assistant', 'text': '恢复的回答'},
+        {
+          'id': 'u1',
+          'role': 'user',
+          'parts': [
+            {'type': 'text', 'text': '恢复的问题'},
+          ],
+        },
+        {
+          'id': 'a1',
+          'role': 'assistant',
+          'parts': [
+            {'type': 'text', 'text': '恢复的回答'},
+          ],
+        },
       ],
     ),
   };
@@ -256,10 +284,7 @@ class _HistoryGateway {
           'operation': operation,
         };
       case 'session.title':
-        return {
-          'title': params['title'] ?? '',
-          'session_key': params['session_id'] ?? '',
-        };
+        return {'title': params['title'] ?? '', 'session_key': params['session_id'] ?? ''};
       case 'session.detach':
         return {'ok': true};
       case 'session.most_recent':
@@ -550,11 +575,7 @@ void main() {
     final gateway = _HistoryGateway();
     client.onGateway = (method, params) async {
       if (method == 'session.export') {
-        return {
-          'format': 'md',
-          'filename': 'hermes_session_stored-1.md',
-          'content': '# 历史会话 A\n\n导出正文',
-        };
+        return {'format': 'md', 'filename': 'hermes_session_stored-1.md', 'content': '# 历史会话 A\n\n导出正文'};
       }
       return gateway.call(method, params);
     };
