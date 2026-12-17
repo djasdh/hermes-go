@@ -6,7 +6,13 @@ import { BridgeError, isRecord } from './protocol.ts'
 import type { GatewayClient } from './official.ts'
 
 type Fields = Record<string, unknown>
-type Barrier = { frames: Fields[]; bytes: number; readers: number; epoch?: string; sequence?: number }
+type Barrier = {
+  frames: Array<{ event: Fields; profile: string }>
+  bytes: number
+  readers: number
+  epoch?: string
+  sequence?: number
+}
 
 const isResume = (method: string) => method === 'session.resume' || method === 'session.activate'
 
@@ -15,8 +21,10 @@ export class DesktopCore {
   private readonly sessions = new DesktopSession(randomUUID())
   private readonly stream = new DesktopStream()
   private readonly barriers = new Map<string, Barrier>()
-  /** 官方网关事件不带 profile；请求/快照声明的归属在此记住，供事件路由复用。 */
+  /** 仅成功结算的快照写入归属；失败/被拒请求不得污染后续事件路由。 */
   private readonly sessionProfiles = new Map<string, string>()
+  /** replay_epoch 精确归属：同 sid 多 Profile 时据此消歧，不按最近请求猜测。 */
+  private readonly replayProfiles = new Map<string, { sessionId: string; profile: string }>()
   private closed = false
 
   constructor(private readonly client: GatewayClient, private readonly publish: (event: Fields) => void) {}
@@ -25,23 +33,36 @@ export class DesktopCore {
     this.closed = true
     this.barriers.clear()
     this.sessionProfiles.clear()
+    this.replayProfiles.clear()
   }
 
-  /** 对齐官方 normalizeCanonicalEvent：事件自带 profile 优先，否则按会话归属解析。 */
+  /** 恢复期只有一个候选 Barrier 时按其归属路由；多候选时不猜测。 */
+  private barrierProfile(sessionId: string): string | undefined {
+    let found: string | undefined
+    for (const key of this.barriers.keys()) {
+      try {
+        const [profile, sid] = JSON.parse(key) as [unknown, unknown]
+        if (sid !== sessionId || typeof profile !== 'string') continue
+        if (found !== undefined && found !== profile) return undefined
+        found = profile
+      } catch {
+        // 非法键不参与路由
+      }
+    }
+    return found
+  }
+
+  /** 对齐官方 normalizeCanonicalEvent：事件自带 profile 优先，已知 replay_epoch 精确归属，再回退会话绑定。 */
   private routeProfile(event: Fields): string {
     if (typeof event.profile === 'string' && event.profile) return canonicalProfile(event.profile)
     const sessionId = event.session_id
-    return typeof sessionId === 'string' && sessionId
-      ? this.sessionProfiles.get(sessionId) ?? 'default'
-      : 'default'
-  }
-
-  /** 请求与快照的 profile 声明即会话归属；恢复期的事件早于快照到达，必须提前记住。 */
-  private remember(fields: Fields): void {
-    const sessionId = fields.session_id
-    if (typeof sessionId === 'string' && sessionId && typeof fields.profile === 'string' && fields.profile) {
-      this.sessionProfiles.set(sessionId, canonicalProfile(fields.profile))
+    if (typeof sessionId !== 'string' || !sessionId) return 'default'
+    const epoch = event.replay_epoch
+    if (typeof epoch === 'string' && epoch) {
+      const owner = this.replayProfiles.get(epoch)
+      if (owner && owner.sessionId === sessionId) return owner.profile
     }
+    return this.barrierProfile(sessionId) ?? this.sessionProfiles.get(sessionId) ?? 'default'
   }
 
   event(event: Fields): void {
@@ -52,7 +73,8 @@ export class DesktopCore {
     if (barrier) {
       barrier.bytes += Buffer.byteLength(JSON.stringify(event))
       if (barrier.frames.length < 1024 && barrier.bytes <= 2 ** 20) {
-        barrier.frames.push(event)
+        // 归属在缓存时固定，释放时不再重新解析全局映射。
+        barrier.frames.push({ event, profile })
         return
       }
       // 极慢的恢复不能无限缓存。继续发布实时帧，让迟到的快照失效。
@@ -79,10 +101,11 @@ export class DesktopCore {
 
   private release(key: string, barrier: Barrier): void {
     this.barriers.delete(key)
-    for (const event of barrier.frames) {
+    for (const frame of barrier.frames) {
+      const { event, profile } = frame
       if (barrier.epoch && event.replay_epoch === barrier.epoch && typeof event.seq === 'number'
         && event.seq <= (barrier.sequence ?? -1)) continue
-      this.forward(event, this.routeProfile(event))
+      this.forward(event, profile)
     }
   }
 
@@ -99,12 +122,10 @@ export class DesktopCore {
 
   async request(method: string, params: Fields, timeout: number | undefined, desktop: boolean,
     afterReply: Array<() => void>): Promise<unknown> {
-    this.remember(params)
     const initial = isResume(method) && typeof params.session_id === 'string'
       ? this.hold(canonicalSessionKey(params.session_id, params.profile), afterReply) : undefined
     const send = async (wire: string, prepared: Fields) => {
       if (this.closed) throw new BridgeError('DISCONNECTED', '连接已关闭')
-      this.remember(prepared)
       const profile = canonicalProfile(prepared.profile)
       const key = canonicalSessionKey(prepared.session_id, profile)
       const barrier = isResume(wire) && typeof prepared.session_id === 'string'
@@ -117,6 +138,11 @@ export class DesktopCore {
       if ((isResume(wire) || wire === 'session.create') && isRecord(result) && typeof result.session_id === 'string') {
         if (!this.stream.restore(result, profile)) {
           throw new BridgeError('STALE_SNAPSHOT', '会话已有更新，请重新加载')
+        }
+        // 仅成功结算的快照建立归属；失败/被拒请求不得污染后续事件路由。
+        this.sessionProfiles.set(result.session_id, profile)
+        if (typeof result.replay_epoch === 'string' && result.replay_epoch) {
+          this.replayProfiles.set(result.replay_epoch, { sessionId: result.session_id, profile })
         }
         if (barrier && result.session_id === prepared.session_id && typeof result.replay_epoch === 'string'
           && typeof result.last_sequence === 'number') {
