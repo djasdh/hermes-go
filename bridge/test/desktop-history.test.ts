@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
@@ -66,7 +67,7 @@ function json(res: ServerResponse, body: unknown, status = 200): void {
 }
 
 function makeFakeHermes(body: string): { bin: string; dir: string } {
-  const dir = mkdtempSync('/tmp/opencode/hgo-history-')
+  const dir = mkdtempSync(join(tmpdir(), 'hgo-history-'))
   const bin = join(dir, 'hermes')
   writeFileSync(bin, `#!${process.execPath}\n${body}\n`, 'utf8')
   chmodSync(bin, 0o755)
@@ -391,7 +392,7 @@ test('local 模式：ticket 走 native-http 头部，profile 路由按请求 min
   })
   t.after(() => server.close())
 
-  const pidDir = mkdtempSync('/tmp/opencode/hgo-history-')
+  const pidDir = mkdtempSync(join(tmpdir(), 'hgo-history-'))
   const pidFile = join(pidDir, 'pid')
   t.after(() => rmSync(pidDir, { recursive: true, force: true }))
   const fake = makeFakeHermes(
@@ -520,7 +521,7 @@ test('local 模式：close 取消正在进行的 HTTP 请求并结束 ticket 进
   })
   t.after(() => server.close())
 
-  const dir = mkdtempSync('/tmp/opencode/hgo-history-')
+  const dir = mkdtempSync(join(tmpdir(), 'hgo-history-'))
   const pidFile = join(dir, 'pid')
   const fake = makeFakeHermes(
     fakeTicketServe({
