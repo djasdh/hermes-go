@@ -380,7 +380,7 @@ export class HeadlessRuntimeHost {
           const grant = await provider.attach({
             start,
             recover,
-            timeoutMs: Math.max(1000, timeoutMs),
+            timeoutMs: Math.max(1, timeoutMs),
             profile: params.profile,
           })
           this.attachMeta = { profileId: grant.profile_id, instanceId: grant.instance_id }

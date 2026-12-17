@@ -62,8 +62,7 @@ const MAX_CAPTURED_OUTPUT = 2 * 1024 * 1024
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, Math.max(0, ms))
-    timer.unref?.()
+    setTimeout(resolve, Math.max(0, ms))
   })
 }
 
@@ -175,6 +174,8 @@ function runProcess(
   options: { timeoutMs: number; env?: NodeJS.ProcessEnv; cwd?: string },
 ): Promise<ProcessResult> {
   return new Promise<ProcessResult>((resolve, reject) => {
+    const startedAt = Date.now()
+    const timeoutMs = Math.max(1, Math.floor(options.timeoutMs))
     let child: ReturnType<typeof spawn>
     try {
       child = spawn(bin, args, {
@@ -200,6 +201,9 @@ function runProcess(
       fn()
     }
 
+    // `spawn` can block briefly on Windows; keep the timer anchored to the
+    // caller's deadline instead of starting a fresh full budget after it.
+    const timerDelayMs = Math.max(1, timeoutMs - (Date.now() - startedAt))
     const timer = setTimeout(() => {
       timedOut = true
       try {
@@ -207,7 +211,16 @@ function runProcess(
       } catch {
         // ignore
       }
-    }, options.timeoutMs)
+      // Do not wait for 'close': a wedged child (or a failed kill) must not
+      // extend the caller's attach budget past this deadline.
+      finish(() =>
+        reject(
+          new BridgeError('ATTACH_TIMEOUT', `hermes gateway attach timed out after ${timeoutMs}ms`, {
+            stderr: truncate(stderr),
+          }),
+        ),
+      )
+    }, timerDelayMs)
 
     child.stdout?.setEncoding('utf8')
     child.stderr?.setEncoding('utf8')
@@ -221,16 +234,7 @@ function runProcess(
       finish(() => reject(error))
     })
     child.on('close', (code, signal) => {
-      if (timedOut) {
-        finish(() =>
-          reject(
-            new BridgeError('ATTACH_TIMEOUT', `hermes gateway attach timed out after ${options.timeoutMs}ms`, {
-              stderr: truncate(stderr),
-            }),
-          ),
-        )
-        return
-      }
+      if (timedOut) return
       finish(() => resolve({ code, signal, stdout, stderr }))
     })
   })
@@ -249,12 +253,24 @@ export class LocalCliAttachProvider implements GatewayAttachProvider {
   constructor(private readonly options: LocalCliAttachOptions = {}) {}
 
   async attach(context: AttachContext): Promise<GatewayConnection> {
-    const deadline = Date.now() + Math.max(3000, context.timeoutMs)
+    const budgetMs = Math.max(1, Math.floor(context.timeoutMs))
+    const deadline = Date.now() + budgetMs
+    const remaining = () => Math.max(0, deadline - Date.now())
     let lastError: unknown
 
-    const tryAttach = async (attempt: AttachContext): Promise<GatewayConnection | null> => {
+    const tryAttach = async (
+      attempt: Pick<AttachContext, 'start' | 'recover'>,
+      maxTimeoutMs: number,
+    ): Promise<GatewayConnection | null> => {
+      const timeoutMs = Math.floor(Math.min(maxTimeoutMs, remaining()))
+      if (timeoutMs <= 0) return null
       try {
-        return await this.runAttach(attempt)
+        return await this.runAttach({
+          ...context,
+          ...attempt,
+          profile: context.profile,
+          timeoutMs,
+        })
       } catch (error) {
         lastError = error
         return null
@@ -263,42 +279,51 @@ export class LocalCliAttachProvider implements GatewayAttachProvider {
 
     if (context.start || context.recover) {
       // 1. Already running? This is the common reconnect / warm-process path,
-      // and avoids the slow `--start` wait entirely.
-      const discovered = await tryAttach({
-        ...context,
-        start: false,
-        recover: false,
-        timeoutMs: Math.min(5000, Math.max(1000, deadline - Date.now())),
-      })
+      // and avoids the slow `--start` wait entirely. Keep discovery to a
+      // bounded slice of the caller's budget so a missing owner still leaves
+      // time to start or recover it.
+      const discoveryBudget = Math.min(
+        5000,
+        Math.max(250, Math.floor(budgetMs * 0.2)),
+      )
+      const discovered = await tryAttach({ start: false, recover: false }, discoveryBudget)
       if (discovered) return discovered
 
       // 2. Ask the CLI to start (or recover) an owner, with only part of the
-      // caller's budget; leave the rest for readiness polling.
-      const startBudget = Math.min(15000, Math.max(5000, Math.floor(context.timeoutMs * 0.4)))
-      const started = await tryAttach({ ...context, timeoutMs: startBudget })
-      if (started) return started
+      // caller's budget; leave a slice for readiness polling. Never let the
+      // start budget exceed what remains of the overall deadline.
+      const pollReserve = Math.min(5000, Math.max(0, Math.floor(budgetMs * 0.2)))
+      const configuredStartBudget = Math.min(
+        15000,
+        Math.max(5000, Math.floor(budgetMs * 0.4)),
+      )
+      const startBudget = Math.min(configuredStartBudget, Math.max(0, remaining() - pollReserve))
+      if (startBudget > 0) {
+        const started = await tryAttach(
+          { start: context.start, recover: context.recover },
+          startBudget,
+        )
+        if (started) return started
+      }
 
       // 3. The gateway may already be listening while `attach --start` still
-      // reported `starting`; poll the cheap discovery path.
+      // reported `starting`; poll the cheap discovery path until the shared
+      // deadline. Each poll is bounded by the time actually left.
       let pollDelay = 500
-      while (Date.now() < deadline) {
-        await delay(Math.min(pollDelay, Math.max(0, deadline - Date.now())))
+      while (remaining() > 0) {
+        const wait = Math.min(pollDelay, remaining())
+        if (wait > 0) await delay(wait)
+        const left = remaining()
+        if (left <= 0) break
         pollDelay = Math.min(2000, pollDelay + 500)
-        const polled = await tryAttach({
-          ...context,
-          start: false,
-          recover: false,
-          timeoutMs: Math.min(5000, Math.max(1000, deadline - Date.now())),
-        })
+        const polled = await tryAttach(
+          { start: false, recover: false },
+          Math.min(5000, left),
+        )
         if (polled) return polled
       }
     } else {
-      const connection = await tryAttach({
-        ...context,
-        start: false,
-        recover: false,
-        timeoutMs: Math.max(1000, deadline - Date.now()),
-      })
+      const connection = await tryAttach({ start: false, recover: false }, budgetMs)
       if (connection) return connection
     }
 
@@ -318,7 +343,7 @@ export class LocalCliAttachProvider implements GatewayAttachProvider {
     let result: ProcessResult
     try {
       result = await runProcess(bin, args, {
-        timeoutMs: Math.max(1000, context.timeoutMs) + 5000,
+        timeoutMs: Math.max(1, context.timeoutMs),
         env: this.options.env,
         cwd: this.options.cwd,
       })

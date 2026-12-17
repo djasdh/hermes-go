@@ -79,20 +79,41 @@ ARM64 代码，因此可以在 Windows/macOS/x86_64 Linux 上构建。
 前置：
 
 ```text
-bridge/dist/bridge.cjs
+bridge/src/（`bridge/src/runtime-manifest.ts` 与 `bridge/package.json` 共用 provenance）
+bridge/dist/bridge.cjs + bridge/dist/bridge.meta.json（必须由当前 bridge/src 构建）
 runtime/hermes/locks/hermes-1.0.4/requirements-linux-arm64.txt
 runtime/hermes/locks/hermes-1.0.4/overrides.txt
 uv（交叉安装 aarch64 wheels）
 ```
 
-构建：
+构建（推荐统一入口，先重打 bridge，再确保 runtime 与当前 bridge 一致）：
 
 ```bash
-python runtime/hermes/build_runtime.py --abi arm64-v8a
-# 或复用已解压的 Hermes 源码
-python runtime/hermes/build_runtime.py --abi arm64-v8a \
+python3 tooling/prepare_runtime.py --abi arm64-v8a
+# 或分开执行
+node bridge/scripts/build.mjs
+python3 runtime/hermes/build_runtime.py --abi arm64-v8a
+# 复用已解压的 Hermes 源码
+python3 runtime/hermes/build_runtime.py --abi arm64-v8a \
   --hermes-source /path/to/hermes-agent-1.0.4
 ```
+
+`build_runtime.py` 会直接解析 `bridge/src/runtime-manifest.ts` 和
+`bridge/package.json`（纯 Python，不需要 Node）：`hostVersion`、`runtime`、
+Hermes/shared commit、`nodeMinimumMajor`、`capabilities` 等都从 bridge manifest
+自动读取，包版本或 engines 不一致会明确失败。`bridge/dist/bridge.cjs` 若没有
+`bridge.meta.json` 或与当前 `bridge/src` 摘要不一致会被判定为过期并拒绝使用。
+
+`--reuse-if-current` 只在 `runtime/out/<abi>/build-stamp.json` 证明 builder、
+bridge 源码、bridge 产物、lock 文件和版本全部一致，且 archive/manifest/jniLibs
+完整时才跳过；`tooling/prepare_runtime.py`、`tooling/build-apk.sh` 与 Gradle 的
+`prepareHeadlessRuntime` 任务都走这一路径。缺失 `uv`、bridge 依赖、lock 文件等
+前置条件时会在下载前明确报错，不会静默复用旧的 `runtime/out`。
+
+`runtimeVersion` 形如
+`p0-3-hermes1.0.4-node24.22.1-python3.14.11-host0.2.0`，保留旧版本目录的合法字符
+与语义，同时带上 host 版本；Android 侧旧版本目录仍可识别，不同 host 版本不会再
+写入同一版本目录互相覆盖。
 
 产物：
 
@@ -108,6 +129,13 @@ runtime/out/arm64-v8a/jniLibs/arm64-v8a/libandroid-shmem.so
 Gradle 的 `arm64` flavor 会把 `runtime/out/arm64-v8a/assets` 和
 `runtime/out/arm64-v8a/jniLibs` 加入 APK，并启用
 `useLegacyPackaging=true`，让 PRoot 能从 `nativeLibraryDir` 执行。
+
+`runtime/out`、`bridge/dist` 均在 `.gitignore` 中，不提交仓库。CI 中 APK 任务会先
+`npm ci` 安装 bridge 依赖并准备 `uv`，然后由 `tooling/build-apk.sh` 的 arm64
+preflight 按 bridge/src → bridge/dist → runtime archive + manifest 顺序构建。
+本地直接执行 `flutter build apk --flavor arm64` 时，Gradle 的
+`prepareHeadlessRuntime` 任务执行同一 preflight，因此过期或缺资产会先被修复，
+前置依赖缺失则直接失败。
 
 首次点击启动时：
 

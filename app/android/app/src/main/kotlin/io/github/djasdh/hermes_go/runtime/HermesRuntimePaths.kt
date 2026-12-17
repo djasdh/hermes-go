@@ -1,6 +1,7 @@
 package io.github.djasdh.hermes_go.runtime
 
 import android.content.Context
+import org.json.JSONObject
 import java.io.File
 import java.util.regex.Pattern
 
@@ -58,6 +59,96 @@ data class HermesRuntimePaths(
     fun versionRootfs(version: String): File = File(versionDirectory(version), "rootfs")
 
     fun versionManifest(version: String): File = File(versionDirectory(version), "manifest.json")
+
+    /**
+     * Checks that [version] is a complete, activatable runtime version. Returns
+     * null when it is safe to select, otherwise an explicit failure explaining
+     * why the version must be rejected.
+     */
+    fun selectableVersionFailure(version: String): HermesRuntimeInstaller.Failure? {
+        if (!isSafeVersion(version)) {
+            return HermesRuntimeInstaller.Failure(
+                "RUNTIME_VERSION_INVALID",
+                "Invalid runtime version: $version",
+            )
+        }
+        val directory = File(versions, version)
+        if (!directory.isDirectory) {
+            return HermesRuntimeInstaller.Failure(
+                "RUNTIME_VERSION_NOT_INSTALLED",
+                "Runtime version is not installed: $version",
+            )
+        }
+        val manifestFile = File(directory, "manifest.json")
+        if (!manifestFile.isFile) {
+            return HermesRuntimeInstaller.Failure(
+                "RUNTIME_MANIFEST_MISSING",
+                "Runtime version $version is missing manifest.json",
+            )
+        }
+        val manifestVersion: String
+        try {
+            val json = JSONObject(manifestFile.readText(Charsets.UTF_8))
+            val runtime = json.optString("runtime")
+            if (runtime != "hermes-headless") {
+                return HermesRuntimeInstaller.Failure(
+                    "RUNTIME_MANIFEST_INCOMPATIBLE",
+                    "Runtime version $version has unsupported runtime '$runtime'",
+                )
+            }
+            val abi = json.optString("abi")
+            if (abi != EXPECTED_ABI) {
+                return HermesRuntimeInstaller.Failure(
+                    "RUNTIME_ABI_MISMATCH",
+                    "Runtime version $version targets ABI '$abi', expected '$EXPECTED_ABI'",
+                )
+            }
+            val hostVersion = json.optString("hostVersion")
+            val bridgeVersion = json.optString("bridgeVersion")
+            if (hostVersion.isBlank() || bridgeVersion.isBlank() || hostVersion != bridgeVersion) {
+                return HermesRuntimeInstaller.Failure(
+                    "RUNTIME_HOST_INCOMPATIBLE",
+                    "Runtime version $version has incompatible host metadata",
+                )
+            }
+            manifestVersion = json.optString("runtimeVersion")
+        } catch (error: Exception) {
+            if (error is HermesRuntimeInstaller.Failure) return error
+            return HermesRuntimeInstaller.Failure(
+                "RUNTIME_MANIFEST_INVALID",
+                "Could not read manifest for runtime version $version: ${error.message ?: "invalid JSON"}",
+            )
+        }
+        if (manifestVersion != version) {
+            return HermesRuntimeInstaller.Failure(
+                "RUNTIME_MANIFEST_MISMATCH",
+                "Runtime manifest version '$manifestVersion' does not match directory '$version'",
+            )
+        }
+        val rootfs = File(directory, "rootfs")
+        if (!rootfs.isDirectory) {
+            return HermesRuntimeInstaller.Failure(
+                "RUNTIME_ROOTFS_INCOMPLETE",
+                "Rootfs is missing from runtime version $version",
+            )
+        }
+        val missing = REQUIRED_ROOTFS_FILES.firstOrNull { !File(rootfs, it).isFile }
+        if (missing != null) {
+            return HermesRuntimeInstaller.Failure(
+                "RUNTIME_ROOTFS_INCOMPLETE",
+                "Runtime version $version is incomplete: missing /$missing",
+            )
+        }
+        val nodePresent = File(rootfs, GUEST_NODE.trimStart('/')).isFile ||
+            File(rootfs, "usr/bin/node").isFile
+        if (!nodePresent) {
+            return HermesRuntimeInstaller.Failure(
+                "RUNTIME_ROOTFS_INCOMPLETE",
+                "Runtime version $version is incomplete: missing node binary",
+            )
+        }
+        return null
+    }
 
     /** Atomically selects an already-installed version. */
     fun activateVersion(version: String) {
@@ -117,6 +208,7 @@ data class HermesRuntimePaths(
 
     companion object {
         private val VERSION_PATTERN = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+        private const val EXPECTED_ABI = "arm64-v8a"
 
         fun isSafeVersion(version: String): Boolean = VERSION_PATTERN.matcher(version).matches()
 
@@ -128,6 +220,12 @@ data class HermesRuntimePaths(
         const val GUEST_HERMES = "/opt/hermes-go/bin/hermes"
         const val GUEST_PHONE = "/opt/hermes-go/phone"
         const val PHONE_ARCHIVE = "hermes-phone.zip"
+
+        private val REQUIRED_ROOTFS_FILES = listOf(
+            GUEST_BRIDGE.trimStart('/'),
+            GUEST_HERMES.trimStart('/'),
+            "opt/hermes-go/python/bin/python3.14",
+        )
 
         fun of(context: Context): HermesRuntimePaths {
             val base = File(context.filesDir, "hermes")

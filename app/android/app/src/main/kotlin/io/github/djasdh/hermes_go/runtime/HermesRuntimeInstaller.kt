@@ -42,8 +42,12 @@ class HermesRuntimeInstaller(
         } catch (_: Exception) {
             return false
         }
-        return installedDigest() == manifest.archiveSha256 &&
-            (paths.activeVersion == null || paths.versionManifest(paths.activeVersion!!).isFile)
+        return installedDigest() == manifest.archiveSha256 && activeVersionComplete()
+    }
+
+    private fun activeVersionComplete(): Boolean {
+        val active = paths.activeVersion ?: return true
+        return paths.selectableVersionFailure(active) == null
     }
 
     /** Returns true when this call installed a new rootfs, false when already current. */
@@ -53,9 +57,10 @@ class HermesRuntimeInstaller(
         } catch (error: Exception) {
             throw Failure("RUNTIME_ASSET_MISSING", "The packaged Hermes runtime manifest is missing")
         }
-        if (paths.installed && installedDigest() == manifest.archiveSha256 &&
-            (paths.activeVersion == null || paths.versionManifest(paths.activeVersion!!).isFile)
-        ) return false
+        validateManifest(manifest)
+        if (paths.installed && installedDigest() == manifest.archiveSha256 && activeVersionComplete()) {
+            return false
+        }
         log("installing Hermes runtime ${manifest.runtimeVersion} (${manifest.archiveBytes / 1024 / 1024} MiB)")
         val version = manifest.runtimeVersion
         if (!HermesRuntimePaths.isSafeVersion(version)) {
@@ -69,6 +74,7 @@ class HermesRuntimeInstaller(
         staging.deleteRecursively()
         backup.deleteRecursively()
         staging.mkdirs()
+        var committed = false
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             openAsset("runtime/${manifest.archive}").use { source ->
@@ -78,6 +84,12 @@ class HermesRuntimeInstaller(
                     TarArchiveInputStream(xz).use { tar ->
                         extract(tar, stagedRootfs, manifest.archiveBytes, counted, progress)
                     }
+                }
+                if (counted.bytesRead != manifest.archiveBytes) {
+                    throw Failure(
+                        "RUNTIME_ARCHIVE_SIZE_MISMATCH",
+                        "Runtime archive size mismatch (wanted ${manifest.archiveBytes}, got ${counted.bytesRead})",
+                    )
                 }
             }
             val actualDigest = digest.digest().joinToString("") { "%02x".format(it) }
@@ -113,6 +125,7 @@ class HermesRuntimeInstaller(
                 if (backup.exists()) backup.renameTo(versionDirectory)
                 throw Failure("RUNTIME_COMMIT_FAILED", "Could not move the extracted runtime into place")
             }
+            committed = true
             // The old pointer remains active until the complete version has
             // been extracted, checked and committed. A failed activation can
             // therefore keep the previous working runtime. If this is the
@@ -120,8 +133,8 @@ class HermesRuntimeInstaller(
             try {
                 paths.activateVersion(version)
             } catch (error: Exception) {
-                versionDirectory.deleteRecursively()
-                restoreBackup(versionDirectory, backup)
+                rollbackCommittedVersion(versionDirectory, backup)
+                committed = false
                 throw Failure("RUNTIME_ACTIVATION_FAILED", error.message ?: "Could not activate Hermes runtime")
             }
             writeInstalledDigest(manifest)
@@ -130,12 +143,12 @@ class HermesRuntimeInstaller(
             return true
         } catch (error: Failure) {
             staging.deleteRecursively()
-            restoreBackup(versionDirectory, backup)
+            if (committed) rollbackCommittedVersion(versionDirectory, backup) else restoreBackup(versionDirectory, backup)
             restoreActivation(previousVersion)
             throw error
         } catch (error: Exception) {
             staging.deleteRecursively()
-            restoreBackup(versionDirectory, backup)
+            if (committed) rollbackCommittedVersion(versionDirectory, backup) else restoreBackup(versionDirectory, backup)
             restoreActivation(previousVersion)
             throw Failure("RUNTIME_INSTALL_FAILED", error.message ?: "Could not install the Hermes runtime")
         }
@@ -170,6 +183,12 @@ class HermesRuntimeInstaller(
                     target.parentFile?.mkdirs()
                     Files.deleteIfExists(target.toPath())
                     val link = File(root, entry.linkName.removePrefix("./").trimStart('/'))
+                    if (!link.canonicalPath.startsWith(rootPrefix)) {
+                        throw Failure(
+                            "RUNTIME_ARCHIVE_UNSAFE",
+                            "Runtime archive contains an unsafe hard-link target: ${entry.linkName}",
+                        )
+                    }
                     try {
                         Files.createLink(target.toPath(), link.toPath())
                     } catch (_: Exception) {
@@ -240,6 +259,48 @@ class HermesRuntimeInstaller(
                 .toString(2),
             Charsets.UTF_8,
         )
+    }
+
+    private fun validateManifest(manifest: HermesRuntimeManifest) {
+        if (manifest.runtime != "hermes-headless") {
+            throw Failure("RUNTIME_MANIFEST_INVALID", "Unsupported Hermes runtime: ${manifest.runtime}")
+        }
+        if (manifest.hostVersion.isBlank() || manifest.bridgeVersion.isBlank() ||
+            manifest.hostVersion != manifest.bridgeVersion
+        ) {
+            throw Failure("RUNTIME_MANIFEST_INVALID", "Headless host and bridge versions do not match")
+        }
+        if (manifest.abi != "arm64-v8a") {
+            throw Failure("RUNTIME_ABI_MISMATCH", "Unsupported Hermes runtime ABI: ${manifest.abi}")
+        }
+        if (!HermesRuntimePaths.isSafeVersion(manifest.runtimeVersion)) {
+            throw Failure("RUNTIME_MANIFEST_INVALID", "Runtime version contains unsafe characters: ${manifest.runtimeVersion}")
+        }
+        if (!Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.tar\\.xz").matches(manifest.archive)) {
+            throw Failure("RUNTIME_MANIFEST_INVALID", "Runtime archive name is unsafe: ${manifest.archive}")
+        }
+        if (manifest.archiveBytes <= 0 || manifest.archiveBytes > MAX_ARCHIVE_BYTES) {
+            throw Failure("RUNTIME_MANIFEST_INVALID", "Runtime archive size is outside the allowed range")
+        }
+        if (manifest.uncompressedBytes <= 0 || manifest.uncompressedBytes > MAX_UNCOMPRESSED_BYTES) {
+            throw Failure("RUNTIME_MANIFEST_INVALID", "Runtime uncompressed size is outside the allowed range")
+        }
+        if (!Regex("[0-9a-fA-F]{64}").matches(manifest.archiveSha256)) {
+            throw Failure("RUNTIME_MANIFEST_INVALID", "Runtime archiveSha256 is invalid")
+        }
+        if (manifest.nodeMinimumMajor <= 0) {
+            throw Failure("RUNTIME_MANIFEST_INVALID", "Runtime Node minimum major is invalid")
+        }
+    }
+
+    companion object {
+        private const val MAX_ARCHIVE_BYTES = 512L * 1024L * 1024L
+        private const val MAX_UNCOMPRESSED_BYTES = 2L * 1024L * 1024L * 1024L
+    }
+
+    private fun rollbackCommittedVersion(versionDirectory: File, backup: File) {
+        versionDirectory.deleteRecursively()
+        if (backup.exists()) backup.renameTo(versionDirectory)
     }
 
     private fun restoreBackup(versionDirectory: File, backup: File) {

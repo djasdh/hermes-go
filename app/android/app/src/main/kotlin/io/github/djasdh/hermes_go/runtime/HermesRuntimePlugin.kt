@@ -60,7 +60,11 @@ class HermesRuntimePlugin :
                 }
                 controller.selectRuntime(version).fold(
                     onSuccess = result::success,
-                    onFailure = { error -> result.error("RUNTIME_SWITCH_FAILED", error.message, null) },
+                    onFailure = { error ->
+                        val code = (error as? HermesRuntimeInstaller.Failure)?.code
+                            ?: "RUNTIME_SWITCH_FAILED"
+                        result.error(code, error.message, null)
+                    },
                 )
             }
             "respondInteraction" -> controller.notifications.answer(call.arguments.fields()) { result.success(it) }
@@ -70,8 +74,9 @@ class HermesRuntimePlugin :
                 result.success(true)
             }
             "install" -> {
-                HermesRuntimeService.start(appContext)
-                HermesRuntimeController.get(appContext).install()
+                // Install is deliberately separate from start. This avoids
+                // racing a newly started process with an archive replacement.
+                controller.install()
                 result.success(true)
             }
             "stop" -> {

@@ -77,6 +77,22 @@ npm run build     # only bundles dist/bridge.cjs
 
 Requires Node.js >= 24 (same major as the DSH Go PRoot runtime).
 
+`scripts/build.mjs` bundles the current `src/` into `dist/bridge.cjs` and writes
+`dist/bridge.meta.json` with the SHA-256 of `bridge/src` + `package.json` inputs
+and of the bundle itself. Both files are gitignored. `runtime/hermes/build_runtime.py`
+verifies this proof and refuses a stale or unverified bundle; the ARM64 APK
+preflight (`tooling/prepare_runtime.py`, called by `tooling/build-apk.sh` and the
+Gradle `prepareHeadlessRuntime` task) always rebuilds the bundle first, then
+regenerates `runtime/out` unless its build stamp proves it already matches the
+current bridge source, bundle, builder and lock files.
+
+`src/runtime-manifest.ts` (`HEADLESS_RUNTIME_MANIFEST`) is the single source of
+truth for `hostVersion`, upstream Hermes/shared commits, Node minimum major and
+capabilities; `bridge/package.json` must agree on version and `engines.node`.
+The runtime builder reads these directly in Python (without Node), so do not
+hand-copy them into the builder. `runtimeVersion` includes `-host<hostVersion>`
+so two host versions never share an installed runtime directory.
+
 ## Protocol (JSON Lines on stdin/stdout)
 
 Rules:

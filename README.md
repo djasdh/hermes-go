@@ -21,6 +21,17 @@ tooling/build-apk.sh --debug -f arm64
 
 `-f x64` 用于 x86_64 模拟器，`-f all` 构建两个 ABI。产物在 `app/build/app/outputs/flutter-apk/`。`tooling/dev-run.sh` 用于 ARM64 真机覆盖安装和热重载。未配置 `app/android/key.properties` 时，本地 release 构建使用调试签名。
 
+## 界面：R-01 宠物 Agent
+
+主界面由三个标签组成：**R-01**（宠物首页）、**对话**（Hermes 聊天）、**手机**（手机操控面板），底部是悬浮玻璃 Dock。
+
+- R-01 是用《明日方舟》特别映像 [莱茵生命_访问] 的视觉语言设计的软体宠物 Agent：眼睛会跟着手指 / 鼠标移动，会眨眼、变形（弧线、＞＜、∞ 标志里的 + 与 −），被摸、被戳、被拖动都有对应物理与触觉反馈。
+- 首页输入条先处理宠物自己的小把戏（展示眼睛、换配色、晚安……），其余任务通过 `promptRelay` 直接送进「对话」标签；对话忙碌时宠物进入「思考」环境态。
+- 默认配色为新增的 `AppAccent.rhine`（莱茵橙），其余预设仍可在首页右上角 `⋯` 面板里切换；系统暗色即「机密形态」。
+- Android 自适应图标（背景 / 前景 / 单色主题图标）、Android 12+ 启动屏与通知小图标都换成了 R-01 的向量资源。
+
+详见 [docs/design/pet-agent.md](docs/design/pet-agent.md)。
+
 ## 边界
 
 - `app/lib/phone/` 定义任务状态和原生通道契约，`app/lib/ui/phone/` 负责设置和权限入口。`hermes/phone` 发送请求，`hermes/phone/events` 推送状态。状态版本号避免旧查询覆盖新任务，停止操作绑定具体任务 ID。

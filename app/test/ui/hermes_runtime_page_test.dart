@@ -10,6 +10,80 @@ import 'package:hermes_go/ui/hermes/hermes_runtime_page.dart';
 class _FakeRuntimeClient extends HermesRuntimeClient {
   final _events = StreamController<Map<Object?, Object?>>.broadcast();
   final calls = <({String method, Map<String, Object?> params})>[];
+  final lifecycleCalls = <String>[];
+
+  HermesRuntimeStatus runtimeStatus = const HermesRuntimeStatus(
+    phase: HermesRuntimePhase.stopped,
+    runtimeVersion: '2.0.0',
+    runtimeHostVersion: '1.0.0',
+  );
+  List<Map<Object?, Object?>> runtimeVersions = [
+    {
+      'id': '1.0.0',
+      'runtimeVersion': '1.0.0',
+      'hostVersion': '1.0.0',
+      'hermesVersion': '0.9.0',
+      'nodeVersion': '24.0.0',
+      'abi': 'arm64-v8a',
+      'active': false,
+    },
+    {
+      'id': '2.0.0',
+      'runtimeVersion': '2.0.0',
+      'hostVersion': '1.0.0',
+      'hermesVersion': '1.0.0',
+      'nodeVersion': '24.0.0',
+      'abi': 'arm64-v8a',
+      'active': true,
+    },
+  ];
+
+  @override
+  Future<HermesRuntimeStatus> status() async => runtimeStatus;
+
+  @override
+  Future<List<Map<Object?, Object?>>> runtimes() async => runtimeVersions;
+
+  @override
+  Future<void> install() async {
+    lifecycleCalls.add('install');
+    runtimeStatus = const HermesRuntimeStatus(phase: HermesRuntimePhase.installing, installProgress: 20);
+  }
+
+  @override
+  Future<void> start() async {
+    lifecycleCalls.add('start');
+    runtimeStatus = HermesRuntimeStatus(
+      phase: HermesRuntimePhase.running,
+      connection: 'connected',
+      runtimeVersion: runtimeStatus.runtimeVersion,
+      runtimeHostVersion: runtimeStatus.runtimeHostVersion,
+    );
+  }
+
+  @override
+  Future<void> stop() async {
+    lifecycleCalls.add('stop');
+    runtimeStatus = HermesRuntimeStatus(
+      phase: HermesRuntimePhase.stopped,
+      runtimeVersion: runtimeStatus.runtimeVersion,
+      runtimeHostVersion: runtimeStatus.runtimeHostVersion,
+    );
+  }
+
+  @override
+  Future<Map<Object?, Object?>> selectRuntime(String version) async {
+    lifecycleCalls.add('select:$version');
+    runtimeStatus = HermesRuntimeStatus(
+      phase: HermesRuntimePhase.stopped,
+      runtimeVersion: version,
+      runtimeHostVersion: runtimeStatus.runtimeHostVersion,
+    );
+    runtimeVersions = [
+      for (final row in runtimeVersions) {...row, 'active': row['id'] == version},
+    ];
+    return {'active': version, 'versions': runtimeVersions};
+  }
 
   @override
   Stream<Map<Object?, Object?>> get events => _events.stream;
@@ -188,6 +262,27 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
     }
   }
 
+  void emitStatus(HermesRuntimeStatus status) {
+    _events.add({'type': 'status', 'status': {
+      'phase': switch (status.phase) {
+        HermesRuntimePhase.notInstalled => 'notInstalled',
+        HermesRuntimePhase.installing => 'installing',
+        HermesRuntimePhase.starting => 'starting',
+        HermesRuntimePhase.running => 'running',
+        HermesRuntimePhase.stopping => 'stopping',
+        HermesRuntimePhase.stopped => 'stopped',
+        HermesRuntimePhase.error => 'error',
+      },
+      'bridgeReady': status.bridgeReady,
+      'connection': status.connection,
+      'error': status.error,
+      'errorCode': status.errorCode,
+      'installProgress': status.installProgress,
+      'runtimeVersion': status.runtimeVersion,
+      'runtimeHostVersion': status.runtimeHostVersion,
+    }});
+  }
+
   Future<void> close() => _events.close();
 }
 
@@ -200,7 +295,7 @@ Future<HermesRuntimeApi> _pumpPanel(WidgetTester tester, _FakeRuntimeClient clie
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
-        body: HermesRuntimePanel(api: api, sessionId: sessionId),
+        body: HermesRuntimePanel(api: api, sessionId: sessionId, runtimeClient: client),
       ),
     ),
   );
@@ -450,5 +545,70 @@ void main() {
     await _scrollTo(tester, find.text('当前没有活动会话，先发送一条消息后可使用会话级操作（分支、检查点、子代理）。'));
     expect(find.textContaining('当前没有活动会话'), findsOneWidget);
     expect(client.calls.where((c) => c.method.startsWith('rollback.') || c.method.startsWith('subagent.')), isEmpty);
+  });
+
+  testWidgets('runtime section lists versions and drives install/start/stop/select', (tester) async {
+    final client = _FakeRuntimeClient();
+    addTearDown(client.close);
+    await _pumpPanel(tester, client);
+
+    expect(find.text('运行时状态'), findsOneWidget);
+    expect(find.text('2.0.0'), findsWidgets);
+    expect(find.text('2 个'), findsOneWidget);
+    expect(find.text('当前'), findsWidgets);
+    expect(find.textContaining('Hermes 1.0.0'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(OutlinedButton, '安装 / 更新'));
+    await tester.pumpAndSettle();
+    expect(client.lifecycleCalls, ['install']);
+    expect(find.text('正在安装'), findsWidgets);
+    expect(find.textContaining('安装进度 20%'), findsOneWidget);
+
+    client.runtimeStatus = HermesRuntimeStatus(
+      phase: HermesRuntimePhase.stopped,
+      runtimeVersion: client.runtimeStatus.runtimeVersion,
+      runtimeHostVersion: client.runtimeStatus.runtimeHostVersion,
+    );
+    client.emitStatus(client.runtimeStatus);
+    await tester.pumpAndSettle();
+    expect(find.text('已停止'), findsWidgets);
+
+    await tester.tap(find.widgetWithText(OutlinedButton, '启动'));
+    await tester.pumpAndSettle();
+    expect(client.lifecycleCalls, ['install', 'start']);
+    expect(find.textContaining('运行中'), findsWidgets);
+    expect(find.text('切换版本前请先停止运行时。'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, '切换'), findsNWidgets(1));
+    await tester.tap(find.widgetWithText(TextButton, '切换'));
+    await tester.pumpAndSettle();
+    expect(client.lifecycleCalls, ['install', 'start']);
+
+    await tester.tap(find.widgetWithText(OutlinedButton, '停止'));
+    await tester.pumpAndSettle();
+    expect(client.lifecycleCalls, ['install', 'start', 'stop']);
+
+    await tester.tap(find.widgetWithText(TextButton, '切换'));
+    await tester.pumpAndSettle();
+    expect(client.lifecycleCalls, ['install', 'start', 'stop', 'select:1.0.0']);
+    expect(find.text('切换版本前请先停止运行时。'), findsNothing);
+    expect(find.text('1.0.0'), findsWidgets);
+    await _clearSnack(tester);
+  });
+
+  testWidgets('runtime section displays action and status errors', (tester) async {
+    final client = _FakeRuntimeClient();
+    addTearDown(client.close);
+    await _pumpPanel(tester, client);
+
+    client.runtimeStatus = const HermesRuntimeStatus(
+      phase: HermesRuntimePhase.error,
+      runtimeVersion: '2.0.0',
+      error: 'Hermes bridge exited with code 1',
+      errorCode: 'BRIDGE_EXITED',
+    );
+    client.emitStatus(client.runtimeStatus);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('运行时进程意外退出 (BRIDGE_EXITED)'), findsOneWidget);
+    expect(find.text('运行出错'), findsWidgets);
   });
 }

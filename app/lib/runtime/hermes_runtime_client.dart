@@ -37,6 +37,7 @@ class HermesRuntimeStatus {
     this.profileId,
     this.instanceId,
     this.error,
+    this.errorCode,
     this.installProgress,
     this.runtimeVersion,
     this.runtimeHostVersion,
@@ -52,6 +53,9 @@ class HermesRuntimeStatus {
   final String? profileId;
   final String? instanceId;
   final String? error;
+
+  /// Stable machine-readable failure code such as `RUNTIME_INSTALL_FAILED`.
+  final String? errorCode;
   final int? installProgress;
   final String? runtimeVersion;
   final String? runtimeHostVersion;
@@ -60,6 +64,11 @@ class HermesRuntimeStatus {
   bool get installed => phase != HermesRuntimePhase.notInstalled && phase != HermesRuntimePhase.installing;
 
   bool get running => phase == HermesRuntimePhase.running;
+
+  bool get transitioning =>
+      phase == HermesRuntimePhase.installing ||
+      phase == HermesRuntimePhase.starting ||
+      phase == HermesRuntimePhase.stopping;
 
   factory HermesRuntimeStatus.fromMap(Map<Object?, Object?> map) {
     String? text(Object? value) => value is String && value.trim().isNotEmpty ? value : null;
@@ -73,6 +82,7 @@ class HermesRuntimeStatus {
       profileId: text(map['profileId']),
       instanceId: text(map['instanceId']),
       error: text(map['error']),
+      errorCode: text(map['errorCode']),
       installProgress: number(map['installProgress']),
       runtimeVersion: text(map['runtimeVersion']),
       runtimeHostVersion: text(map['runtimeHostVersion']),
@@ -182,13 +192,17 @@ class HermesRuntimeClient {
   }
 
   Future<List<String>> logs({int limit = 100}) async {
-    final value = await _methods.invokeMethod<Object?>('getLogs', {'limit': limit});
-    return value is List
-        ? [
-            for (final line in value)
-              if (line is String) line,
-          ]
-        : const [];
+    try {
+      final value = await _methods.invokeMethod<Object?>('getLogs', {'limit': limit});
+      return value is List
+          ? [
+              for (final line in value)
+                if (line is String) line,
+            ]
+          : const [];
+    } on PlatformException catch (error) {
+      throw HermesRuntimeException(error.code, error.message, error.details);
+    }
   }
 
   Future<Map<Object?, Object?>> connectionConfig() async {

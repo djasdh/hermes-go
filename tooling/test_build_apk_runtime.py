@@ -14,6 +14,34 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def find_bash():
+    override = os.environ.get("HERMES_TEST_BASH")
+    if override:
+        return override
+    if os.name == "nt":
+        candidates = []
+        git = shutil.which("git")
+        if git:
+            git_root = Path(git).resolve().parent.parent
+            candidates += [str(git_root / "bin/bash.exe"), str(git_root / "usr/bin/bash.exe")]
+        for env in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            base = os.environ.get(env)
+            if not base:
+                continue
+            candidates += [
+                str(Path(base) / "Git/bin/bash.exe"),
+                str(Path(base) / "Git/usr/bin/bash.exe"),
+                str(Path(base) / "Programs/Git/bin/bash.exe"),
+            ]
+        candidates.append(r"C:\Program Files\Git\bin\bash.exe")
+        for candidate in candidates:
+            if Path(candidate).is_file():
+                return candidate
+    return shutil.which("bash") or "bash"
+
+
 FLUTTER = f"#!{sys.executable}\n" + r'''import json, os, pathlib, sys
 args = sys.argv[1:]
 with open(os.environ['BUILD_APK_TEST_CALLS'], 'a') as out:
@@ -46,8 +74,19 @@ class BuildApkRuntimeTest(unittest.TestCase):
         (self.root / "app").mkdir()
         for name in ("build-apk.sh", "build_number.py"):
             shutil.copy2(ROOT / "tooling" / name, self.root / "tooling" / name)
+        prepare = self.root / "tooling/prepare_runtime.py"
+        prepare.write_text(
+            "#!" + sys.executable + "\n" + r'''import json, os, sys
+with open(os.environ['BUILD_APK_TEST_PREPARE_CALLS'], 'a') as out:
+    out.write(json.dumps(sys.argv[1:]) + '\n')
+sys.exit(int(os.environ.get('BUILD_APK_TEST_PREPARE_EXIT', '0')))
+''',
+            encoding="utf-8",
+        )
+        prepare.chmod(0o755)
         (self.root / "app/pubspec.yaml").write_text("version: 2.3.4+1\n", encoding="utf-8")
         self.calls_file = self.root / "flutter-calls.jsonl"
+        self.prepare_file = self.root / "prepare-calls.jsonl"
         tools = self.root / "bin"
         tools.mkdir()
         flutter = tools / "flutter"
@@ -57,23 +96,40 @@ class BuildApkRuntimeTest(unittest.TestCase):
         aapt.write_text(AAPT2, encoding="utf-8")
         aapt.chmod(0o755)
         self.tools = tools
+        self.bash = find_bash()
         self.env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"],
-                        BUILD_APK_TEST_CALLS=str(self.calls_file))
-        for name in ("BUILD_APK_TEST_FLUTTER_EXIT", "BUILD_APK_TEST_AAPT2_NAME", "BUILD_APK_TEST_AAPT2_CODE"):
+                        BUILD_APK_TEST_CALLS=str(self.calls_file),
+                        BUILD_APK_TEST_PREPARE_CALLS=str(self.prepare_file))
+        for name in ("BUILD_APK_TEST_FLUTTER_EXIT", "BUILD_APK_TEST_AAPT2_NAME", "BUILD_APK_TEST_AAPT2_CODE",
+                     "BUILD_APK_TEST_PREPARE_EXIT"):
             self.env.pop(name, None)
 
     def run_script(self, *args, keep_daemon=True, env=None):
         self.calls_file.unlink(missing_ok=True)
-        command = ["bash", str(self.root / "tooling/build-apk.sh")]
+        self.prepare_file.unlink(missing_ok=True)
+        command = [self.bash, str(self.root / "tooling/build-apk.sh")]
         if keep_daemon:
             command.append("--keep-daemon")
         command.extend(args)
-        return subprocess.run(command, env=env or self.env, capture_output=True, text=True, timeout=15)
+        return subprocess.run(
+            command,
+            env=env or self.env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
 
     def calls(self):
         if not self.calls_file.exists():
             return []
-        return [json.loads(line) for line in self.calls_file.read_text().splitlines()]
+        return [json.loads(line) for line in self.calls_file.read_text(encoding="utf-8").splitlines()]
+
+    def prepare_calls(self):
+        if not self.prepare_file.exists():
+            return []
+        return [json.loads(line) for line in self.prepare_file.read_text(encoding="utf-8").splitlines()]
 
     def assert_contains_option(self, args, flag, value):
         self.assertIn(flag, args)
@@ -201,6 +257,40 @@ class BuildApkRuntimeTest(unittest.TestCase):
         for option in ("--beta", "--side", "--run", "--no-star", "--no-companion"):
             with self.subTest(option=option):
                 self.assert_blocked(self.run_script(option), "unknown option")
+
+    def test_arm64_preflight_builds_bridge_and_runtime_before_flutter(self):
+        result = self.run_script("-n", "10251234")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.prepare_calls(), [["--abi", "arm64-v8a"]])
+        self.assertEqual(len(self.calls()), 1)
+        self.assertIn("preparing headless runtime", result.stdout)
+
+        x64 = self.run_script("-f", "x64", "-n", "10251234")
+        self.assertEqual(x64.returncode, 0, x64.stderr)
+        self.assertEqual(self.prepare_calls(), [])
+        self.assertEqual(len(self.calls()), 1)
+
+        both = self.run_script("-f", "all", "-n", "10251234")
+        self.assertEqual(both.returncode, 0, both.stderr)
+        self.assertEqual(self.prepare_calls(), [["--abi", "arm64-v8a"]])
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_arm64_preflight_failure_stops_before_flutter(self):
+        result = self.run_script("-n", "10251234",
+                                 env=dict(self.env, BUILD_APK_TEST_PREPARE_EXIT="17"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("headless runtime preparation failed", result.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.prepare_calls(), [["--abi", "arm64-v8a"]])
+
+    def test_dry_run_prints_runtime_preflight_for_arm64_only(self):
+        result = self.run_script("--dry-run", "-f", "all", "-n", "10251234", keep_daemon=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("prepare_runtime.py", result.stdout)
+        self.assertEqual(self.prepare_calls(), [])
+        result = self.run_script("--dry-run", "-f", "x64", "-n", "10251234", keep_daemon=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("prepare_runtime.py", result.stdout)
 
     def test_exit_cleanup_stops_gradle_daemon_unless_kept(self):
         android = self.root / "app/android"

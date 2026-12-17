@@ -46,6 +46,9 @@ class L10nZh extends L10n {
   String get phoneAccentMist => '雾蓝';
 
   @override
+  String get phoneAccentRhine => '莱茵橙';
+
+  @override
   String get phoneAccentTurquoise => '松石';
 
   @override
