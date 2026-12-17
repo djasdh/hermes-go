@@ -8,7 +8,18 @@
  * HTTP 建连、会话配置（`hermes_delegate` 工具与输入转录）、持久化和桌面接线不在这里处理。
  */
 
+import {
+  REALTIME_DELEGATE_DESCRIPTION,
+  REALTIME_DELEGATE_REQUEST_DESCRIPTION,
+  REALTIME_SESSION_INSTRUCTIONS,
+} from './live-openai.ts'
+
 type JsonObject = Record<string, unknown>
+
+export interface OpenAIRealtimeWireOptions {
+  dialect?: 'openai' | 'aliyun'
+  voice?: string
+}
 
 interface InputItem {
   ignored: boolean
@@ -69,8 +80,12 @@ export class OpenAIRealtimeWire {
   private readonly receive: (frame: string) => void
   private readonly epoch = Date.now()
 
+  private readonly dialect: 'openai' | 'aliyun'
+  private readonly voice: string
+
   private history: unknown = []
   private started = false
+  private updateSent = false
 
   /** 当前默认对话里正在生成的响应（用于需要时先发 response.cancel）。 */
   private activeResponse: { id: string | null } | null = null
@@ -98,9 +113,11 @@ export class OpenAIRealtimeWire {
   private readonly callsById = new Map<string, PendingCall>()
   private latestCallId: string | null = null
 
-  constructor(send: (frame: string) => void, receive: (frame: string) => void) {
+  constructor(send: (frame: string) => void, receive: (frame: string) => void, options: OpenAIRealtimeWireOptions = {}) {
     this.send = send
     this.receive = receive
+    this.dialect = options.dialect ?? 'openai'
+    this.voice = options.voice ?? 'Tina'
   }
 
   /** 建连前调用；只记录历史，等标准 `session.created` 时再写入会话。 */
@@ -145,6 +162,10 @@ export class OpenAIRealtimeWire {
     switch (type) {
       case 'session.created':
         this.handleSessionCreated(event)
+        return
+
+      case 'session.updated':
+        this.handleSessionUpdated(event)
         return
 
       case 'input_audio_buffer.speech_started':
@@ -227,12 +248,66 @@ export class OpenAIRealtimeWire {
   }
 
   private handleSessionCreated(event: JsonObject): void {
+    if (this.started || this.updateSent) {
+      return
+    }
+
+    if (this.dialect === 'aliyun') {
+      // 百炼 WebRTC 的 SDP 交换不携带会话配置，必须在 DataChannel 上先发
+      // session.update，收到 session.updated 后再开始历史、问候与朗读。
+      this.updateSent = true
+      this.sendEvent(this.aliyunSessionUpdate())
+      return
+    }
+
+    const session = isObject(event.session) ? event.session : null
+    this.startSession(stringOf(session?.id))
+  }
+
+  private handleSessionUpdated(event: JsonObject): void {
+    if (this.dialect !== 'aliyun' || this.started) {
+      return
+    }
+
+    const session = isObject(event.session) ? event.session : null
+    this.startSession(stringOf(session?.id))
+  }
+
+  private aliyunSessionUpdate(): JsonObject {
+    return {
+      type: 'session.update',
+      session: {
+        modalities: ['text', 'audio'],
+        voice: this.voice,
+        instructions: REALTIME_SESSION_INSTRUCTIONS,
+        input_audio_transcription: { model: 'qwen3-asr-flash-realtime' },
+        turn_detection: { type: 'server_vad' },
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'hermes_delegate',
+              description: REALTIME_DELEGATE_DESCRIPTION,
+              parameters: {
+                type: 'object',
+                properties: {
+                  request: { type: 'string', description: REALTIME_DELEGATE_REQUEST_DESCRIPTION }
+                },
+                required: ['request']
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+
+  private startSession(sessionId: string): void {
     if (this.started) {
       return
     }
 
     this.started = true
-
     const history = Array.isArray(this.history)
       ? this.history
       : isObject(this.history) && Array.isArray(this.history.messages)
@@ -245,8 +320,6 @@ export class OpenAIRealtimeWire {
       }
     }
 
-    const session = isObject(event.session) ? event.session : null
-    const sessionId = stringOf(session?.id)
     this.receiveEvent({
       type: 'session.started',
       ...(sessionId ? { session: { id: sessionId } } : {})
@@ -350,7 +423,8 @@ export class OpenAIRealtimeWire {
       return
     }
 
-    const delta = stringOf(event.delta)
+    const wireDelta = stringOf(event.delta)
+    const delta = wireDelta || (typeof event.text === 'string' ? missingSuffix(item.text, event.text) : '')
 
     if (delta) {
       this.emitInputFragment(id, item, delta)

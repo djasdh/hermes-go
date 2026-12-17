@@ -11,9 +11,12 @@
 
 ## 语音提供商设置
 
-Live 设置页可选择默认的 Hermes Gateway（GPT-Live），或自定义 OpenAI 兼容 Realtime WebRTC 服务。自定义模式保存 API 前缀地址（例如 `https://api.openai.com/v1`，本机地址可用 `http://127.0.0.1:端口/v1`）、模型、音色和 API Key；保存后下一通通话生效。地址必须为 HTTPS 或本机 HTTP，页面不回显已保存的 Key。设置保存在 Node 数据目录的 `live-settings.json`（0600），网关探活、通话事件、界面状态与日志都不携带 Key。修改地址时若未输入新 Key，会自动清除旧 Key，避免凭据被发送到新端点。
+Live 设置页提供三个独立语音服务：默认的 Hermes Gateway（GPT-Live）、OpenAI 兼容（`openai`）与阿里云百炼（`aliyun`）。自定义提供商保存 API 前缀地址（例如 `https://api.openai.com/v1`，本机地址可用 `http://127.0.0.1:端口/v1`）、模型、音色和 API Key；保存后下一通通话生效。页面切换提供商时预填该服务的地址、模型和音色默认值。地址必须为 HTTPS 或本机 HTTP，页面不回显已保存的 Key。设置保存在 Node 数据目录的 `live-settings.json`（0600），网关探活、通话事件、界面状态与日志都不携带 Key。修改地址或切换自定义提供商时若未输入新 Key，会自动清除旧 Key，避免凭据被发送到新服务。旧版本保存的 `provider=openai` 百炼地址在读取时自动迁移为 `provider=aliyun`，保留地址、密钥与自定义字段；新写入不再按主机猜测提供商。
 
-自定义端点由 Node 直接发起标准 Realtime WebRTC 协商（`POST <baseUrl>/realtime/calls`），通话经标准 Realtime 事件与官方会话的 GPT-Live 事件做本机转换；业务委托、历史、朗读和 Desktop 状态仍走现有同一套 `DesktopLive`/`DesktopRuntime` 链条，不经过 Hermes Gateway 的 `/api/audio/voice-live/*`。官方会话所需工具调用由兼容适配层映射为标准 Realtime 工具调用，不向端点发送 GPT-Live 私有事件。
+自定义端点由 Node 直接发起 Realtime WebRTC 协商，通话经标准 Realtime 事件与官方会话的 GPT-Live 事件做本机转换；业务委托、历史、朗读和 Desktop 状态仍走现有同一套 `DesktopLive`/`DesktopRuntime` 链条，不经过 Hermes Gateway 的 `/api/audio/voice-live/*`。官方会话所需工具调用由兼容适配层映射为标准 Realtime 工具调用，不向端点发送 GPT-Live 私有事件。
+
+- OpenAI 兼容提供商调用 `POST <baseUrl>/realtime/calls`（typed multipart：SDP + session JSON）。
+- 阿里云百炼提供商使用原始 SDP 协商 `POST <origin>/api/v1/webrtc/realtime?model=<model>`（原始 `application/sdp`）；页面可填写百炼业务空间或公共 `compatible-mode/v1` 地址，默认模型 `qwen3.8-omni-flash-realtime`、默认音色 `Tina`。WebRTC 的会话配置由 DataChannel 在 `session.created` 后发送 `session.update`，收到 `session.updated` 才注入历史并开始朗读；事件使用服务端创建的 `txt` 通道收发，输入转录兼容 `text` + `stash` 格式。
 
 ## Bridge v2
 
@@ -25,4 +28,4 @@ Live 设置页可选择默认的 Hermes Gateway（GPT-Live），或自定义 Ope
 
 ## 验证
 
-在 `bridge/` 执行 `npm test`。`test/desktop-live.test.ts` 通过本地 HTTP、WebSocket 与合成媒体回执验证委托、回复与资源释放。设备验收还需检查系统默认助理唤起、权限请求、音轨和实际听感。升级已有安装时，若手动选择的旧运行时没有 `desktop-live` 能力，需要停止运行时并安装 APK 自带版本。
+在 `bridge/` 执行 `npm test`。`test/desktop-live.test.ts` 通过本地 HTTP、WebSocket 与合成媒体回执验证委托、回复与资源释放；`test/live-openai*.test.ts` 覆盖标准 OpenAI 与百炼方言的协商、事件翻译和设置映射。设备验收还需检查系统默认助理唤起、权限请求、音轨和实际听感。宿主通过 `bridge/runtime.json` 的 `desktop-live-settings` 能力声明 Live 设置接口；启动时若已选版本缺少 APK 声明的能力，会自动安装并启用内置版本，旧版本目录保留用于失败回滚，运行时页也不允许切回缺少该能力的旧版本。

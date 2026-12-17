@@ -3,11 +3,12 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net'
 import { test, type TestContext } from 'node:test'
 
-import { openAIRealtimeHttp } from '../src/live-openai.ts'
+import { openAIRealtimeHttp, realtimeTarget } from '../src/live-openai.ts'
 import { parseVoiceLiveStatus } from '../../third_party/hermes-desktop/src/lib/voice-live.ts'
 
 const API_KEY = 'sk-live-secret-key-123'
 const SETTINGS = {
+  provider: 'openai' as const,
   baseUrl: 'https://api.openai.com/v1',
   apiKey: API_KEY,
   model: 'gpt-realtime-2.1',
@@ -324,6 +325,69 @@ test('取消与超时中止请求，网络错误不包含密钥', async t => {
   t.mock.timers.tick(45_000)
   await expectation
   globalThis.fetch = originalFetchForTimeout
+})
+
+test('阿里云百炼提供商使用原始 SDP WebRTC 端点并保留自定义模型音色', async t => {
+  const originalFetch = globalThis.fetch
+  const calls: Array<{ url: string; init: RequestInit }> = []
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(input), init: init ?? {} })
+    return new Response(validAnswer, { status: 200, headers: { 'Content-Type': 'application/sdp' } })
+  }) as typeof fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  const settings = {
+    ...SETTINGS,
+    provider: 'aliyun' as const,
+    baseUrl: 'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/',
+    model: 'qwen3.8-omni-flash-realtime',
+    voice: 'Tina',
+  }
+  assert.deepEqual(realtimeTarget(settings), {
+    dialect: 'aliyun', model: 'qwen3.8-omni-flash-realtime', voice: 'Tina',
+  })
+  // 端点由 provider 决定，而不是按主机猜测；同一地址选 OpenAI 兼容时仍走标准端点。
+  assert.equal(realtimeTarget({ ...settings, provider: 'openai' }).dialect, 'openai')
+
+  const http = openAIRealtimeHttp(settings, new AbortController().signal)
+  const status = await http('/api/audio/voice-live/status') as Record<string, any>
+  assert.equal(status.model, 'qwen3.8-omni-flash-realtime')
+  assert.equal(status.voice, 'Tina')
+  assert.equal(status.available, true)
+
+  const offerWithoutCrlf = validOffer.slice(0, -2)
+  const result = await http('/api/audio/voice-live/session', {
+    engine: 'gpt-live', history: [], sdp: offerWithoutCrlf,
+  }) as Record<string, any>
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].url,
+    'https://ws-demo.cn-beijing.maas.aliyuncs.com/api/v1/webrtc/realtime?model=qwen3.8-omni-flash-realtime')
+  assert.equal(calls[0].init.method, 'POST')
+  const headers = calls[0].init.headers as Record<string, string>
+  assert.equal(headers.Authorization, `Bearer ${API_KEY}`)
+  assert.equal(headers['Content-Type'], 'application/sdp')
+  assert.equal(calls[0].init.body, `${offerWithoutCrlf}\r\n`)
+  assert.equal(result.ok, true)
+  assert.equal(result.transport.sdp, `${validAnswer}\r\n`)
+  assert.equal('release_id' in result, false)
+
+  const released = await http('/api/audio/voice-live/release', { engine: 'gpt-live', release_id: 'unused' })
+  assert.equal((released as Record<string, any>).outcome, 'client_closed')
+  assert.equal(calls.length, 1)
+
+  const custom = openAIRealtimeHttp({ ...settings, model: 'qwen3.5-omni-plus-realtime', voice: 'Cherry' },
+    new AbortController().signal)
+  const customStatus = await custom('/api/audio/voice-live/status') as Record<string, any>
+  assert.equal(customStatus.model, 'qwen3.5-omni-plus-realtime')
+  assert.equal(customStatus.voice, 'Cherry')
+
+  // OpenAI 兼容提供商面对同样主机仍使用标准 multipart /realtime/calls。
+  const openaiHttp = openAIRealtimeHttp({ ...settings, provider: 'openai' }, new AbortController().signal)
+  await openaiHttp('/api/audio/voice-live/session', { engine: 'gpt-live', sdp: validOffer })
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].url,
+    'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/realtime/calls')
+  assert.match(String((calls[1].init.headers as Record<string, string>)['Content-Type']), /^multipart\/form-data; boundary=/)
 })
 
 test('拒绝未知路径与无效请求', async () => {

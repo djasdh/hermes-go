@@ -5,12 +5,13 @@ import { OpenAIRealtimeWire } from '../src/live-openai-wire.ts'
 
 type Frame = Record<string, any>
 
-function rig() {
+function rig(options?: { dialect?: 'openai' | 'aliyun'; voice?: string }) {
   const sent: Frame[] = []
   const received: Frame[] = []
   const wire = new OpenAIRealtimeWire(
     frame => sent.push(JSON.parse(frame) as Frame),
-    frame => received.push(JSON.parse(frame) as Frame)
+    frame => received.push(JSON.parse(frame) as Frame),
+    options
   )
   const inbound = (event: unknown) => wire.inbound(JSON.stringify(event))
   const outbound = (event: unknown) => wire.outbound(JSON.stringify(event))
@@ -42,6 +43,57 @@ test('seed：session.created 时发送历史并只通知一次 session.started',
   inbound({ session: { id: 'sess_1' }, type: 'session.created' })
   assert.equal(sent.length, 2)
   assert.equal(received.length, 1)
+})
+
+test('百炼方言：session.created 先更新会话配置，session.updated 后才开始历史与朗读', () => {
+  const { inbound, outbound, received, sent, wire } = rig({ dialect: 'aliyun', voice: 'Tina' })
+  const history = [
+    { content: [{ text: '早', type: 'input_text' }], role: 'user', type: 'message' },
+    { content: [{ text: '早上好', type: 'output_text' }], role: 'assistant', type: 'message' }
+  ]
+  wire.seed(history)
+  inbound({ type: 'session.created', session: { id: 'sess_qwen' } })
+  assert.equal(received.length, 0)
+  assert.equal(sent.length, 1)
+  const update = sent[0] as Frame
+  assert.equal(update.type, 'session.update')
+  assert.equal(update.session.voice, 'Tina')
+  assert.deepEqual(update.session.modalities, ['text', 'audio'])
+  assert.equal(update.session.input_audio_transcription.model, 'qwen3-asr-flash-realtime')
+  assert.equal(update.session.turn_detection.type, 'server_vad')
+  assert.equal(update.session.tools[0].type, 'function')
+  assert.equal(update.session.tools[0].function.name, 'hermes_delegate')
+  assert.deepEqual(update.session.tools[0].function.parameters.required, ['request'])
+  assert.match(update.session.instructions, /You are Hermes/)
+
+  // 配置前不发送历史，避免使用默认会话参数开始朗读。
+  inbound({ type: 'session.updated', session: { id: 'sess_qwen' } })
+  assert.deepEqual(sent.slice(1), history.map(item => ({ item, type: 'conversation.item.create' })))
+  assert.deepEqual(received, [{ session: { id: 'sess_qwen' }, type: 'session.started' }])
+  inbound({ type: 'session.updated', session: { id: 'sess_qwen' } })
+  assert.equal(sent.length, 3)
+  assert.equal(received.length, 1)
+
+  outbound({ content: 'Hey, what can I do?', delegation_id: null, type: 'session.commentary.append' })
+  assert.equal(sent.at(-2)?.type, 'conversation.item.create')
+  assert.equal(sent.at(-2)?.item.role, 'system')
+  assert.match(sent.at(-2)?.item.content[0].text, /Hey, what can I do/)
+  assert.deepEqual(sent.at(-1), { type: 'response.create' })
+})
+
+test('百炼方言：输入转录 delta 的 text 前缀与 stash 不重复', () => {
+  const { inbound, received, wire } = rig({ dialect: 'aliyun', voice: 'Tina' })
+  wire.seed([])
+  inbound({ type: 'session.created', session: { id: 's' } })
+  inbound({ type: 'session.updated', session: { id: 's' } })
+  inbound({ item_id: 'u1', type: 'conversation.item.input_audio_transcription.delta', text: '', stash: '查' })
+  inbound({ item_id: 'u1', type: 'conversation.item.input_audio_transcription.delta', text: '查询', stash: '天气' })
+  inbound({ item_id: 'u1', type: 'conversation.item.input_audio_transcription.delta', text: '查询天气', stash: '' })
+  inbound({ item_id: 'u1', type: 'conversation.item.input_audio_transcription.completed', transcript: '查询天气。' })
+  assert.deepEqual(
+    received.filter(frame => frame.type === 'session.input_transcript.delta').map(frame => frame.delta),
+    ['查询', '天气', '。']
+  )
 })
 
 test('输入转录：delta 与 completed 不重复，迟到的同项事件被忽略', () => {

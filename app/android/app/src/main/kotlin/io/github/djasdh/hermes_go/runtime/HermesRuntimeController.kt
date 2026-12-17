@@ -75,6 +75,7 @@ internal class HermesRuntimeSwitchCoordinator(
     private val currentPhase: () -> HermesRuntimePhase,
     private val processAlive: () -> Boolean,
     private val onActivated: () -> Map<String, Any?>,
+    private val requiredCapabilities: () -> Collection<String> = { emptyList() },
 ) {
     fun selectRuntime(version: String): Result<Map<String, Any?>> {
         rejection(version)?.let { return Result.failure(it) }
@@ -86,7 +87,7 @@ internal class HermesRuntimeSwitchCoordinator(
     }
 
     private fun rejection(version: String): HermesRuntimeInstaller.Failure? {
-        paths.selectableVersionFailure(version)?.let { return it }
+        paths.selectableVersionFailure(version, requiredCapabilities())?.let { return it }
         val phase = currentPhase()
         if (phase in UNSAFE_SWITCH_PHASES) {
             return HermesRuntimeInstaller.Failure(
@@ -217,6 +218,7 @@ class HermesRuntimeController private constructor(private val app: Context) {
             )
             next
         },
+        requiredCapabilities = { installer.requiredCapabilities() },
     )
 
     fun addSink(sink: EventSink) = synchronized(sinks) { sinks += sink }
@@ -369,12 +371,9 @@ class HermesRuntimeController private constructor(private val app: Context) {
         // archive is only the bootstrap/update source when there is no usable
         // versioned runtime yet. Legacy (pre-versioned) installs still use the
         // archive digest check below.
-        val selected = paths.activeVersion
-        if (!forceBundled && paths.installed && (
-                (selected != null && paths.selectableVersionFailure(selected) == null) ||
-                    (selected == null && installer.isCurrent())
-                )
-        ) return true
+        // 已选版本有效且覆盖 APK 声明的全部桥能力时沿用；旧版本缺少新能力
+        // （例如新增 Live 设置接口）则由内置归档更新，旧目录继续保留供失败回滚。
+        if (!forceBundled && paths.installed && installer.selectedRuntimeCompatible()) return true
         update(
             status.copy(
                 phase = HermesRuntimePhase.INSTALLING,

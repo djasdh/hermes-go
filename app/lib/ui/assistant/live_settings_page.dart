@@ -11,7 +11,23 @@ const _defaultBaseUrl = 'https://api.openai.com/v1';
 const _defaultModel = 'gpt-realtime';
 const _defaultVoice = 'marin';
 
-/// 独立 Live 设置页：选择 Hermes Gateway 或 OpenAI 兼容 Realtime WebRTC。
+const _aliyunDefaultBaseUrl = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
+const _aliyunDefaultModel = 'qwen3.8-omni-flash-realtime';
+const _aliyunDefaultVoice = 'Tina';
+
+class _ProviderDefaults {
+  const _ProviderDefaults(this.baseUrl, this.model, this.voice);
+
+  final String baseUrl;
+  final String model;
+  final String voice;
+}
+
+_ProviderDefaults _providerDefaults(String provider) => provider == 'aliyun'
+    ? const _ProviderDefaults(_aliyunDefaultBaseUrl, _aliyunDefaultModel, _aliyunDefaultVoice)
+    : const _ProviderDefaults(_defaultBaseUrl, _defaultModel, _defaultVoice);
+
+/// 独立 Live 设置页：选择 Hermes Gateway、OpenAI 兼容或阿里云百炼 Realtime WebRTC。
 ///
 /// 只通过 [LiveBinding.loadSettings] / [LiveBinding.saveSettings] 读写扁平配置，
 /// 不读取或展示已保存的 API Key 明文。
@@ -42,6 +58,7 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
   bool _clearKey = false;
   bool _obscureKey = true;
   String _loadedBaseUrl = _defaultBaseUrl;
+  String _loadedProvider = 'gateway';
 
   String? _baseUrlError;
   String? _apiKeyError;
@@ -126,6 +143,7 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
     _model.text = settings.model;
     _voice.text = settings.voice;
     _loadedBaseUrl = settings.baseUrl;
+    _loadedProvider = settings.provider;
     _hasApiKey = settings.hasApiKey;
     _apiKey.clear();
     _clearKey = false;
@@ -139,12 +157,19 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
 
   void _selectProvider(String provider) {
     if (_saving || provider == _provider) return;
+    final currentDefaults = _providerDefaults(_provider);
+    final nextDefaults = _providerDefaults(provider);
+    void replaceIfDefault(TextEditingController controller, String current, String next) {
+      final text = controller.text.trim();
+      if (text.isEmpty || text == current) controller.text = next;
+    }
+
     setState(() {
       _provider = provider;
-      if (provider == 'openai') {
-        if (_baseUrl.text.trim().isEmpty) _baseUrl.text = _defaultBaseUrl;
-        if (_model.text.trim().isEmpty) _model.text = _defaultModel;
-        if (_voice.text.trim().isEmpty) _voice.text = _defaultVoice;
+      if (provider != 'gateway') {
+        replaceIfDefault(_baseUrl, currentDefaults.baseUrl, nextDefaults.baseUrl);
+        replaceIfDefault(_model, currentDefaults.model, nextDefaults.model);
+        replaceIfDefault(_voice, currentDefaults.voice, nextDefaults.voice);
       }
       _baseUrlError = null;
       _apiKeyError = null;
@@ -181,19 +206,22 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
     final model = _model.text.trim();
     final voice = _voice.text.trim();
     final apiKeyInput = _apiKey.text.trim();
-    final openai = provider == 'openai';
+    final customProvider = provider != 'gateway';
 
     String? baseUrlError;
     String? apiKeyError;
     String? modelError;
     String? voiceError;
 
-    if (openai) {
+    if (customProvider) {
       baseUrlError = _validateBaseUrl(baseUrl);
       if (model.isEmpty) modelError = '请填写模型名称';
       if (voice.isEmpty) voiceError = '请填写音色名称';
-      if (apiKeyInput.isEmpty && !_clearKey && _hasApiKey && baseUrl != _loadedBaseUrl) {
-        apiKeyError = '服务地址已变更，请重新填写 API Key（旧密钥不会发送到新地址）';
+      if (apiKeyInput.isEmpty &&
+          !_clearKey &&
+          _hasApiKey &&
+          (baseUrl != _loadedBaseUrl || provider != _loadedProvider)) {
+        apiKeyError = '语音服务已变更，请重新填写 API Key（旧密钥不会发送到新服务）';
       }
     }
 
@@ -209,15 +237,16 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
       return;
     }
 
+    final fallbackDefaults = _providerDefaults(provider);
     final payload = <String, dynamic>{
       'provider': provider,
-      'baseUrl': openai ? baseUrl : (baseUrl.isEmpty ? _loadedBaseUrl : baseUrl),
-      'model': openai ? model : (model.isEmpty ? _defaultModel : model),
-      'voice': openai ? voice : (voice.isEmpty ? _defaultVoice : voice),
+      'baseUrl': customProvider ? baseUrl : (baseUrl.isEmpty ? _loadedBaseUrl : baseUrl),
+      'model': customProvider ? model : (model.isEmpty ? fallbackDefaults.model : model),
+      'voice': customProvider ? voice : (voice.isEmpty ? fallbackDefaults.voice : voice),
     };
     if (_clearKey) {
       payload['apiKey'] = '';
-    } else if (openai && apiKeyInput.isNotEmpty) {
+    } else if (customProvider && apiKeyInput.isNotEmpty) {
       payload['apiKey'] = apiKeyInput;
     }
 
@@ -372,7 +401,12 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
 
   Widget _form(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final openai = _provider == 'openai';
+    final customProvider = _provider != 'gateway';
+    final providerDescription = switch (_provider) {
+      'openai' => '连接 OpenAI 兼容的 Realtime WebRTC 服务端点。',
+      'aliyun' => '连接阿里云百炼的 Realtime WebRTC 服务。',
+      _ => '默认使用 Hermes Gateway 内置的实时语音服务，无需填写地址或 API Key。',
+    };
     return SingleChildScrollView(
       key: const ValueKey('live-settings-scroll'),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -412,11 +446,15 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
                 segments: const [
                   ButtonSegment<String>(
                     value: 'gateway',
-                    label: Text('Hermes Gateway', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                    label: Text('Hermes Gateway', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                   ),
                   ButtonSegment<String>(
                     value: 'openai',
-                    label: Text('OpenAI 兼容', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                    label: Text('OpenAI 兼容', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  ),
+                  ButtonSegment<String>(
+                    value: 'aliyun',
+                    label: Text('阿里云百炼', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                   ),
                 ],
                 selected: {_provider},
@@ -425,14 +463,11 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
                 onSelectionChanged: _saving || _loading ? null : (selection) => _selectProvider(selection.first),
               ),
               const SizedBox(height: 10),
-              Text(
-                openai ? '连接 OpenAI 兼容的 Realtime WebRTC 服务端点。' : '默认使用 Hermes Gateway 内置的实时语音服务，无需填写地址或 API Key。',
-                style: TextStyle(fontSize: 12, height: 1.45, color: scheme.onSurfaceVariant),
-              ),
+              Text(providerDescription, style: TextStyle(fontSize: 12, height: 1.45, color: scheme.onSurfaceVariant)),
             ],
           ),
           const SizedBox(height: 12),
-          if (openai) _openAiCard(context) else _gatewayCard(context),
+          if (customProvider) _customProviderCard(context) else _gatewayCard(context),
           const SizedBox(height: 16),
           if (_saveError != null) ...[
             _errorBanner(
@@ -543,7 +578,7 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
           ),
           const SizedBox(height: 8),
           Text(
-            '如需连接自建的 OpenAI 兼容 Realtime 服务，请切换到「OpenAI 兼容」。',
+            '如需连接 OpenAI 兼容或阿里云百炼的 Realtime 服务，请切换到对应语音服务。',
             style: TextStyle(fontSize: 12, height: 1.45, color: scheme.onSurfaceVariant),
           ),
         ],
@@ -551,8 +586,10 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
     );
   }
 
-  Widget _openAiCard(BuildContext context) {
+  Widget _customProviderCard(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final aliyun = _provider == 'aliyun';
+    final defaults = _providerDefaults(_provider);
     final apiKeyHelper = switch ((_clearKey, _hasApiKey)) {
       (true, _) => '保存后将清除已保存的 API Key。',
       (false, true) => '已保存 API Key（不回显）。留空保持原值，输入新值可替换。',
@@ -563,8 +600,19 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
       (false, true) => '已保存，留空保持不变',
       (false, false) => '请输入 API Key',
     };
+    final title = aliyun ? '阿里云百炼 Realtime WebRTC' : 'OpenAI 兼容 Realtime WebRTC';
+    final subtitle = aliyun
+        ? '填写百炼业务空间或公共地址（compatible-mode/v1），模型和音色可按需修改。'
+        : '通过服务地址建立标准 OpenAI Realtime WebRTC 连接，模型和音色均可编辑。';
+    final baseUrlHelper = aliyun
+        ? '支持百炼业务空间地址（如 https://ws-xxx.cn-beijing.maas.aliyuncs.com/compatible-mode/v1）或公共地址；仅支持 HTTPS，本机地址可用 HTTP。'
+        : '支持 HTTPS；本机 localhost / 127.0.0.1 / ::1 可使用 HTTP。地址可包含端口和路径。';
+    final modelHelper = aliyun
+        ? '默认 qwen3.8-omni-flash-realtime，可填写百炼支持的 Realtime 模型名称。'
+        : '例如 gpt-realtime，可填写兼容服务提供的模型名称。';
+    final voiceHelper = aliyun ? '默认 Tina，可填写百炼支持的音色名称。' : '例如 marin，可填写服务支持的音色名称。';
     return Container(
-      key: const ValueKey('live-settings-openai-fields'),
+      key: const ValueKey('live-settings-provider-fields'),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLow,
@@ -575,14 +623,11 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'OpenAI 兼容 Realtime WebRTC',
+            title,
             style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: scheme.onSurface),
           ),
           const SizedBox(height: 4),
-          Text(
-            '通过服务地址建立 Realtime WebRTC 连接，模型和音色均可编辑。',
-            style: TextStyle(fontSize: 12, height: 1.4, color: scheme.onSurfaceVariant),
-          ),
+          Text(subtitle, style: TextStyle(fontSize: 12, height: 1.4, color: scheme.onSurfaceVariant)),
           const SizedBox(height: 14),
           TextField(
             key: const ValueKey('live-settings-base-url'),
@@ -598,9 +643,9 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
             }),
             decoration: InputDecoration(
               labelText: '服务地址（Base URL）',
-              hintText: 'https://api.openai.com/v1',
-              helperText: '支持 HTTPS；本机 localhost / 127.0.0.1 / ::1 可使用 HTTP。地址可包含端口和路径。',
-              helperMaxLines: 3,
+              hintText: defaults.baseUrl,
+              helperText: baseUrlHelper,
+              helperMaxLines: 4,
               errorText: _baseUrlError,
               errorMaxLines: 3,
             ),
@@ -672,8 +717,8 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
             onChanged: (_) => _markEdited(() => _modelError = null),
             decoration: InputDecoration(
               labelText: '模型',
-              hintText: _defaultModel,
-              helperText: '例如 gpt-realtime，可填写兼容服务提供的模型名称。',
+              hintText: defaults.model,
+              helperText: modelHelper,
               helperMaxLines: 2,
               errorText: _modelError,
               errorMaxLines: 2,
@@ -690,8 +735,8 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
             onChanged: (_) => _markEdited(() => _voiceError = null),
             decoration: InputDecoration(
               labelText: '音色',
-              hintText: _defaultVoice,
-              helperText: '例如 marin，可填写服务支持的音色名称。',
+              hintText: defaults.voice,
+              helperText: voiceHelper,
               helperMaxLines: 2,
               errorText: _voiceError,
               errorMaxLines: 2,
@@ -775,12 +820,13 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
 
   _LiveSettings _parseSettings(Map<String, dynamic> raw, {_LiveSettings? fallback}) {
     final providerRaw = raw['provider'];
-    final provider = providerRaw == 'gateway' || providerRaw == 'openai'
+    final provider = providerRaw == 'gateway' || providerRaw == 'openai' || providerRaw == 'aliyun'
         ? providerRaw as String
         : (fallback?.provider ?? 'gateway');
-    final baseUrl = _nonEmptyText(raw['baseUrl'], fallback?.baseUrl ?? _defaultBaseUrl);
-    final model = _nonEmptyText(raw['model'], fallback?.model ?? _defaultModel);
-    final voice = _nonEmptyText(raw['voice'], fallback?.voice ?? _defaultVoice);
+    final defaults = _providerDefaults(provider);
+    final baseUrl = _nonEmptyText(raw['baseUrl'], fallback?.baseUrl ?? defaults.baseUrl);
+    final model = _nonEmptyText(raw['model'], fallback?.model ?? defaults.model);
+    final voice = _nonEmptyText(raw['voice'], fallback?.voice ?? defaults.voice);
     final hasApiKeyRaw = raw['hasApiKey'];
     final hasApiKey = hasApiKeyRaw is bool ? hasApiKeyRaw : (fallback?.hasApiKey ?? false);
     return _LiveSettings(provider: provider, baseUrl: baseUrl, model: model, voice: voice, hasApiKey: hasApiKey);

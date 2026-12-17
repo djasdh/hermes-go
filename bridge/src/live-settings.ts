@@ -1,12 +1,12 @@
 // Desktop Live 的语音提供商设置。默认继续使用当前 Gateway 的 GPT-Live；
-// 自定义 OpenAI 兼容 Realtime 端点的密钥只留在本机 Node 私有文件，绝不回传界面。
+// OpenAI 兼容与阿里云百炼是独立的提供商，密钥只留在本机 Node 私有文件，绝不回传界面。
 import { mkdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { writeSecretFileAtomic } from '../../third_party/hermes-desktop/electron/hardening.ts'
 import { BridgeError, isRecord } from './protocol.ts'
 
-export type LiveProvider = 'gateway' | 'openai'
+export type LiveProvider = 'gateway' | 'openai' | 'aliyun'
 
 export interface LiveSettings {
   provider: LiveProvider
@@ -33,6 +33,44 @@ export const DEFAULT_LIVE_SETTINGS: Readonly<LiveSettings> = {
 }
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1'])
+export const ALIYUN_DEFAULT_BASE_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+export const ALIYUN_DEFAULT_MODEL = 'qwen3.8-omni-flash-realtime'
+export const ALIYUN_DEFAULT_VOICE = 'Tina'
+
+export function isLiveProvider(value: unknown): value is LiveProvider {
+  return value === 'gateway' || value === 'openai' || value === 'aliyun'
+}
+
+/** 页面切换提供商与 Bridge 新建/切换提供商时共用同一组默认值。 */
+export function providerDefaults(provider: LiveProvider): Pick<LiveSettings, 'baseUrl' | 'model' | 'voice'> {
+  if (provider === 'aliyun') {
+    return {
+      baseUrl: ALIYUN_DEFAULT_BASE_URL,
+      model: ALIYUN_DEFAULT_MODEL,
+      voice: ALIYUN_DEFAULT_VOICE,
+    }
+  }
+  return {
+    baseUrl: DEFAULT_LIVE_SETTINGS.baseUrl,
+    model: DEFAULT_LIVE_SETTINGS.model,
+    voice: DEFAULT_LIVE_SETTINGS.voice,
+  }
+}
+
+/**
+ * 旧版本把百炼地址保存为 provider=openai；读取时按主机迁移到独立提供商，
+ * 保留用户填写的业务空间地址、密钥与自定义模型/音色。新写入不再猜主机。
+ */
+function isLegacyAliyunBaseUrl(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase()
+    return host.endsWith('.maas.aliyuncs.com') ||
+      host === 'dashscope.aliyuncs.com' || host.endsWith('.dashscope.aliyuncs.com') ||
+      host === 'dashscope-intl.aliyuncs.com' || host.endsWith('.dashscope-intl.aliyuncs.com')
+  } catch {
+    return false
+  }
+}
 
 /** 只接受 API 前缀地址；HTTPS 外仅放行本机明文 HTTP，避免把密钥发送到非本机 HTTP 服务。 */
 export function normalizeLiveBaseUrl(raw: unknown): string {
@@ -50,7 +88,7 @@ export function normalizeLiveBaseUrl(raw: unknown): string {
   if (url.username || url.password) throw new BridgeError('INVALID_PARAMS', 'baseUrl 不能包含用户名或密码')
   if (url.search || url.hash) throw new BridgeError('INVALID_PARAMS', 'baseUrl 不能包含查询参数或片段')
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname))) {
-    throw new BridgeError('INVALID_PARAMS', 'OpenAI Realtime 地址必须使用 HTTPS，本机地址可使用 HTTP')
+    throw new BridgeError('INVALID_PARAMS', 'Live 服务地址必须使用 HTTPS，本机地址可使用 HTTP')
   }
   if (url.pathname === '/') return url.origin
   return `${url.origin}${url.pathname.replace(/\/+$/, '')}`
@@ -77,14 +115,25 @@ function normalizeApiKey(value: unknown): string {
 }
 
 function validateStored(value: unknown): LiveSettings {
-  if (!isRecord(value) || (value.provider !== 'gateway' && value.provider !== 'openai')) {
+  if (!isRecord(value) || !isLiveProvider(value.provider)) {
     throw new Error('invalid live settings')
   }
+  const baseUrl = normalizeLiveBaseUrl(value.baseUrl)
+  let provider = value.provider
+  const defaults = providerDefaults(provider)
+  let model = normalizeLiveField(value.model, 'model', defaults.model)
+  let voice = normalizeLiveField(value.voice, 'voice', defaults.voice)
+  if (provider === 'openai' && isLegacyAliyunBaseUrl(baseUrl)) {
+    provider = 'aliyun'
+    const migrated = providerDefaults(provider)
+    if (model === DEFAULT_LIVE_SETTINGS.model) model = migrated.model
+    if (voice === DEFAULT_LIVE_SETTINGS.voice) voice = migrated.voice
+  }
   return {
-    provider: value.provider,
-    baseUrl: normalizeLiveBaseUrl(value.baseUrl),
-    model: normalizeLiveField(value.model, 'model', DEFAULT_LIVE_SETTINGS.model),
-    voice: normalizeLiveField(value.voice, 'voice', DEFAULT_LIVE_SETTINGS.voice),
+    provider,
+    baseUrl,
+    model,
+    voice,
     apiKey: normalizeApiKey(value.apiKey ?? ''),
   }
 }
@@ -132,15 +181,23 @@ export class LiveSettingsStore {
     if (!isRecord(input)) throw new BridgeError('INVALID_PARAMS', 'params must be a JSON object')
     const previous = this.read()
     const provider = input.provider ?? previous.provider
-    if (provider !== 'gateway' && provider !== 'openai') {
-      throw new BridgeError('INVALID_PARAMS', 'provider 必须是 gateway 或 openai')
+    if (!isLiveProvider(provider)) {
+      throw new BridgeError('INVALID_PARAMS', 'provider 必须是 gateway、openai 或 aliyun')
     }
-    const baseUrl = input.baseUrl === undefined ? previous.baseUrl : normalizeLiveBaseUrl(input.baseUrl)
-    const model = normalizeLiveField(input.model, 'model', previous.model)
-    const voice = normalizeLiveField(input.voice, 'voice', previous.voice)
+    const providerChanged = provider !== previous.provider
+    const defaults = providerDefaults(provider)
+    const baseUrl = input.baseUrl === undefined
+      ? (providerChanged ? defaults.baseUrl : previous.baseUrl)
+      : normalizeLiveBaseUrl(input.baseUrl)
+    const model = input.model === undefined
+      ? (providerChanged ? defaults.model : previous.model)
+      : normalizeLiveField(input.model, 'model', defaults.model)
+    const voice = input.voice === undefined
+      ? (providerChanged ? defaults.voice : previous.voice)
+      : normalizeLiveField(input.voice, 'voice', defaults.voice)
     let apiKey = previous.apiKey
     if (input.apiKey !== undefined) apiKey = normalizeApiKey(input.apiKey)
-    else if (provider === 'openai' && baseUrl !== previous.baseUrl) apiKey = ''
+    else if (provider !== 'gateway' && (providerChanged || baseUrl !== previous.baseUrl)) apiKey = ''
     const next: LiveSettings = { provider, baseUrl, model, voice, apiKey }
     this.write(next)
     const { apiKey: _secret, ...settings } = next

@@ -216,6 +216,55 @@ class HermesRuntimeSelectionTest {
     }
 
     @Test
+    fun selectedRuntimeMissingPackagedCapabilitiesIsUpdatedAndRejectedOnSwitch() {
+        val temp = Files.createTempDirectory("hermes-capability-update").toFile()
+        val paths = tempPaths(temp)
+        paths.ensure()
+
+        val oldArchive = File(temp, "old.tar.xz")
+        writeArchive(oldArchive, "old-bridge")
+        val oldManifest = manifestJson("1.0.0", "old", oldArchive, capabilities = listOf("gateway-client"))
+        assertTrue(installer(paths, oldManifest, oldArchive).installIfNeeded())
+        assertEquals("1.0.0", paths.activeVersion)
+
+        val newArchive = File(temp, "new.tar.xz")
+        writeArchive(newArchive, "new-bridge")
+        val newManifest = manifestJson(
+            "2.0.0", "new", newArchive,
+            capabilities = listOf("gateway-client", "desktop-live-settings"),
+        )
+        val updateInstaller = installer(paths, newManifest, newArchive)
+        assertFalse(updateInstaller.selectedRuntimeCompatible())
+
+        assertEquals(listOf("gateway-client", "desktop-live-settings"), updateInstaller.requiredCapabilities())
+        assertTrue(updateInstaller.installIfNeeded())
+        assertEquals("2.0.0", paths.activeVersion)
+        assertTrue(updateInstaller.selectedRuntimeCompatible())
+        assertEquals(
+            "old-bridge",
+            File(paths.versionRootfs("1.0.0"), "opt/hermes-go/bridge/bridge.cjs").readText(),
+        )
+
+        val coordinator = HermesRuntimeSwitchCoordinator(
+            paths = paths,
+            worker = HermesRuntimeWorker(),
+            currentPhase = { HermesRuntimePhase.STOPPED },
+            processAlive = { false },
+            onActivated = { mapOf("runtimeVersion" to paths.activeVersion) },
+            requiredCapabilities = { listOf("gateway-client", "desktop-live-settings") },
+        )
+        assertFailure(coordinator.selectRuntime("1.0.0"), "RUNTIME_CAPABILITY_MISSING")
+        assertEquals("2.0.0", paths.activeVersion)
+
+        writeCompleteVersion(
+            paths, "compatible",
+            capabilities = listOf("gateway-client", "desktop-live-settings"),
+        )
+        assertTrue(coordinator.selectRuntime("compatible").isSuccess)
+        assertEquals("compatible", paths.activeVersion)
+    }
+
+    @Test
     fun failedUpdateRollbackKeepsOldVersionAndStatusReportsIt() {
         val temp = Files.createTempDirectory("hermes-rollback").toFile()
         val paths = tempPaths(temp)
@@ -413,6 +462,7 @@ class HermesRuntimeSelectionTest {
         manifestVersion: String = version,
         omitted: Set<String> = emptySet(),
         protocol: Int? = 2,
+        capabilities: List<String> = listOf("gateway-client"),
     ) {
         writeRootfs(paths.versionRootfs(version), omitted)
         paths.versionManifest(version).apply {
@@ -426,7 +476,7 @@ class HermesRuntimeSelectionTest {
                     .put("runtimeVersion", manifestVersion)
                     .put("abi", "arm64-v8a")
                     .put("archiveSha256", "sha-$version")
-                    .put("capabilities", org.json.JSONArray().put("gateway-client"))
+                    .put("capabilities", org.json.JSONArray().apply { capabilities.forEach(::put) })
                     .toString(2),
             )
         }
@@ -444,7 +494,12 @@ class HermesRuntimeSelectionTest {
             paths = paths,
         )
 
-    private fun manifestJson(version: String, archiveName: String, archive: File): ByteArray {
+    private fun manifestJson(
+        version: String,
+        archiveName: String,
+        archive: File,
+        capabilities: List<String> = listOf("gateway-client"),
+    ): ByteArray {
         val sha = MessageDigest.getInstance("SHA-256").digest(archive.readBytes())
             .joinToString("") { "%02x".format(it) }
         return JSONObject()
@@ -465,7 +520,7 @@ class HermesRuntimeSelectionTest {
             .put("nodeMinimumMajor", 24)
             .put("pythonVersion", "3.14.11")
             .put("bridgeVersion", "0.2.0")
-            .put("capabilities", org.json.JSONArray().put("gateway-client"))
+            .put("capabilities", org.json.JSONArray().apply { capabilities.forEach(::put) })
             .toString(2)
             .toByteArray()
     }

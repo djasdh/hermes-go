@@ -34,20 +34,35 @@ class HermesRuntimeInstaller(
 
     class Failure(val code: String, message: String) : Exception(message)
 
+    private fun packagedManifest(): HermesRuntimeManifest? = try {
+        openAsset(HermesRuntimeManifest.ASSET).use(HermesRuntimeManifest::parse)
+    } catch (_: Exception) {
+        null
+    }
+
     /** True when the selected rootfs already matches the packaged archive digest. */
     fun isCurrent(): Boolean {
         if (!paths.installed) return false
-        val manifest = try {
-            openAsset(HermesRuntimeManifest.ASSET).use(HermesRuntimeManifest::parse)
-        } catch (_: Exception) {
-            return false
-        }
-        return installedDigest() == manifest.archiveSha256 && activeVersionComplete()
+        val manifest = packagedManifest() ?: return false
+        return installedDigest() == manifest.archiveSha256 && activeVersionComplete(manifest.capabilities)
     }
 
-    private fun activeVersionComplete(): Boolean {
+    /**
+     * 用户手工选择的版本可以比 APK 旧，但必须具备本次宿主声明的全部能力；
+     * 否则启动时改用内置版本，避免新界面调用旧 Bridge 不存在的接口。
+     */
+    fun selectedRuntimeCompatible(): Boolean {
+        val manifest = packagedManifest() ?: return false
+        val active = paths.activeVersion ?: return isCurrent()
+        return paths.selectableVersionFailure(active, manifest.capabilities) == null
+    }
+
+    /** 主机要求运行时具备的能力（来自 APK 内置 manifest）。 */
+    fun requiredCapabilities(): List<String> = packagedManifest()?.capabilities ?: emptyList()
+
+    private fun activeVersionComplete(requiredCapabilities: Collection<String> = emptySet()): Boolean {
         val active = paths.activeVersion ?: return true
-        return paths.selectableVersionFailure(active) == null
+        return paths.selectableVersionFailure(active, requiredCapabilities) == null
     }
 
     /** Returns true when this call installed a new rootfs, false when already current. */
@@ -58,7 +73,9 @@ class HermesRuntimeInstaller(
             throw Failure("RUNTIME_ASSET_MISSING", "The packaged Hermes runtime manifest is missing")
         }
         validateManifest(manifest)
-        if (paths.installed && installedDigest() == manifest.archiveSha256 && activeVersionComplete()) {
+        if (paths.installed && installedDigest() == manifest.archiveSha256 &&
+            activeVersionComplete(manifest.capabilities)
+        ) {
             return false
         }
         log("installing Hermes runtime ${manifest.runtimeVersion} (${manifest.archiveBytes / 1024 / 1024} MiB)")
