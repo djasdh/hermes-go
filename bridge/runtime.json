@@ -26,6 +26,7 @@
     "desktop-interactions",
     "desktop-leases",
     "prepared-submissions",
-    "desktop-stream"
+    "desktop-stream",
+    "desktop-live"
   ]
 }

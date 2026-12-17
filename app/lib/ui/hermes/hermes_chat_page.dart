@@ -31,7 +31,9 @@ import 'hermes_theme.dart';
 /// 条，输入条变为排队 + 停止按钮。历史、设置、模型、运行时与手机操控都收在
 /// 「⋯」里。配色全部来自当前主题（默认莱茵橙），宠物形态与旧版完全一致。
 class HermesChatPage extends ConsumerStatefulWidget {
-  const HermesChatPage({super.key, this.onFocus, this.promptRelay, this.onPetMood});
+  const HermesChatPage({super.key, this.controller, this.onFocus, this.promptRelay, this.onPetMood});
+
+  final HermesChatController? controller;
 
   final VoidCallback? onFocus;
 
@@ -61,7 +63,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
   @override
   void initState() {
     super.initState();
-    _controller = HermesChatController(onFocus: () => widget.onFocus?.call());
+    _controller = widget.controller ?? HermesChatController(onFocus: () => widget.onFocus?.call());
     _pet = PetController();
     _controller.addListener(_onControllerChanged);
     widget.promptRelay?.addListener(_onPromptRelay);
@@ -81,7 +83,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     widget.promptRelay?.removeListener(_onPromptRelay);
     widget.onPetMood?.call(PetMood.idle);
     _controller.removeListener(_onControllerChanged);
-    _controller.dispose();
+    if (widget.controller == null) _controller.dispose();
     _pet.dispose();
     _composerFocus.removeListener(_onComposerFocusChanged);
     _composer.dispose();
@@ -452,7 +454,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                             child: Column(
                               children: [
                                 for (final prompt in _controller.pendingPrompts)
-                                  _PromptCard(key: ValueKey('prompt-${prompt.key}'), controller: _controller, prompt: prompt),
+                                  HermesPromptCard(key: ValueKey('prompt-${prompt.key}'), controller: _controller, prompt: prompt),
                               ],
                             ),
                           ),
@@ -1712,17 +1714,17 @@ class _QuestionsState extends State<_Questions> {
   }
 }
 
-class _PromptCard extends StatefulWidget {
-  const _PromptCard({super.key, required this.controller, required this.prompt});
+class HermesPromptCard extends StatefulWidget {
+  const HermesPromptCard({super.key, required this.controller, required this.prompt});
 
   final HermesChatController controller;
   final HermesPendingPrompt prompt;
 
   @override
-  State<_PromptCard> createState() => _PromptCardState();
+  State<HermesPromptCard> createState() => _PromptCardState();
 }
 
-class _PromptCardState extends State<_PromptCard> {
+class _PromptCardState extends State<HermesPromptCard> {
   final _answer = TextEditingController();
   final Set<String> _selected = {};
 

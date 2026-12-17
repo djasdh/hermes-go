@@ -91,6 +91,7 @@ class HermesRuntimeInstallerTest {
         val manifest = """
             {
               "runtime": "hermes-headless",
+              "protocolVersion": 2,
               "hostVersion": "0.2.0",
               "runtimeVersion": "large-archive",
               "abi": "arm64-v8a",

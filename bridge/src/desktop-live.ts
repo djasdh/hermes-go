@@ -1,0 +1,189 @@
+import { randomUUID } from 'node:crypto'
+import { chatMessageText, collectUnspokenTurnSpeech } from '../../third_party/hermes-desktop/src/lib/chat-messages/parts.ts'
+import { toLiveHistory } from '../../third_party/hermes-desktop/src/lib/voice-live.ts'
+import { createLiveHook } from './live-hook.ts'
+import { withLiveMedia, type LiveMedia } from './live-media.ts'
+import { BridgeError, isRecord } from './protocol.ts'
+
+type Fields = Record<string, unknown>
+type Message = Parameters<typeof chatMessageText>[0]
+type Signal = Parameters<Parameters<LiveMedia['listen']>[0]>[0]
+
+interface Host {
+  profile: string
+  session_id: string
+  epoch: string
+  emit(event: string, data: Fields): void
+  state(): { messages: Message[]; busy: boolean; executionGeneration?: number }
+  request(method: string, params: Fields): Promise<unknown>
+  http: LiveMedia['http']
+  release(): void
+}
+
+/** 一个前台通话独占一个媒体句柄。只有媒体指令和回执跨进程，语音协议在官方会话里解析。 */
+export class DesktopLive implements LiveMedia {
+  readonly callId = randomUUID()
+  readonly host: Host
+  readonly http: LiveMedia['http']
+  private hook?: ReturnType<typeof createLiveHook>
+  private forward?: (event: Signal) => void
+  private waiting?: { type: string; resolve(value: string): void; reject(error: Error): void }
+  private timeout?: NodeJS.Timeout
+  private ended = false
+  private mediaClosed = false
+  private opened = false
+  private spoken: string | null = null
+  private speaker = ''
+  private view = { status: 'connecting', muted: false, caption: '', error: '' }
+
+  constructor(host: Host) {
+    this.host = host
+    this.http = host.http
+  }
+
+  start() {
+    const { profile, state } = this.host
+    const messages = () => state().messages
+    const last = () => messages().findLast(m => m.role === 'assistant' && !m.hidden)
+    const consume = () => { this.spoken = last()?.id ?? null }
+    consume()
+    this.publish()
+    withLiveMedia(this, () => {
+      this.hook = createLiveHook({
+        profile, busy: state().busy,
+        seedHistory: () => toLiveHistory(messages()
+          .filter(m => !m.hidden && (m.role === 'user' || m.role === 'assistant'))
+          .map(m => ({ role: m.role as 'assistant' | 'user', text: chatMessageText(m) }))),
+        pendingResponse: () => collectUnspokenTurnSpeech(messages(), this.spoken,
+          m => m.voiceAside === true, { turnRunning: state().busy }),
+        consumePendingResponse: consume,
+        activeToolLabel: () => {
+          const tool = last()?.parts.findLast(p => p.type === 'tool-call' && p.result === undefined)
+          return tool?.type === 'tool-call' ? tool.toolName : null
+        },
+        onSubmit: async (text, context) => {
+          if (this.ended) return
+          await this.host.request('prompt.submit', { text, surface: 'voice-live', voice_context: context })
+        },
+        onAside: text => this.correct('session.steer', text.replace(/\s+/g, ' ').trim()),
+        onSteer: text => this.correct('session.redirect', text),
+        onInterrupt: async () => {
+          if (this.ended || !state().busy) return
+          const generation = state().executionGeneration
+          if (generation == null) return
+          try { await this.host.request('session.interrupt', { execution_generation: generation }) }
+          catch { this.publish({ error: '未能中断上一轮任务' }) }
+        },
+        onState: ({ status, muted }) => {
+          if (status !== 'idle') this.publish({ status, muted })
+        },
+        onError: error => this.publish({ error }),
+        onEnded: () => this.end(),
+      })
+      this.hook.start()
+    })
+  }
+
+  private async correct(method: 'session.steer' | 'session.redirect', text: string) {
+    if (this.ended || !text || !this.host.state().busy) return false
+    const result = await this.host.request(method, { text, voice_aside: { mode: 'live', spoken: true } })
+    return isRecord(result) && (result.status === 'queued' || result.status === 'redirected' || result.voice_stopped === true)
+  }
+
+  private publish(patch: Partial<typeof this.view> = {}) {
+    if (this.ended) return
+    Object.assign(this.view, patch)
+    const { profile, session_id, epoch } = this.host
+    this.host.emit('desktop.live.changed', {
+      epoch, profile, session_id, callId: this.callId, ...this.view,
+      status: this.opened || this.view.status === 'idle' ? this.view.status : 'connecting',
+    })
+  }
+
+  update(busy: boolean) { this.hook?.update(busy) }
+  toggleMute() { this.hook?.toggleMute() }
+  stopTurn() { this.hook?.stopTurn() }
+
+  transcript(speaker: string, text: string) {
+    const previous = speaker === this.speaker ? this.view.caption : ''
+    this.speaker = speaker
+    this.publish({ caption: (previous + text).slice(-2000) })
+  }
+
+  private media(op: string, fields: Fields = {}) {
+    if (!this.mediaClosed) this.host.emit('desktop.live.media', { callId: this.callId, op, ...fields })
+  }
+
+  private deadline(ms: number) {
+    clearTimeout(this.timeout)
+    this.timeout = setTimeout(() => this.end('Live 媒体连接超时'), ms)
+    this.timeout.unref()
+  }
+
+  private exchange(op: 'open' | 'answer', fields: Fields) {
+    if (this.mediaClosed || this.waiting) throw new Error('Live 媒体不可用')
+    this.deadline(op === 'open' ? 60_000 : 15_000)
+    return new Promise<string>((resolve, reject) => {
+      this.waiting = { type: op === 'open' ? 'offer' : 'answered', resolve, reject }
+      this.media(op, fields)
+    })
+  }
+
+  open() { return this.exchange('open', {}) }
+  async answer(sdp: string) { await this.exchange('answer', { sdp }) }
+  listen(callback: (event: Signal) => void) { this.forward = callback }
+  send(text: string) { this.media('send', { text }) }
+  mute(muted: boolean) { this.media('mute', { muted }) }
+  silence(muted: boolean) { this.media('silence', { muted }) }
+
+  signal(data: Fields) {
+    if (data.callId !== this.callId || this.ended || this.mediaClosed) return false
+    const { type, text, level, sdp } = data
+    if (type === 'error') {
+      this.end(typeof text === 'string' && text ? text : 'Live 媒体连接失败')
+    } else if (type === 'offer' || type === 'answered') {
+      if (this.waiting?.type !== type) return false
+      if (type === 'offer' && (typeof sdp !== 'string' || !sdp)) return false
+      clearTimeout(this.timeout)
+      this.waiting.resolve(typeof sdp === 'string' ? sdp : '')
+      this.waiting = undefined
+      if (type === 'answered' && !this.opened) this.deadline(20_000)
+    } else if (type === 'open') {
+      this.opened = true
+      if (!this.waiting) clearTimeout(this.timeout)
+      this.forward?.({ type })
+      this.publish()
+    } else if (type === 'closed') {
+      this.forward?.({ type })
+      this.end('Live 媒体连接已关闭')
+    } else if (type === 'message' && typeof text === 'string') {
+      this.forward?.({ type, text })
+    } else if ((type === 'level' || type === 'speaking') && typeof level === 'number') {
+      this.forward?.({ type, level })
+    } else return false
+    return true
+  }
+
+  close() {
+    if (this.mediaClosed) return
+    clearTimeout(this.timeout)
+    this.waiting?.reject(new BridgeError('CLOSED', 'Live 已挂断'))
+    this.waiting = undefined
+    this.media('close')
+    this.mediaClosed = true
+  }
+
+  end(error = this.view.error) {
+    if (this.ended) return
+    this.publish({ status: 'idle', muted: false, error })
+    this.ended = true
+    try {
+      this.hook?.end()
+      this.forward?.({ type: 'closed' })
+      this.hook?.dispose()
+    } finally {
+      this.close()
+      this.host.release()
+    }
+  }
+}

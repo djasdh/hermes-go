@@ -1,34 +1,20 @@
-# Desktop Live Voice 离线契约
+# 数字助理与 Desktop Live
 
-`app/lib/live/live.dart` 是通话与聊天之间的协调层。一次 `LiveConversation` 绑定一通电话和一个已选定的 `sessionId`。外层负责创建或恢复会话、提供可见聊天历史、连接模型及管理音轨。切换聊天时，旧通话的回执仍属于原会话。
+系统数字助理进入独立 Flutter 页面。对话沿用主界面的 `HermesChatController`，Live 额外持有当前会话的共享 viewer。一次通话绑定 `epoch`、`profile`、`session_id`；通话结束释放自己的租约。仅 `session.interrupt` 中断任务，挂断语音不等同于停止任务。
 
-## 对接点
+## 职责
 
-| 调用边界 | 数据 |
-| --- | --- |
-| `toLiveHistory` | 输入按时间升序的可见 `role`、`text`，输出 Desktop 的 `type: message` 和 `content` 数组。 |
-| `onLiveEvent` | 输入 GPT-Live DataChannel 解码后的单个事件，含 `session.input_transcript.delta`、`session.output_transcript.delta`、`session.delegation.created` 等。 |
-| `send` | 接收发往同一条 DataChannel 的 JSON 对象。`session.thinking.append` 表示进度，`session.commentary.append` 表示朗读内容。 |
-| `request(method, params)` | 调用 Hermes 已有 RPC，异步返回 `result`，由外层处理 JSON-RPC 编号和传输错误。 |
-| `onGatewayEvent` | 输入 Gateway `method: event` 的 **`params`**。在允许委托前订阅，提交仍在等待回执时也要转发。 |
+- Node Bridge 的 `DesktopLive` 挂载官方 `useVoiceLiveConversation` 和 `VoiceLiveSession`。上游版本来自 `bridge/runtime.json`，来源、许可证与同步步骤见 [Desktop NOTICE](../../third_party/hermes-desktop/NOTICE.md)。
+- 会话历史来自 Desktop 可见消息。Live 委托通过同一 `DesktopRuntime.request` 提交 `prompt.submit`，使用 `surface: voice-live` 和 `voice_context`。提交确认不代表任务结束。官方 `collectUnspokenTurnSpeech` 从该会话中选择尚未朗读的回复。
+- `DesktopHistory` 的 REST 传输复用本地 `native-http` 票据或远端会话令牌。`POST /api/audio/voice-live/session` 交换 SDP，原样保留尾部 CRLF。返回 `release_id` 时交由原会话向同一后端的 `/api/audio/voice-live/release` 释放。
+- Android 通过 `flutter_webrtc` 采集和播放音频，`LiveMediaHost` 只管理媒体句柄、通道与设备回调。原始音频不经过 Node 或 Flutter 消息通道。只有手动开始 Live 才开麦，离开前台时释放。
 
-`prompt.submit` 参数使用 `session_id`、`submission_id`、`text`、`surface: voice-live`、`voice_context`。`text` 是用户消息，`voice_context` 是当前轮辅助语境。原版 `gateway/session_surface.py:admit_surface` 将语境截到 6000 字符。`voice_turn` 会改变模型路由，不能用它替代 `surface`。
+## Bridge v2
 
-`delegation.id` 是实时模型的委托标识，`submission_id` 是调用方为本次提交生成的幂等键，`admission_id` 是 Hermes 受理后分配的标识。三者用途不同。`prompt.submit` 的回执不是最终回答。工具进度来自 `tool.start`，文本增量来自 `message.delta`，`message.complete` 提供最终文本。挂断通话与 `session.interrupt` 是两个操作。
+`desktop.live.start` 使用当前运行时会话 ID，返回 `{callId}`。`desktop.live.changed` 每次给出该通话的完整显示状态：`callId`、`profile`、`session_id`、`epoch`、`status`、`muted`、`caption`、`error`。`desktop.live.mute` 切换静音，`desktop.live.stopTurn` 提示模型立即回答，`desktop.live.end` 挂断。
 
-## 行为证据与复现
+`desktop.live.media` 向设备发送 `open / answer / send / mute / silence / close`；设备用 `desktop.live.signal` 回传 `offer / answered / open / message / speaking / level / closed / error`。每帧带 `callId`，过期回执被丢弃。通道 `oai-events` 的文本由官方会话解码。
 
-移植对照版本：[NousResearch/hermes-agent caafe5389a](https://github.com/NousResearch/hermes-agent/tree/caafe5389ae585ef77387a962aee05b1bcf17029)，MIT。测试直接读取已提交的合成录制，不依赖本机 Hermes，不需要密钥。仅主动重新采样时需要对应安装目录、Node 26 和该安装的 Python 环境，在仓库根目录执行：
+## 验证
 
-```sh
-node tooling/capture_live.mjs /opt/hermes-agent
-/opt/hermes-agent/venv/bin/python -B tooling/capture_live_gateway.py /opt/hermes-agent
-node tooling/capture_live_segment.mjs /opt/hermes-agent
-node tooling/authority_probe.mjs /opt/hermes-agent | diff - tooling/authority_probe_output.txt
-git diff -- app/test/live/*.json
-```
-
-- `app/test/live/desktop.json` 保存参与录制的原版 TypeScript 文件散列与输入输出。在内存中执行原版会话、委托 hook、朗读清洗、停止词和 `submitParams`，用模拟媒体通道与聊天状态替代浏览器、React 和真实服务。按输入显式触发回复调度，不测真实定时精度。
-- `app/test/live/gateway.json` 保存原版 `AdmissionReceipt`、`admit_surface` 结果和 `SessionEvents.publish` 实际产生的信封。固定任务标识和回放周期，工具与回答为合成输入。`gateway_test.dart` 额外模拟乱序、跨任务事件与挂断；这些扰动是测试条件，不是上游的录制输出。
-- `gateway.json` 的 `startup` 由原版 `create_webrtc_session` 生成，替换凭证与 HTTP 发送函数后截取请求体。`segment_identity.json` 保存原版分段去重、封口及语音回传结果；中间文本由采样器按气泡组装。`tooling/authority_probe_output.txt` 保存原版 `acceptExecutionEvent` 对迟到事件的判定。
-- 在 `app/` 执行 `flutter test --no-pub test/live`。只通过公开入口比对可观测输出，测试不调用内部实现。比对范围是录制覆盖的离线行为，不包括网络、音频质量和真人通话。
+在 `bridge/` 执行 `npm test`。`test/desktop-live.test.ts` 通过本地 HTTP、WebSocket 与合成媒体回执验证委托、回复与资源释放。设备验收还需检查系统默认助理唤起、权限请求、音轨和实际听感。升级已有安装时，若手动选择的旧运行时没有 `desktop-live` 能力，需要停止运行时并安装 APK 自带版本。

@@ -6,6 +6,7 @@ import { DesktopHistory, HistoryError, type DesktopHistoryOptions } from './desk
 import { DesktopInteractions, type DesktopServerRequest } from './desktop-interactions.ts'
 import { DesktopJournal } from './desktop-journal.ts'
 import { DesktopLeases } from './desktop-leases.ts'
+import { DesktopLive } from './desktop-live.ts'
 import { DesktopState } from './desktop-state.ts'
 import { DesktopTranscript } from './desktop-transcript.ts'
 import { applyStream, createClientSessionState, inheritStream, releaseStream } from './message-stream.ts'
@@ -27,6 +28,7 @@ export class DesktopRuntime {
   private core?: DesktopCore
   private state?: DesktopState
   private history?: DesktopHistory
+  private live?: DesktopLive
   private interactions?: DesktopInteractions
   private transcript!: DesktopTranscript
   private journal!: DesktopJournal
@@ -55,6 +57,9 @@ export class DesktopRuntime {
       publish: change => this.emit('desktop.changed', { ...change, epoch }),
       committed: (profile, id, previous, next) => {
         inheritStream(previous, next)
+        if (this.live?.host.profile === profile && this.live.host.session_id === id && previous.busy !== next.busy) {
+          this.live.update(!!next.busy)
+        }
         if (next.busy || previous.busy || previous.messages !== next.messages) transcript.persist(profile, id, next)
       },
       evicted: (_, __, old) => releaseStream(old),
@@ -149,8 +154,20 @@ export class DesktopRuntime {
   async control(method: string, params: Fields) {
     if (!this.core) throw new BridgeError('NOT_CONNECTED', '连接不可用')
     if (params.epoch !== undefined && params.epoch !== this.epoch) throw new BridgeError('STALE_CONNECTION', '连接已切换')
+    if (method === 'desktop.live.signal') return this.live?.signal(params) ?? false
     const profile = canonicalProfile(params.profile)
     const id = sessionId(params)
+    if (method === 'desktop.live.start') return this.startLive(profile, id)
+    if (method.startsWith('desktop.live.')) {
+      const call = this.live
+      if (!call || call.host.profile !== profile || call.host.session_id !== id ||
+          (params.callId !== undefined && params.callId !== call.callId)) return false
+      if (method === 'desktop.live.end') call.end()
+      else if (method === 'desktop.live.mute') call.toggleMute()
+      else if (method === 'desktop.live.stopTurn') call.stopTurn()
+      else return false
+      return true
+    }
     switch (method) {
       case 'desktop.state': return this.read(profile, id)
       case 'desktop.answer': {
@@ -181,6 +198,42 @@ export class DesktopRuntime {
         return this.read(profile, sessionId(raw as Fields))
       }
       case 'desktop.unsubscribe': return this.release(this.consumer(params.consumer), params)
+    }
+  }
+
+  private async startLive(profile: string, id: string) {
+    if (this.live) throw new BridgeError('LIVE_BUSY', '已有进行中的 Live 通话')
+    const state = this.state!, history = this.history!, epoch = this.epoch
+    const session = state.read(profile, id)
+    if (!session || !this.leases.has(profile, id)) throw new BridgeError('NO_SESSION', '请先打开对话')
+    const session_id = session.session_id
+    const target = { session_id, profile }
+    const call: DesktopLive = new DesktopLive({
+      ...target, epoch, emit: this.emit,
+      state: () => {
+        const snapshot = state.peek(profile, session_id)
+        return { messages: snapshot?.messages ?? [], busy: !!snapshot?.busy, executionGeneration: snapshot?.executionGeneration }
+      },
+      http: (path, body) => history.liveRequest(profile, path, body),
+      request: async (method, params) => {
+        const releases: Array<() => void> = []
+        try { return await this.request(method, { ...target, ...params }, undefined, releases, { epoch }) }
+        finally { for (const release of releases) release() }
+      },
+      release: () => {
+        if (this.live === call) this.live = undefined
+        void this.release(call.callId, target).catch(() => this.recoveryFailed(epoch, profile, session_id))
+      },
+    })
+    this.live = call
+    try {
+      await this.leases.acquire(call.callId, target)
+      if (this.live !== call) throw new BridgeError('CLOSED', '通话已取消')
+      call.start()
+      return { callId: call.callId }
+    } catch (error) {
+      call.end()
+      throw error
     }
   }
 
@@ -285,6 +338,7 @@ export class DesktopRuntime {
   }
 
   suspend() {
+    this.live?.end('Gateway 连接已断开')
     this.epoch = ''
     this.core?.close()
     this.core = undefined

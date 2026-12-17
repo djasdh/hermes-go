@@ -48,5 +48,6 @@ if __name__ == '__main__':
     for name, data in files.items():
         (TARGET / name).write_bytes(data)
     if desktop:
-        for module in ('state', 'stream', 'journal', 'history', 'interactions', 'transcript'):
+        for module in ('state', 'stream', 'journal', 'history', 'interactions', 'transcript',
+                       'live-session', 'live-hook'):
             subprocess.run(['node', BRIDGE / 'scripts' / f'extract-{module}.mjs', desktop], check=True)

@@ -14,6 +14,7 @@ git diff --exit-code -- third_party/hermes-desktop
 - `extract-state.mjs`、`extract-stream.mjs`：官方会话缓存、恢复判定、流式 Hook、消息、工具及 Nano Stores 状态。`stream-host.ts` 和 `headless-gateway.ts` 是本项目的无界面适配；React 生命周期、窗口、声音等副作用由宿主隔离。
 - `extract-history.mjs`、`extract-interactions.mjs`：REST 游标与分页、审批/澄清和 ServerRequest store；连接凭据及请求路由由 Node 提供。
 - `extract-journal.mjs`：仅提取私有文件原子替换、`preparedJournal` 及客户端提交键声明。
+- `extract-live-session.mjs`、`extract-live-hook.mjs`：GPT-Live 会话、线路协议、委托、朗读与对话 Hook。浏览器媒体对象由 Android WebRTC 代理，Gateway 请求使用当前连接的 REST 凭据。
 - `extract-transcript.mjs`：按 `transcript-sources.json` 锁定参与打包的源码，用 esbuild 提取历史合并、排队、回执和运行中消息日志，注入会话存储与只在本次调用生效的更新函数。仅升级上游且核对基线后使用 `--update-lock`。
 
 不要手改自动生成的文件。Nano Stores 的 MIT 许可随 `bridge.cjs` 分发。

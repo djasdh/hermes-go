@@ -321,6 +321,7 @@ class BuildRuntimeContractTest(unittest.TestCase):
             "desktop-leases",
             "prepared-submissions",
             "desktop-stream",
+            "desktop-live",
         }
         self.assertTrue(required.issubset(capabilities), required - set(capabilities))
 

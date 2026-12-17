@@ -2,6 +2,7 @@ package io.github.djasdh.hermes_go
 
 import android.content.Context
 import android.app.NotificationManager
+import android.app.role.RoleManager
 import android.provider.Settings
 import android.content.Intent
 import android.content.res.Configuration
@@ -18,6 +19,7 @@ import android.view.ViewGroup
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import io.github.djasdh.hermes_go.assistant.HermesAssistantBridge
 import io.github.djasdh.hermes_go.feel.FeelPlugin
 import io.github.djasdh.hermes_go.hermes.HermesNotifications
 import io.github.djasdh.hermes_go.runtime.HermesRuntimeController
@@ -33,9 +35,15 @@ import java.util.TimeZone
 
 class MainActivity : FlutterActivity() {
     private var appChannel: MethodChannel? = null
+    private var assistantChannel: MethodChannel? = null
+    private val assistantBridge = HermesAssistantBridge()
+    private var visible = false
     private var chatImagePicker: ChatImagePicker? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (savedInstanceState == null && intent.action == Intent.ACTION_ASSIST) {
+            assistantBridge.onAssistantIntent(wasForeground = false)
+        }
         super.onCreate(savedInstanceState)
         // Fully transparent system bars, no OEM scrim behind the gesture handle.
         window.statusBarColor = Color.TRANSPARENT
@@ -54,6 +62,10 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.action == Intent.ACTION_ASSIST) {
+            // onNewIntent 前系统会先暂停前台 Activity，直到 onStop 才算离开原界面。
+            assistantBridge.onAssistantIntent(wasForeground = visible)
+        }
         handleRuntimeDebugIntent(intent)
     }
 
@@ -76,12 +88,14 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onStop() {
+        visible = false
         super.onStop()
         PhoneControl.peek()?.onAppVisibilityChanged(resumed = false)
     }
 
     override fun onResume() {
         super.onResume()
+        visible = true
         BackgroundControl.get(applicationContext).restoreKeptChannel()
         PhoneControl.peek()?.onAppVisibilityChanged(resumed = true)
         inForeground = true
@@ -194,6 +208,7 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(null)
                 }
+                "assistantSettings" -> result.success(openAssistantSettings())
                 "pickImages" -> chatImagePicker?.pick(call, result)
                 // 设置 → 性能 → 刷新率: auto | max | system, and whether Flutter is drawing.
                 "setRefreshRateMode" -> {
@@ -238,6 +253,33 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        // 数字助理独立界面：复用当前 Flutter 引擎，由 Dart 打开独立 route。
+        assistantChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hermes/assistant")
+        assistantBridge.attach(assistantChannel!!)
+        assistantChannel!!.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "takeLaunch" -> result.success(assistantBridge.takeLaunch())
+                "finish" -> {
+                    assistantBridge.finish(this@MainActivity)
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    /** 打开系统“默认数字助理”设置页；只提供入口，不自动设置默认项。 */
+    private fun openAssistantSettings(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roles = getSystemService(RoleManager::class.java)
+            if (roles.isRoleAvailable(RoleManager.ROLE_ASSISTANT) && !roles.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
+                if (runCatching { startActivity(roles.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)) }.isSuccess) return true
+            }
+        }
+        for (action in listOf(Settings.ACTION_VOICE_INPUT_SETTINGS, Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) {
+            if (runCatching { startActivity(Intent(action)) }.isSuccess) return true
+        }
+        return false
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -248,6 +290,9 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         appChannel?.setMethodCallHandler(null)
         appChannel = null
+        assistantChannel?.setMethodCallHandler(null)
+        assistantChannel = null
+        assistantBridge.detach()
         chatImagePicker?.dispose()
         chatImagePicker = null
         votedView = null

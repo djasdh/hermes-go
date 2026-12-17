@@ -41,6 +41,9 @@ stdin、stdout 每行一个 UTF-8 JSON 对象；诊断输出走 stderr。启动�
 | `desktop.subscribe` | `{session_id, profile?, consumer?}`，获取共享 viewer 并返回当前完整快照。 |
 | `desktop.unsubscribe` | 同上。最后一个消费者释放才向 Gateway detach。忙碌或等待输入时由后台持有，直至结算。 |
 | `desktop.state` | `{session_id, profile?, epoch?}`，返回当前快照或 `null`，不会新建 viewer。 |
+| `desktop.live.start` | `{session_id, profile?, epoch?}`，绑定当前对话，返回 `{callId}`。实际连接结果通过 `desktop.live.changed` 发布。 |
+| `desktop.live.mute`、`desktop.live.stopTurn`、`desktop.live.end` | 同一对话的静音切换、提示语音模型现在回答、挂断。可带 `callId` 排除过期操作。 |
+| `desktop.live.signal` | Android 将 `desktop.live.media` 的 WebRTC 回执和数据通道原文交回对应 `callId`。详见 [Live](../docs/design/live.md)。 |
 | `desktop.history` | `{session_id, profile?, older?, limit?, epoch?}`，读取最新或更早一页，返回 `messages`、`pagination`、`tail`。更早页由 Node 合并到会话。 |
 | `desktop.pending` | `{session_id, profile?}`，读取未确认的提交。只允许用户明确用原身份、原内容重试。 |
 | `desktop.answer` | `{epoch, profile, session_id, kind, prompt_id, requestId, execution_generation, answer, answers?, reason?}`，返回布尔值。身份字段直接取自快照与 `state.prompts`。 |

@@ -1,0 +1,495 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hermes_go/runtime/hermes_chat_controller.dart';
+import 'package:hermes_go/runtime/hermes_runtime_client.dart';
+import 'package:hermes_go/runtime/live_media_host.dart';
+import 'package:hermes_go/ui/assistant/hermes_assistant_page.dart';
+import 'package:hermes_go/ui/hermes/hermes_home_page.dart';
+import 'package:hermes_go/ui/theme/theme.dart';
+
+import '../phone/support.dart';
+
+class _RuntimeCall {
+  const _RuntimeCall(this.method, this.params);
+
+  final String method;
+  final Map<String, Object?> params;
+}
+
+class _FakeRuntime extends HermesRuntimeClient {
+  final _events = StreamController<Map<Object?, Object?>>.broadcast(sync: true);
+  final calls = <_RuntimeCall>[];
+  final desktopAnswers = <Map<String, Object?>>[];
+  bool denyNextLiveStart = false;
+  int _version = 0;
+
+  @override
+  Stream<Map<Object?, Object?>> get events => _events.stream;
+
+  @override
+  Future<HermesRuntimeStatus> status() async => const HermesRuntimeStatus(
+    phase: HermesRuntimePhase.running,
+    connection: 'connected',
+    canonical: true,
+    profileId: 'default',
+  );
+
+  @override
+  Future<Map<String, Object?>> connectionConfig() async => const {'mode': 'local'};
+
+  @override
+  Future<void> saveConnectionConfig(Map<String, Object?> config) async {}
+
+  @override
+  Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
+    final safe = params ?? const <String, Object?>{};
+    calls.add(_RuntimeCall(method, safe));
+    if (method == 'desktop.request') {
+      final gatewayMethod = safe['method'] as String? ?? '';
+      final raw = safe['params'];
+      final gatewayParams = raw is Map ? raw.cast<String, Object?>() : const <String, Object?>{};
+      return _gateway(gatewayMethod, gatewayParams);
+    }
+    if (method == 'desktop.answer') {
+      desktopAnswers.add(safe);
+      _emitDesktopChanged(patch: const {'prompts': <Object?>[]});
+      return true;
+    }
+    if (method == 'desktop.live.start') {
+      if (denyNextLiveStart) {
+        denyNextLiveStart = false;
+        throw const HermesRuntimeException('PERMISSION_DENIED', '需要麦克风权限');
+      }
+      return {'callId': 'call-1'};
+    }
+    if (method == 'desktop.live.end') {
+      emitLive(status: 'idle');
+      return true;
+    }
+    if (method == 'desktop.live.mute' || method == 'desktop.live.stopTurn') return true;
+    return null;
+  }
+
+  Future<Map<Object?, Object?>> _gateway(String method, Map<String, Object?> params) async {
+    switch (method) {
+      case 'model.options':
+        return {'providers': <Object?>[], 'model': 'm0', 'provider': 'auto'};
+      case 'commands.catalog':
+        return {'pairs': <Object?>[], 'categories': <Object?>[]};
+      case 'config.get':
+        return {'value': params['key'] == 'yolo' ? '0' : 'manual'};
+      case 'approval.pending':
+        return {'approvals': <Object?>[]};
+      case 'session.list':
+        return {
+          'sessions': <Object?>[],
+          'scope': params['scope'] == 'live' ? 'live' : 'stored',
+          'next_cursor': null,
+        };
+      case 'session.most_recent':
+        return {'session_id': null};
+      case 'session.create':
+        _version = 1;
+        return {
+          'session_id': 'chat-1',
+          'stored_session_id': 'chat-1',
+          'info': {'approval_mode': 'manual'},
+          'desktopState': {
+            'epoch': 'epoch-1',
+            'profile': 'default',
+            'session_id': 'chat-1',
+            'stored_session_id': 'chat-1',
+            'version': 1,
+            'state': {
+              'messages': <Object?>[],
+              'busy': false,
+              'model': 'm0',
+              'provider': 'auto',
+              'revision': 0,
+              'executionGeneration': 0,
+              'title': '',
+              'prompts': <Object?>[],
+              'queue': <Object?>[],
+            },
+          },
+        };
+      case 'prompt.submit':
+        final text = params['text'] is String ? params['text'] as String : '';
+        _emitDesktopChanged(
+          patch: const {'busy': true, 'executionGeneration': 1, 'queue': <Object?>[]},
+          messageTail: [
+            {
+              'id': 'u1',
+              'role': 'user',
+              'parts': [
+                {'type': 'text', 'text': text},
+              ],
+            },
+          ],
+        );
+        return {'execution_generation': 1};
+      case 'session.interrupt':
+        return {'execution_generation': 1};
+      default:
+        return <Object?, Object?>{};
+    }
+  }
+
+  void setPrompts(List<Map<String, Object?>> prompts) {
+    _emitDesktopChanged(patch: {'prompts': prompts});
+  }
+
+  void _emitDesktopChanged({Map<String, Object?> patch = const {}, List<Object?>? messageTail}) {
+    final base = _version;
+    _version += 1;
+    final data = <String, Object?>{
+      'epoch': 'epoch-1',
+      'profile': 'default',
+      'session_id': 'chat-1',
+      'stored_session_id': 'chat-1',
+      'baseVersion': base,
+      'version': _version,
+      'patch': patch,
+    };
+    if (messageTail != null) {
+      data['messageStart'] = 0;
+      data['messageTail'] = messageTail;
+    }
+    emitBridge('desktop.changed', data);
+  }
+
+  void emitLive({required String status, bool muted = false, String caption = '', String? error}) {
+    emitBridge('desktop.live.changed', {
+      'callId': 'call-1',
+      'status': status,
+      'muted': muted,
+      'caption': caption,
+      'error': error ?? '',
+    });
+  }
+
+  void emitBridge(String event, Map<Object?, Object?> data) {
+    _events.add({'type': 'bridge', 'event': event, 'data': data});
+  }
+
+  List<Map<String, Object?>> gatewayParams(String method) => [
+    for (final call in calls)
+      if (call.method == 'desktop.request' && call.params['method'] == method)
+        (call.params['params'] as Map?)?.cast<String, Object?>() ?? const <String, Object?>{},
+  ];
+
+  List<Map<String, Object?>> liveParams(String method) => [
+    for (final call in calls)
+      if (call.method == method) call.params,
+  ];
+
+  Future<void> close() => _events.close();
+}
+
+class _FakeMediaHost extends LiveMediaHost {
+  final handled = <Map<Object?, Object?>>[];
+  int disposed = 0;
+
+  @override
+  Future<void> handle(Map<Object?, Object?> data) async {
+    handled.add(Map<Object?, Object?>.from(data));
+  }
+
+  @override
+  void dispose() {
+    disposed += 1;
+  }
+}
+
+Future<void> _pumpFrames(WidgetTester tester, {int frames = 6}) async {
+  for (var i = 0; i < frames; i++) {
+    await tester.pump(const Duration(milliseconds: 80));
+  }
+}
+
+Widget _app(Widget home) {
+  return ProviderScope(
+    child: MaterialApp(
+      theme: buildLightTheme(accent: AppAccent.rhine),
+      darkTheme: buildDarkTheme(accent: AppAccent.rhine),
+      home: home,
+    ),
+  );
+}
+
+void main() {
+  testWidgets('assistant route shares shell controller, sends, handles approval and finishes', (tester) async {
+    tester.view.physicalSize = const Size(1170, 2532);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+
+    final runtime = _FakeRuntime();
+    final controller = HermesChatController(client: runtime);
+    final host = _FakeMediaHost();
+    addTearDown(() async {
+      controller.dispose();
+      await runtime.close();
+    });
+
+    const channel = MethodChannel('hermes/assistant');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final platformCalls = <MethodCall>[];
+    var takeLaunch = false;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      platformCalls.add(call);
+      if (call.method == 'takeLaunch') return takeLaunch;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    FakePhoneNative().install();
+
+    await tester.pumpWidget(
+      _app(
+        HermesHomePage(
+          controller: controller,
+          liveClient: runtime,
+          mediaHostFactory: () => host,
+        ),
+      ),
+    );
+    await _pumpFrames(tester, frames: 3);
+
+    expect(find.byType(HermesHomePage), findsOneWidget);
+    expect(find.byType(HermesAssistantPage), findsNothing);
+    expect(platformCalls.where((call) => call.method == 'takeLaunch'), isNotEmpty);
+
+    // 系统入口先调 show（返回 true）；页面再调 takeLaunch -> true 打开路由。
+    takeLaunch = true;
+    const codec = StandardMethodCodec();
+    final response = await messenger.handlePlatformMessage(
+      'hermes/assistant',
+      codec.encodeMethodCall(const MethodCall('show')),
+      null,
+    );
+    expect(response, isNotNull);
+    expect(codec.decodeEnvelope(response!), isTrue);
+    await _pumpFrames(tester);
+
+    expect(find.byType(HermesAssistantPage), findsOneWidget);
+    expect(find.text('助理'), findsOneWidget);
+    expect(find.text('开始 Live'), findsOneWidget);
+
+    // 重复 show 不会叠加第二个独立路由。
+    await messenger.handlePlatformMessage(
+      'hermes/assistant',
+      codec.encodeMethodCall(const MethodCall('show')),
+      null,
+    );
+    await _pumpFrames(tester);
+    expect(find.byType(HermesAssistantPage), findsOneWidget);
+
+    // 无会话时发送消息：合理建立会话后提交，并渲染消息。
+    await tester.enterText(find.byKey(const ValueKey('assistant-composer')), '帮我看看');
+    await tester.pump();
+    await tester.tap(find.byTooltip('发送'));
+    await _pumpFrames(tester);
+
+    expect(runtime.gatewayParams('session.create'), hasLength(1));
+    final submit = runtime.gatewayParams('prompt.submit').single;
+    expect(submit['session_id'], 'chat-1');
+    expect(submit['text'], '帮我看看');
+    expect(controller.sessionId, 'chat-1');
+    expect(find.text('帮我看看'), findsOneWidget);
+
+    // 任务运行中发送键变为停止键，走同一个 controller。
+    expect(find.byTooltip('停止'), findsOneWidget);
+    await tester.tap(find.byTooltip('停止'));
+    await _pumpFrames(tester);
+    expect(runtime.gatewayParams('session.interrupt'), hasLength(1));
+    expect(find.text('已请求停止当前任务'), findsOneWidget);
+
+    // 待处理审批：直接通过共享 controller 响应并移除。
+    runtime.setPrompts([
+      {
+        'kind': 'approval',
+        'prompt_id': 'p1',
+        'session_id': 'chat-1',
+        'execution_generation': 1,
+        'approvalKind': 'command',
+        'command': 'echo hi',
+        'choices': ['once', 'deny'],
+      },
+    ]);
+    await tester.pump();
+    expect(find.text('需要授权：执行命令'), findsOneWidget);
+    await tester.tap(find.text('允许一次'));
+    await _pumpFrames(tester);
+    expect(runtime.desktopAnswers, hasLength(1));
+    expect(runtime.desktopAnswers.single['answer'], 'once');
+    expect(find.text('需要授权：执行命令'), findsNothing);
+
+    // 退出：调 finish 并恢复主界面；主对话页复用同一 controller 的消息。
+    await tester.tap(find.byKey(const ValueKey('assistant-exit')));
+    await _pumpFrames(tester, frames: 8);
+    expect(find.byType(HermesAssistantPage), findsNothing);
+    expect(find.byType(HermesHomePage), findsOneWidget);
+    expect(platformCalls.where((call) => call.method == 'finish'), hasLength(1));
+
+    expect(find.text('帮我看看'), findsOneWidget);
+  });
+
+  testWidgets('assistant live renders node state, forwards media, retries denied start and cleans up', (tester) async {
+    tester.view.physicalSize = const Size(1170, 2532);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+
+    final runtime = _FakeRuntime();
+    final controller = HermesChatController(client: runtime);
+    addTearDown(() async {
+      controller.dispose();
+      await runtime.close();
+    });
+    await controller.initialize();
+    expect(await controller.ensureSession(), 'chat-1');
+
+    final hosts = <_FakeMediaHost>[];
+    var exitCount = 0;
+    await tester.pumpWidget(
+      _app(
+        HermesAssistantPage(
+          controller: controller,
+          onExit: () => exitCount += 1,
+          liveClient: runtime,
+          mediaHostFactory: () {
+            final host = _FakeMediaHost();
+            hosts.add(host);
+            return host;
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(hosts, hasLength(1));
+    expect(find.text('开始 Live'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('assistant-live-start')));
+    await tester.pumpAndSettle();
+    expect(runtime.liveParams('desktop.live.start').single, {
+      'session_id': 'chat-1',
+      'profile': 'default',
+    });
+    // 尚未收到 Node 全量状态前不乐观改状态。
+    expect(find.text('开始 Live'), findsOneWidget);
+
+    runtime.emitLive(status: 'listening', caption: '你好，我在听');
+    await tester.pump();
+    expect(find.text('聆听中'), findsOneWidget);
+    expect(find.text('你好，我在听'), findsOneWidget);
+    expect(find.text('静音'), findsOneWidget);
+    expect(find.text('开始 Live'), findsNothing);
+
+    runtime.emitBridge('desktop.live.media', {
+      'callId': 'call-1',
+      'op': 'send',
+      'text': 'hi',
+    });
+    await tester.pump();
+    expect(hosts.single.handled, hasLength(1));
+    expect(hosts.single.handled.single['op'], 'send');
+    expect(hosts.single.handled.single['text'], 'hi');
+
+    // 全量状态替换：静音/字幕/状态都来自 Node。
+    runtime.emitLive(status: 'speaking', muted: true, caption: '正在回答');
+    await tester.pump();
+    expect(find.text('回答中'), findsOneWidget);
+    expect(find.text('正在回答'), findsOneWidget);
+    expect(find.text('取消静音'), findsOneWidget);
+    expect(find.text('已静音'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('assistant-live-mute')));
+    await tester.pump();
+    expect(runtime.liveParams('desktop.live.mute').single, {
+      'callId': 'call-1',
+      'session_id': 'chat-1',
+      'profile': 'default',
+    });
+    // 按钮只调 RPC；未收到 Node changed 前界面仍是上一份全量状态。
+    expect(find.text('取消静音'), findsOneWidget);
+    runtime.emitLive(status: 'speaking', muted: false, caption: '正在回答');
+    await tester.pump();
+    expect(find.text('静音'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('assistant-live-stop-turn')));
+    await tester.pump();
+    expect(runtime.liveParams('desktop.live.stopTurn').single, {
+      'callId': 'call-1',
+      'session_id': 'chat-1',
+      'profile': 'default',
+    });
+
+    await tester.tap(find.byKey(const ValueKey('assistant-live-end')));
+    await tester.pumpAndSettle();
+    expect(runtime.liveParams('desktop.live.end'), hasLength(1));
+    expect(find.text('开始 Live'), findsOneWidget);
+
+    // 权限拒绝：展示错误与重试入口，不自动开麦/静音。
+    runtime.denyNextLiveStart = true;
+    final muteCallsBefore = runtime.liveParams('desktop.live.mute').length;
+    await tester.tap(find.byKey(const ValueKey('assistant-live-start')));
+    await tester.pumpAndSettle();
+    expect(find.text('需要麦克风权限'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+    expect(runtime.liveParams('desktop.live.mute'), hasLength(muteCallsBefore));
+
+    await tester.tap(find.byKey(const ValueKey('assistant-live-start')));
+    await tester.pumpAndSettle();
+    expect(runtime.liveParams('desktop.live.start'), hasLength(3));
+    expect(runtime.liveParams('desktop.live.mute'), hasLength(muteCallsBefore));
+    expect(hosts, hasLength(1));
+    runtime.emitLive(status: 'listening', caption: '重试成功');
+    await tester.pump();
+    expect(find.text('聆听中'), findsOneWidget);
+
+    // 进后台：结束 Live 并释放薄层；回前台不自动重连。
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.pump();
+    expect(runtime.liveParams('desktop.live.end'), hasLength(2));
+    expect(hosts.single.disposed, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pumpAndSettle();
+    expect(runtime.liveParams('desktop.live.end'), hasLength(2));
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('开始 Live'), findsOneWidget);
+    expect(runtime.liveParams('desktop.live.start'), hasLength(3));
+
+    // 重新开始会创建新的单实例薄层，旧实例不再收媒体。
+    await tester.tap(find.byKey(const ValueKey('assistant-live-start')));
+    await tester.pumpAndSettle();
+    expect(hosts, hasLength(2));
+    runtime.emitLive(status: 'listening', caption: '再次开始');
+    await tester.pump();
+    runtime.emitBridge('desktop.live.media', {
+      'callId': 'call-1',
+      'op': 'send',
+      'text': 'again',
+    });
+    await tester.pump();
+    expect(hosts.first.handled, hasLength(1));
+    expect(hosts.last.handled.single['text'], 'again');
+
+    // 退出页面：结束 Live、释放薄层并回调退出。
+    await tester.tap(find.byKey(const ValueKey('assistant-exit')));
+    await tester.pumpAndSettle();
+    expect(exitCount, 1);
+    expect(runtime.liveParams('desktop.live.end'), hasLength(3));
+    expect(hosts.last.disposed, 1);
+  });
+}

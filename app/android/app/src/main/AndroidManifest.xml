@@ -13,6 +13,9 @@
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <!-- 声音与触感 (feel/FeelPlugin.kt). -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- WebRTC 语音通话/采集所需权限（运行时仍需用户授权）。 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Phone tool `intent kind=alarm/timer` (normal permission; some clock apps require it). -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
@@ -47,7 +50,48 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- 数字助理 ACTION_ASSIST 兜底入口；界面复用本 Activity 的 Flutter 引擎独立路由。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
+
+        <!-- 系统把 startAssistantActivity 放进独立的 assistant 任务，转回普通任务后再挂载 Flutter。 -->
+        <activity
+            android:name=".assistant.AssistantEntryActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+
+        <!-- 默认数字助理：VoiceInteractionService + Session；不读屏、不截屏、不热词、不做 ASR。 -->
+        <service
+            android:name=".assistant.HermesAssistantService"
+            android:label="@string/assistant_label"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/hermes_assistant_voice_interaction" />
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".assistant.HermesAssistantSessionService"
+            android:label="@string/assistant_label"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+
+        <!-- 仅满足 AOSP 对 recognitionService 元数据的校验；不录音、不启动识别、不做 ASR。 -->
+        <service
+            android:name=".assistant.HermesAssistantRecognitionService"
+            android:label="@string/assistant_label"
+            android:exported="true"
+            android:permission="android.permission.RECORD_AUDIO" />
 
         <!-- 本机 Hermes 运行时：PRoot + Node Bridge，后台执行 Agent 任务。 -->
         <service
