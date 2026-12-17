@@ -16,6 +16,8 @@ class HermesToolCard extends StatefulWidget {
     this.running = false,
     this.failed = false,
     this.initiallyExpanded = false,
+    this.expanded,
+    this.onExpandedChanged,
   });
 
   /// 工具名称。
@@ -33,6 +35,12 @@ class HermesToolCard extends StatefulWidget {
   /// 初始是否展开；默认 `false`：折叠，只显示 header。
   final bool initiallyExpanded;
 
+  /// 受控展开状态；非 null 时由父组件决定展开 / 收起（例如一键折叠全部）。
+  final bool? expanded;
+
+  /// 受控模式下用户点击 header 时回调目标状态。
+  final ValueChanged<bool>? onExpandedChanged;
+
   @override
   State<HermesToolCard> createState() => _HermesToolCardState();
 }
@@ -47,6 +55,10 @@ class _HermesToolCardState extends State<HermesToolCard> {
   }
 
   void _toggle() {
+    if (widget.expanded != null) {
+      widget.onExpandedChanged?.call(!widget.expanded!);
+      return;
+    }
     setState(() => _expanded = !_expanded);
   }
 
@@ -56,7 +68,8 @@ class _HermesToolCardState extends State<HermesToolCard> {
     final colors = AppColors.of(context);
     final detail = widget.detail;
     final hasDetail = detail != null && detail.trim().isNotEmpty;
-    final actionLabel = _expanded ? '收起工具详情' : '展开工具详情';
+    final expanded = widget.expanded ?? _expanded;
+    final actionLabel = expanded ? '收起工具详情' : '展开工具详情';
 
     final IconData statusIcon;
     final Color statusColor;
@@ -83,7 +96,7 @@ class _HermesToolCardState extends State<HermesToolCard> {
           children: [
             Semantics(
               button: true,
-              expanded: _expanded,
+              expanded: expanded,
               label: actionLabel,
               child: Tooltip(
                 message: actionLabel,
@@ -122,7 +135,7 @@ class _HermesToolCardState extends State<HermesToolCard> {
                           ],
                           const SizedBox(width: 4),
                           AnimatedRotation(
-                            turns: _expanded ? 0.5 : 0,
+                            turns: expanded ? 0.5 : 0,
                             duration: const Duration(milliseconds: 180),
                             curve: Curves.easeOutCubic,
                             child: Icon(Icons.expand_more_rounded, size: 18, color: scheme.onSurfaceVariant),
@@ -138,7 +151,7 @@ class _HermesToolCardState extends State<HermesToolCard> {
               duration: const Duration(milliseconds: 180),
               curve: Curves.easeOutCubic,
               alignment: Alignment.topCenter,
-              child: _expanded
+              child: expanded
                   ? Padding(
                       padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                       child: hasDetail

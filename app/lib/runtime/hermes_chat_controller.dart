@@ -328,8 +328,7 @@ class HermesChatController extends ChangeNotifier {
   bool _desktopSnapshotAgain = false;
   final Map<String, int> _desktopMessageIds = {};
 
-  // Live token throughput metrics for the current turn (see [tokensPerSecond]).
-  static const List<String> _explicitRateFields = ['tokens_per_s', 'tokensPerSecond', 'avg_tps', 'tps'];
+  // Average output throughput for the current/last turn (see [tokensPerSecond]).
   static const List<String> _cumulativeTokenFields = [
     'output',
     'completion',
@@ -341,20 +340,20 @@ class HermesChatController extends ChangeNotifier {
   bool _metricsTurnActive = false;
   String? _tokenBaselineField;
   double? _tokenBaseline;
-  DateTime? _localTurnStartedAt;
+  String? _idleCumulativeField;
+  double? _idleCumulativeTokens;
+  DateTime? _activeTurnStartedAt;
 
   String? get sessionId => _sessionId;
   String? get storedSessionId => _storedSessionId;
   String? get sessionTitle => _sessionTitle;
 
-  /// 当前回合的实时输出速率（tok/s）。
+  /// 当前（或最近一回合）的平均输出速度（tok/s）。
   ///
-  /// 优先级：usage 中的显式速率字段 → 累计输出 token 相对回合起始
-  /// baseline 的增量 / 已过时间 → 当前 assistant 消息字符估算。
-  /// 回合结束后保留最后一次有效值；没有可用数据时返回 `null`。
+  /// 用整回合累计输出 token 增量 ÷ 回合实际耗时计算，包含思考与工具等待时间；
+  /// 没有 token 计数时按当前回合助手文本 + 思考内容的字符数估算。回合结束后保留
+  /// 最后一次有效平均值；没有数据时返回 `null`。
   double? get tokensPerSecond {
-    final explicit = _explicitTokensPerSecond();
-    if (explicit != null) return explicit;
     if (_metricsTurnActive) {
       final measured = _measuredTokensPerSecond();
       if (measured != null) return measured;
@@ -2523,31 +2522,9 @@ class HermesChatController extends ChangeNotifier {
     _metricsTurnActive = false;
     _tokenBaselineField = null;
     _tokenBaseline = null;
-    _localTurnStartedAt = null;
-  }
-
-  static double? _positiveFiniteNum(Object? value) {
-    if (value is! num) return null;
-    final number = value.toDouble();
-    if (!number.isFinite || number <= 0) return null;
-    return number;
-  }
-
-  double? _explicitRateFromMap(Map<Object?, Object?> map) {
-    for (final field in _explicitRateFields) {
-      final rate = _positiveFiniteNum(map[field]);
-      if (rate != null) return rate;
-    }
-    return null;
-  }
-
-  double? _explicitTokensPerSecond() {
-    final state = _desktopStateRaw;
-    if (state == null) return null;
-    final usage = _map(state['usage']);
-    final fromUsage = _explicitRateFromMap(usage);
-    if (fromUsage != null) return fromUsage;
-    return _explicitRateFromMap(state);
+    _idleCumulativeField = null;
+    _idleCumulativeTokens = null;
+    _activeTurnStartedAt = null;
   }
 
   (String, double)? _currentCumulativeTokenEntry() {
@@ -2585,23 +2562,19 @@ class HermesChatController extends ChangeNotifier {
   }
 
   double? _currentTurnElapsedSeconds() {
-    final now = DateTime.now();
-    for (final start in [_turnStartedAtFromState(), _localTurnStartedAt]) {
-      if (start == null) continue;
-      final elapsed = now.difference(start).inMicroseconds / 1000000;
-      if (elapsed.isFinite && elapsed > 0) return elapsed;
-    }
-    return null;
+    final start = _activeTurnStartedAt;
+    if (start == null) return null;
+    final elapsed = DateTime.now().difference(start).inMicroseconds / 1000000;
+    if (!elapsed.isFinite || elapsed <= 0) return null;
+    return elapsed;
   }
 
   void _updateTokenBaseline() {
+    if (_tokenBaselineField != null && _tokenBaseline != null) return;
     final current = _currentCumulativeTokenEntry();
     if (current == null) return;
-    final field = current.$1;
-    final value = current.$2;
-    if (_tokenBaselineField == field && _tokenBaseline != null) return;
-    _tokenBaselineField = field;
-    _tokenBaseline = value;
+    _tokenBaselineField = current.$1;
+    _tokenBaseline = current.$2;
   }
 
   double? _measuredTokensPerSecond() {
@@ -2623,15 +2596,30 @@ class HermesChatController extends ChangeNotifier {
   double? _estimatedTokensPerSecond() {
     final elapsed = _currentTurnElapsedSeconds();
     if (elapsed == null || elapsed < 0.2) return null;
-    HermesChatMessage? assistant;
+    var startIndex = 0;
+    var foundUser = false;
     for (var i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role == HermesChatRole.assistant) {
-        assistant = messages[i];
+      if (messages[i].role == HermesChatRole.user) {
+        startIndex = i + 1;
+        foundUser = true;
         break;
       }
     }
-    if (assistant == null) return null;
-    final characters = assistant.text.length + assistant.reasoning.length;
+    var characters = 0;
+    if (foundUser) {
+      for (var i = startIndex; i < messages.length; i++) {
+        final message = messages[i];
+        if (message.role != HermesChatRole.assistant) continue;
+        characters += message.text.length + message.reasoning.length;
+      }
+    } else {
+      for (var i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role == HermesChatRole.assistant) {
+          characters = messages[i].text.length + messages[i].reasoning.length;
+          break;
+        }
+      }
+    }
     if (characters <= 0) return null;
     final rate = characters / 4 / elapsed;
     if (!rate.isFinite || rate <= 0) return null;
@@ -2643,32 +2631,47 @@ class HermesChatController extends ChangeNotifier {
     if (busy == true) {
       if (!_metricsTurnActive) {
         _lastTokensPerSecond = null;
+        _metricsTurnActive = true;
+        _activeTurnStartedAt = _turnStartedAtFromState() ?? DateTime.now();
         _tokenBaselineField = null;
         _tokenBaseline = null;
-        _localTurnStartedAt = DateTime.now();
-        _metricsTurnActive = true;
+        final entry = _currentCumulativeTokenEntry();
+        if (entry != null) {
+          _tokenBaselineField = entry.$1;
+          // Prefer the last idle cumulative count so tokens emitted before the
+          // first busy snapshot are still included in this turn's average.
+          if (_idleCumulativeField == entry.$1 &&
+              _idleCumulativeTokens != null &&
+              _idleCumulativeTokens! <= entry.$2) {
+            _tokenBaseline = _idleCumulativeTokens;
+          } else {
+            _tokenBaseline = entry.$2;
+          }
+        }
+      } else {
+        _updateTokenBaseline();
       }
-      _updateTokenBaseline();
-      final explicit = _explicitTokensPerSecond();
-      final measured = _measuredTokensPerSecond();
-      final estimated = _estimatedTokensPerSecond();
-      final current = explicit ?? measured ?? estimated;
+      final current = _measuredTokensPerSecond() ?? _estimatedTokensPerSecond();
       if (current != null && current.isFinite && current > 0) {
         _lastTokensPerSecond = current;
       }
     } else if (busy == false) {
-      if (!_metricsTurnActive) return;
-      _updateTokenBaseline();
-      final explicit = _explicitTokensPerSecond();
-      final measured = _measuredTokensPerSecond();
-      final current = explicit ?? measured;
-      if (current != null && current.isFinite && current > 0) {
-        _lastTokensPerSecond = current;
+      if (_metricsTurnActive) {
+        _updateTokenBaseline();
+        final current = _measuredTokensPerSecond() ?? _estimatedTokensPerSecond();
+        if (current != null && current.isFinite && current > 0) {
+          _lastTokensPerSecond = current;
+        }
+        _metricsTurnActive = false;
+        _tokenBaselineField = null;
+        _tokenBaseline = null;
+        _activeTurnStartedAt = null;
       }
-      _metricsTurnActive = false;
-      _tokenBaselineField = null;
-      _tokenBaseline = null;
-      _localTurnStartedAt = null;
+      final entry = _currentCumulativeTokenEntry();
+      if (entry != null) {
+        _idleCumulativeField = entry.$1;
+        _idleCumulativeTokens = entry.$2;
+      }
     }
   }
 
@@ -3073,28 +3076,60 @@ class HermesChatController extends ChangeNotifier {
       } else if (role == 'assistant') {
         final messageError = _text(message['error']);
         final interrupted = message['interrupted'] == true;
-        final reasoning = parts
-            .where((part) => _text(part['type']) == 'reasoning' && part['text'] is String)
-            .map((part) => part['text'] as String)
-            .join('\n\n')
-            .trim();
-        if (reasoning.isNotEmpty ||
-            text.isNotEmpty ||
-            interrupted ||
-            (pending && toolParts.isEmpty && messageError == null)) {
+        String? pendingReasoning;
+        final pendingText = <String>[];
+        var chunkIndex = 0;
+        var emitted = false;
+
+        void flushAssistant({bool finalChunk = false}) {
+          final reasoning = (pendingReasoning ?? '').trim();
+          final text = pendingText.join();
+          pendingReasoning = null;
+          pendingText.clear();
+          if (text.isEmpty && reasoning.isEmpty) return;
+          final key = chunkIndex == 0 ? 'm:$messageId:assistant' : 'm:$messageId:assistant:$chunkIndex';
+          chunkIndex++;
+          rendered.add(
+            HermesChatMessage(
+              id: _stableId(_desktopMessageIds, key),
+              role: HermesChatRole.assistant,
+              text: text,
+              reasoning: reasoning,
+              interrupted: finalChunk && interrupted,
+            ),
+          );
+          emitted = true;
+        }
+
+        for (var i = 0; i < parts.length; i++) {
+          final part = parts[i];
+          final type = _text(part['type']);
+          if (type == 'reasoning') {
+            final value = part['text'];
+            if (value is String && value.isNotEmpty) {
+              // 每一次模型调用的 reasoning part 单独成为一个 Thought 段。
+              if (pendingReasoning != null || pendingText.isNotEmpty) flushAssistant();
+              pendingReasoning = value;
+            }
+          } else if (type == 'text') {
+            final value = part['text'];
+            if (value is String) pendingText.add(value);
+          } else if (type == 'tool-call') {
+            flushAssistant();
+            rendered.add(_renderToolPart(part, 'm:$messageId:tool:$i'));
+            emitted = true;
+          }
+        }
+        flushAssistant(finalChunk: true);
+        if (!emitted && (interrupted || (pending && messageError == null))) {
           rendered.add(
             HermesChatMessage(
               id: _stableId(_desktopMessageIds, 'm:$messageId:assistant'),
               role: HermesChatRole.assistant,
-              text: text,
-              reasoning: reasoning,
+              text: '',
               interrupted: interrupted,
             ),
           );
-        }
-        for (var i = 0; i < parts.length; i++) {
-          if (_text(parts[i]['type']) != 'tool-call') continue;
-          rendered.add(_renderToolPart(parts[i], 'm:$messageId:tool:$i'));
         }
         if (messageError != null) {
           rendered.add(

@@ -2,8 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../runtime/hermes_chat_controller.dart';
+import '../../state/interface_settings_state.dart';
 import '../../runtime/hermes_runtime_api.dart';
 import 'hermes_connection_sheet.dart';
 import 'hermes_model_sheet.dart';
@@ -41,8 +43,8 @@ class _SettingsSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return DefaultTabController(
-      length: 4,
-      initialIndex: initialTab.clamp(0, 3),
+      length: 5,
+      initialIndex: initialTab.clamp(0, 4),
       child: Column(
         children: [
           Padding(
@@ -59,11 +61,14 @@ class _SettingsSheet extends StatelessWidget {
             ),
           ),
           TabBar(
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
             tabs: const [
               Tab(icon: Icon(Icons.link, size: 20), text: '连接'),
               Tab(icon: Icon(Icons.memory, size: 20), text: '模型'),
               Tab(icon: Icon(Icons.shield_outlined, size: 20), text: '授权'),
               Tab(icon: Icon(Icons.widgets_outlined, size: 20), text: '运行时'),
+              Tab(icon: Icon(Icons.dashboard_customize_outlined, size: 20), text: '界面'),
             ],
           ),
           Expanded(
@@ -73,6 +78,7 @@ class _SettingsSheet extends StatelessWidget {
                 HermesModelPanel(controller: controller),
                 _ApprovalPanel(controller: controller),
                 _RuntimePanelHost(controller: controller),
+                const _InterfacePanel(),
               ],
             ),
           ),
@@ -112,6 +118,59 @@ Future<void> _openAssistantSettings(BuildContext context) async {
   if (!opened && context.mounted) {
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
       const SnackBar(content: Text('无法打开系统默认助理设置')),
+    );
+  }
+}
+
+class _InterfacePanel extends StatelessWidget {
+  const _InterfacePanel();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Consumer(
+      builder: (context, ref, _) {
+        final settings = ref.watch(interfaceSettingsProvider);
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 18),
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+              child: Text(
+                '对话界面',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.onSurfaceVariant, letterSpacing: 0.4),
+              ),
+            ),
+            Container(
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: scheme.outlineVariant),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: SwitchListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                title: const Text('思考框默认隐藏', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+                subtitle: Text(
+                  '开启后 Thought 面板默认折叠，点击标题可展开',
+                  style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                ),
+                value: settings.thinkingCollapsedByDefault,
+                onChanged: (value) => unawaited(
+                  ref.read(interfaceSettingsProvider.notifier).setThinkingCollapsedByDefault(value),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 12, 4, 0),
+              child: Text(
+                '更多界面设置后续会陆续加入。',
+                style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
