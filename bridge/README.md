@@ -53,7 +53,8 @@ stdin、stdout 每行一个 UTF-8 JSON 对象；诊断输出走 stderr。启动�
 ```
 
 - `connection.state` 的 `connected` 帧携带 UUID `epoch`。重拨时旧授权和版本失效，Node 按 stored ID 自动恢复已持有的订阅。恢复失败发 `desktop.recoveryFailed`。错误帧为 `{type:"error",id,error:{code,message,data?}}`，`STALE_CONNECTION` 要求重新取得当前连接的状态。
-- 以 `(epoch, profile, session_id)` 隔离。`baseVersion=0` 初始化，其他帧只在本地版本等于 `baseVersion` 时应用。`patch` 按顶层键替换；若带 `messageStart`，保留原消息列表此前的条目，余下部分整体换为 `messageTail`。漏帧读 `desktop.state`。流式更新通常合并 30 ms，终态与交互立即发布。
+- 每个 `(epoch, profile, session_id)` 的 `version` 严格递增。Node 淘汰会话缓存时保留最后发布的版本，重建时发送 `baseVersion=0` 的完整帧，版本继续递增。只有新连接才重置水位。
+- 同一作用域内忽略 `version` 小于或等于当前水位的帧。更新的完整帧直接替换状态；增量帧要求本地版本等于 `baseVersion`，否则读 `desktop.state` 补齐。`patch` 按顶层键替换；若带 `messageStart`，保留原消息列表此前的条目，余下部分整体换为 `messageTail`。流式更新通常合并 30 ms，终态与交互立即发布。
 - 历史冷恢复并发读取 REST 和 WS，比较持久行号；出现 HTTP 失败时可用 WS 存储行恢复。`state.historyTail.possiblyTruncated` 表示可读取更早页。`local` 使用 `hermes gateway tickets --serve` 签发一次性 `native-http` 票据；远端令牌模式使用 `protocols: []`、`…/api/ws?token=…`，REST 仅通过 `X-Hermes-Session-Token` 请求头发送令牌。
 - 待确认输入与运行中的消息尾部保存在 `$HOME/.hermes-go/desktop`，以服务端、Profile、会话隔离。Android 的 `$HOME` 绑定应用私有持久目录。传输中断不会触发自动重发。
 

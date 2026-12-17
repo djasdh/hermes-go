@@ -232,6 +232,44 @@ void main() {
     expect(runtime.requests('session.mutate'), isEmpty);
   });
 
+  test('缓存重建后的完整帧可以跳版，迟到或重复的完整帧不覆盖新消息', () async {
+    await setUpController();
+    runtime.onRequest = (method, params) async {
+      if (method == 'session.resume') return _snapshot(version: 2);
+      return _defaultRequest(method, params);
+    };
+    expect(await controller.resumeSession('stored-1'), isTrue);
+    runtime.calls.clear();
+
+    void emit(int base, int version, String text) {
+      runtime.emit({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 'runtime-1',
+          'stored_session_id': 'stored-1',
+          'baseVersion': base,
+          'version': version,
+          'patch': {'busy': false, 'title': text},
+          'messageStart': 0,
+          'messageTail': [_textMessage('m', 'assistant', text)],
+        },
+      });
+    }
+
+    emit(0, 5, '重建');
+    emit(0, 1, '迟到');
+    emit(0, 5, '重复');
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.messages.single.text, '重建');
+    emit(5, 6, '续写');
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.messages.single.text, '续写');
+    expect(runtime.calls.where((c) => c.method == 'desktop.state'), isEmpty);
+  });
+
   test('missing desktop.changed baseVersion fetches full desktop.state snapshot', () async {
     await setUpController();
     runtime.onRequest = (method, params) async {

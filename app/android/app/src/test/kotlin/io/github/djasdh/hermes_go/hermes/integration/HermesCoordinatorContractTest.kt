@@ -266,7 +266,7 @@ class HermesCoordinatorContractTest {
     }
 
     @Test
-    fun baseVersionZeroReinitializesStateEvenWhenVersionRestarts() {
+    fun baseVersionZeroReplacesStateOnlyAboveThePublishedVersion() {
         val c = newCoordinator()
         val flow = Flow(c)
         flow.start(mapOf("busy" to true, "executionGeneration" to 7L))
@@ -277,9 +277,15 @@ class HermesCoordinatorContractTest {
         )
         assertEquals("第一段", cardOf(c)["body"])
 
-        // 同一连接 epoch 的初始化帧重置状态，允许 version 从 1 重新开始。
+        // 同一连接内，缓存重建的完整帧可以跳过缺失的版本；旧帧不能复活上轮通知。
+        for (version in listOf(1L, 2L)) {
+            assertEquals(StateChange.Ignored, c.applyChanged(
+                changed(version = version, baseVersion = 0, patch = mapOf("busy" to false)),
+            ))
+        }
+        assertEquals("第一段", cardOf(c)["body"])
         val reset = c.applyChanged(
-            changed(version = 1, baseVersion = 0, patch = mapOf("busy" to false, "executionGeneration" to 9L),
+            changed(version = 5, baseVersion = 0, patch = mapOf("busy" to false, "executionGeneration" to 9L),
                 messageStart = 0, messageTail = listOf(assistantMessage("重置完成", pending = false))),
         )
         assertEquals(StateChange.Applied("sess-1", "default"), reset)
@@ -287,7 +293,7 @@ class HermesCoordinatorContractTest {
         assertNull(c.respond("interrupt"))
 
         val next = c.applyChanged(
-            changed(version = 2, baseVersion = 1, patch = mapOf("busy" to true, "executionGeneration" to 10L)),
+            changed(version = 6, baseVersion = 5, patch = mapOf("busy" to true, "executionGeneration" to 10L)),
         )
         assertEquals(StateChange.Applied("sess-1", "default"), next)
         assertEquals(10L, interruptParams(c.respond("interrupt")!!)["execution_generation"])

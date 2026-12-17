@@ -448,6 +448,41 @@ test('使用官方缓存默认上限（24 条），淘汰时清理 stored 反向
   assert.ok(changes.length >= total)
 })
 
+test('同一连接淘汰后完整重建，快照与事件两条路径均延续各自 Profile 的发布水位', () => {
+  const { state, changes } = setup()
+  const snapshot = (id: string) => ({ session_id: id, stored_session_id: `stored-${id}`,
+    running: false, chatMessages: [message(id)] })
+  state.snapshot('work', snapshot('s'))
+  state.update('work', 's', { title: '旧标题' })
+  const evict = () => {
+    for (let i = 0; i < 26; i++) state.snapshot('work', snapshot(`other-${i}`))
+    assert.equal(state.read('work', 's'), null)
+  }
+  evict()
+  state.snapshot('other', snapshot('s'))
+  assert.equal(state.read('other', 's')?.version, 1)
+  state.snapshot('work', snapshot('s'))
+  const rebuilt = changes.at(-1)!
+  assert.equal(rebuilt.baseVersion, 0)
+  assert.equal(rebuilt.version, 3)
+  assert.equal(rebuilt.messageStart, 0)
+  assert.deepEqual(rebuilt.messageTail, [message('s')])
+  assert.equal(state.read('work', 'stored-s')?.version, 3)
+  assert.equal(state.read('work', 's')?.state.title, undefined)
+  state.update('work', 's', { title: '新标题' })
+  assert.equal(changes.at(-1)?.baseVersion, 3)
+  assert.equal(changes.at(-1)?.version, 4)
+  evict()
+  state.event('work', { session_id: 's', type: 'message.delta', payload: { text: '新回合' } })
+  assert.equal(state.read('work', 's')?.version, 5)
+  assert.equal(changes.at(-1)?.baseVersion, 0)
+  state.close()
+  const fresh = setup().state
+  fresh.snapshot('work', snapshot('s'))
+  assert.equal(fresh.read('work', 's')?.version, 1)
+  fresh.close()
+})
+
 test('snapshot 立即发送并清除旧流式定时器；不修改输入对象', async () => {
   const { state, changes } = setup()
   state.snapshot('p', {

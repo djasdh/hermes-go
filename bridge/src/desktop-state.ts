@@ -51,6 +51,8 @@ interface ProfileBucket {
   cache: SessionStateCache
   entries: Map<string, Entry>
   stored: Map<string, string>
+  // 缓存淘汰只释放内容；同一连接内重新初始化仍须超过该会话最后发布的版本。
+  evictedVersions: Map<string, number>
 }
 
 type Change = {
@@ -212,6 +214,7 @@ export class DesktopState {
       cache: undefined as unknown as SessionStateCache,
       entries: new Map(),
       stored: new Map(),
+      evictedVersions: new Map(),
     }
     bucket.cache = new SessionStateCache({
       isReferenced: (runtimeId, state) =>
@@ -233,6 +236,7 @@ export class DesktopState {
       if (entry.timer !== null) clearTimeout(entry.timer)
       entry.timer = null
       entry.pending = false
+      if (entry.version > 0) bucket.evictedVersions.set(runtimeId, entry.version)
       bucket.entries.delete(runtimeId)
       if (entry.storedId && bucket.stored.get(entry.storedId) === runtimeId) {
         bucket.stored.delete(entry.storedId)
@@ -379,7 +383,9 @@ export class DesktopState {
       return
     }
     const baseVersion = entry.version
-    entry.version = baseVersion + 1
+    // baseVersion=0 表示完整帧，并不意味着版本从 1 重新计数。
+    entry.version = (baseVersion || bucket.evictedVersions.get(entry.runtimeId) || 0) + 1
+    if (baseVersion === 0) bucket.evictedVersions.delete(entry.runtimeId)
     entry.published = clonePublished(entry.state)
     const output: Record<string, unknown> = {
       profile: bucket.profile,
@@ -587,7 +593,7 @@ export class DesktopState {
     if (!bucket) return null
     const entry = this.findEntry(bucket, id)
     if (!entry) return null
-    if (entry.pending) this.flush(bucket, entry, false)
+    if (entry.pending || !entry.published) this.flush(bucket, entry, false)
     if (this.closed) return null
     const current = bucket.entries.get(entry.runtimeId)
     if (!current) return null
@@ -613,6 +619,7 @@ export class DesktopState {
       }
       bucket.entries.clear()
       bucket.stored.clear()
+      bucket.evictedVersions.clear()
       bucket.cache.clear()
     }
     this.buckets.clear()

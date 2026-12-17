@@ -104,12 +104,11 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
             initialize(session, epoch, stored.value, version, patch, messageStart, messageTail)
             return StateChange.Applied(id, profile)
         }
-        if (existing.state.epoch != epoch) return StateChange.Ignored
+        if (existing.state.epoch != epoch || version <= existing.state.version) return StateChange.Ignored
         if (baseVersion == 0L) {
             initialize(existing, epoch, stored.value, version, patch, messageStart, messageTail)
             return StateChange.Applied(id, profile)
         }
-        if (version <= existing.state.version) return StateChange.Ignored
         if (baseVersion != existing.state.version) return StateChange.NeedState(id, profile)
 
         val beforeActive = existing.state.active
