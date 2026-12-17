@@ -47,11 +47,11 @@ void main() {
     expect(find.text('对话'), findsNothing);
     expect(find.text('手机'), findsNothing);
 
-    // 顶栏独立 Live 按钮 → 打开莱茵风格占位页，不发起任何会话。
+    // 打开独立语音页后，由用户手动开始通话。
     await tester.tap(find.text('Live'));
     await _pumpFor(tester, 0.8);
     expect(find.text('Live 语音'), findsOneWidget);
-    expect(find.text('入口已就绪，语音会话尚未接入。'), findsOneWidget);
+    expect(find.text('开始 Live'), findsOneWidget);
 
     await tester.tap(find.byTooltip('返回'));
     await _pumpFor(tester, 0.8);

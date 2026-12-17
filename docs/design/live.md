@@ -1,6 +1,6 @@
 # 数字助理与 Desktop Live
 
-系统数字助理进入独立 Flutter 页面。对话沿用主界面的 `HermesChatController`，Live 额外持有当前会话的共享 viewer。一次通话绑定 `epoch`、`profile`、`session_id`；通话结束释放自己的租约。仅 `session.interrupt` 中断任务，挂断语音不等同于停止任务。
+首页顶栏的 Live 和系统数字助理共用 `LiveBinding`、媒体宿主与主界面的 `HermesChatController`。打开页面后手动点「开始 Live」。在首页通话期间唤起助理可继续控制同一通话；退出最后一个语音页面或进入后台时挂断。Live 额外持有当前会话的共享 viewer。一次通话绑定 `epoch`、`profile`、`session_id`；通话结束释放自己的租约。仅 `session.interrupt` 中断任务，挂断语音不等同于停止任务。
 
 ## 职责
 

@@ -8,6 +8,7 @@ import 'package:hermes_go/runtime/hermes_chat_controller.dart';
 import 'package:hermes_go/runtime/hermes_runtime_client.dart';
 import 'package:hermes_go/runtime/live_media_host.dart';
 import 'package:hermes_go/ui/assistant/hermes_assistant_page.dart';
+import 'package:hermes_go/ui/assistant/live_binding.dart';
 import 'package:hermes_go/ui/hermes/hermes_home_page.dart';
 import 'package:hermes_go/ui/theme/theme.dart';
 
@@ -85,11 +86,7 @@ class _FakeRuntime extends HermesRuntimeClient {
       case 'approval.pending':
         return {'approvals': <Object?>[]};
       case 'session.list':
-        return {
-          'sessions': <Object?>[],
-          'scope': params['scope'] == 'live' ? 'live' : 'stored',
-          'next_cursor': null,
-        };
+        return {'sessions': <Object?>[], 'scope': params['scope'] == 'live' ? 'live' : 'stored', 'next_cursor': null};
       case 'session.most_recent':
         return {'session_id': null};
       case 'session.create':
@@ -222,6 +219,65 @@ Widget _app(Widget home) {
 }
 
 void main() {
+  testWidgets('首页 Live 与系统助理共享同一通话，最后一个页面退出才释放媒体', (tester) async {
+    final runtime = _FakeRuntime();
+    final controller = HermesChatController(client: runtime);
+    final hosts = <_FakeMediaHost>[];
+    const channel = MethodChannel('hermes/assistant');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var launch = false;
+    messenger.setMockMethodCallHandler(channel, (call) async => call.method == 'takeLaunch' && launch);
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(channel, null);
+      controller.dispose();
+      await runtime.close();
+    });
+    await tester.pumpWidget(
+      _app(
+        HermesHomePage(
+          controller: controller,
+          liveClient: runtime,
+          mediaHostFactory: () {
+            final host = _FakeMediaHost();
+            hosts.add(host);
+            return host;
+          },
+        ),
+      ),
+    );
+    await _pumpFrames(tester);
+    await tester.tap(find.text('Live'));
+    await _pumpFrames(tester);
+    expect(runtime.liveParams('desktop.live.start'), isEmpty);
+    await tester.tap(find.text('开始 Live'));
+    await _pumpFrames(tester);
+    runtime.emitLive(status: 'listening', caption: '共享字幕');
+    await tester.pump();
+    expect(find.text('共享字幕'), findsOneWidget);
+    launch = true;
+    await messenger.handlePlatformMessage(
+      'hermes/assistant',
+      const StandardMethodCodec().encodeMethodCall(const MethodCall('show')),
+      null,
+    );
+    await _pumpFrames(tester);
+    expect(find.byType(HermesAssistantPage), findsOneWidget);
+    expect(find.text('共享字幕'), findsOneWidget);
+    runtime.emitBridge('desktop.live.media', {'callId': 'call-1', 'op': 'send', 'text': 'one'});
+    expect(hosts.single.handled, hasLength(1));
+    await tester.tap(find.byTooltip('退出助理'));
+    await _pumpFrames(tester);
+    expect(runtime.liveParams('desktop.live.end'), isEmpty);
+    expect(hosts.single.disposed, 0);
+    await tester.tap(find.text('静音'));
+    await tester.pump();
+    expect(runtime.liveParams('desktop.live.mute').single['callId'], 'call-1');
+    await tester.tap(find.byTooltip('返回'));
+    await _pumpFrames(tester);
+    expect(runtime.liveParams('desktop.live.end').single['callId'], 'call-1');
+    expect(hosts.single.disposed, 1);
+  });
+
   testWidgets('assistant route shares shell controller, sends, handles approval and finishes', (tester) async {
     tester.view.physicalSize = const Size(1170, 2532);
     tester.view.devicePixelRatio = 3.0;
@@ -248,13 +304,7 @@ void main() {
     FakePhoneNative().install();
 
     await tester.pumpWidget(
-      _app(
-        HermesHomePage(
-          controller: controller,
-          liveClient: runtime,
-          mediaHostFactory: () => host,
-        ),
-      ),
+      _app(HermesHomePage(controller: controller, liveClient: runtime, mediaHostFactory: () => host)),
     );
     await _pumpFrames(tester, frames: 3);
 
@@ -279,11 +329,7 @@ void main() {
     expect(find.text('开始 Live'), findsOneWidget);
 
     // 重复 show 不会叠加第二个独立路由。
-    await messenger.handlePlatformMessage(
-      'hermes/assistant',
-      codec.encodeMethodCall(const MethodCall('show')),
-      null,
-    );
+    await messenger.handlePlatformMessage('hermes/assistant', codec.encodeMethodCall(const MethodCall('show')), null);
     await _pumpFrames(tester);
     expect(find.byType(HermesAssistantPage), findsOneWidget);
 
@@ -353,20 +399,17 @@ void main() {
 
     final hosts = <_FakeMediaHost>[];
     var exitCount = 0;
-    await tester.pumpWidget(
-      _app(
-        HermesAssistantPage(
-          controller: controller,
-          onExit: () => exitCount += 1,
-          liveClient: runtime,
-          mediaHostFactory: () {
-            final host = _FakeMediaHost();
-            hosts.add(host);
-            return host;
-          },
-        ),
-      ),
+    final live = LiveBinding(
+      controller,
+      client: runtime,
+      mediaHostFactory: () {
+        final host = _FakeMediaHost();
+        hosts.add(host);
+        return host;
+      },
     );
+    addTearDown(live.dispose);
+    await tester.pumpWidget(_app(HermesAssistantPage(live: live, onExit: () => exitCount += 1)));
     await tester.pump();
 
     expect(hosts, hasLength(1));
@@ -374,10 +417,7 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('assistant-live-start')));
     await tester.pumpAndSettle();
-    expect(runtime.liveParams('desktop.live.start').single, {
-      'session_id': 'chat-1',
-      'profile': 'default',
-    });
+    expect(runtime.liveParams('desktop.live.start').single, {'session_id': 'chat-1', 'profile': 'default'});
     // 尚未收到 Node 全量状态前不乐观改状态。
     expect(find.text('开始 Live'), findsOneWidget);
 
@@ -388,11 +428,7 @@ void main() {
     expect(find.text('静音'), findsOneWidget);
     expect(find.text('开始 Live'), findsNothing);
 
-    runtime.emitBridge('desktop.live.media', {
-      'callId': 'call-1',
-      'op': 'send',
-      'text': 'hi',
-    });
+    runtime.emitBridge('desktop.live.media', {'callId': 'call-1', 'op': 'send', 'text': 'hi'});
     await tester.pump();
     expect(hosts.single.handled, hasLength(1));
     expect(hosts.single.handled.single['op'], 'send');
@@ -476,17 +512,14 @@ void main() {
     expect(hosts, hasLength(2));
     runtime.emitLive(status: 'listening', caption: '再次开始');
     await tester.pump();
-    runtime.emitBridge('desktop.live.media', {
-      'callId': 'call-1',
-      'op': 'send',
-      'text': 'again',
-    });
+    runtime.emitBridge('desktop.live.media', {'callId': 'call-1', 'op': 'send', 'text': 'again'});
     await tester.pump();
     expect(hosts.first.handled, hasLength(1));
     expect(hosts.last.handled.single['text'], 'again');
 
     // 退出页面：结束 Live、释放薄层并回调退出。
     await tester.tap(find.byKey(const ValueKey('assistant-exit')));
+    await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
     expect(exitCount, 1);
     expect(runtime.liveParams('desktop.live.end'), hasLength(3));

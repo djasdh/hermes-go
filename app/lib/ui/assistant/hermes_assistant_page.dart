@@ -1,113 +1,43 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../runtime/hermes_chat_controller.dart';
-import '../../runtime/hermes_runtime_client.dart';
-import '../../runtime/live_media_host.dart';
 import '../hermes/hermes_chat_page.dart' show HermesPromptCard;
 import '../hermes/hermes_markdown.dart';
-import 'assistant_live_state.dart';
+import 'live_binding.dart';
+import 'live_controls.dart';
 
-typedef AssistantMediaHostFactory = LiveMediaHost Function();
-
-/// 独立极简助理对话 / Live 路由页。
-///
-/// 复用外壳持有的同一个 [HermesChatController]（含当前会话与待处理操作），
-/// Live 只渲染 Node 的全量 `desktop.live.changed` 状态，音频薄层由本页持有。
+/// 系统助理复用首页的聊天控制器和 Live 绑定。
 class HermesAssistantPage extends StatefulWidget {
-  const HermesAssistantPage({
-    super.key,
-    required this.controller,
-    required this.onExit,
-    this.liveClient,
-    this.mediaHostFactory,
-  });
+  const HermesAssistantPage({super.key, required this.live, required this.onExit});
 
-  final HermesChatController controller;
+  final LiveBinding live;
   final VoidCallback onExit;
-
-  /// 测试时可替换运行时与媒体宿主。
-  final HermesRuntimeClient? liveClient;
-  final AssistantMediaHostFactory? mediaHostFactory;
 
   @override
   State<HermesAssistantPage> createState() => _HermesAssistantPageState();
 }
 
-class _HermesAssistantPageState extends State<HermesAssistantPage> with WidgetsBindingObserver {
-  late final HermesRuntimeClient _liveClient;
-  late final StreamSubscription<Map<Object?, Object?>> _liveEvents;
+class _HermesAssistantPageState extends State<HermesAssistantPage> {
   final _composer = TextEditingController();
   final _scroll = ScrollController();
-
-  LiveMediaHost? _mediaHost;
-  AssistantLiveState? _liveState;
-  String? _liveActionError;
-  bool _liveCallBusy = false;
-  Map<String, Object?>? _liveTarget;
-  bool _exiting = false;
-
-  HermesChatController get _controller => widget.controller;
+  HermesChatController get _controller => widget.live.chat;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    _liveClient = widget.liveClient ?? HermesRuntimeClient();
-    _mediaHost = _newMediaHost();
-    _liveEvents = _liveClient.events.listen(
-      _onRuntimeEvent,
-      onError: (Object failure) {
-        if (!mounted) return;
-        setState(() => _liveActionError = _describeLiveError(failure));
-      },
-    );
+    widget.live.attach();
     _controller.addListener(_onControllerChanged);
-    unawaited(_controller.initialize());
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     _controller.removeListener(_onControllerChanged);
-    unawaited(_liveEvents.cancel());
-    unawaited(_endLive());
-    _disposeMediaHost();
+    widget.live.detach();
     _composer.dispose();
     _scroll.dispose();
     super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.paused &&
-        state != AppLifecycleState.hidden &&
-        state != AppLifecycleState.detached) {
-      return;
-    }
-    // 仅前台语音：进后台立即结束 Live 并释放音频薄层，不自动恢复或开麦。
-    unawaited(_endLive());
-    _disposeMediaHost();
-    if (mounted) setState(() => _liveState = null);
-  }
-
-  LiveMediaHost _newMediaHost() => (widget.mediaHostFactory ?? LiveMediaHost.new)();
-
-  void _ensureMediaHost() {
-    _mediaHost ??= _newMediaHost();
-  }
-
-  void _disposeMediaHost() {
-    final host = _mediaHost;
-    _mediaHost = null;
-    if (host == null) return;
-    try {
-      host.dispose();
-    } catch (_) {
-      // 资源释放失败不应阻塞退出或切后台。
-    }
   }
 
   void _onControllerChanged() {
@@ -119,136 +49,6 @@ class _HermesAssistantPageState extends State<HermesAssistantPage> with WidgetsB
         curve: Curves.easeOut,
       );
     });
-  }
-
-  void _onRuntimeEvent(Map<Object?, Object?> event) {
-    if (!mounted) return;
-    if (event['type'] == 'status' && _liveTarget != null) {
-      final status = event['status'];
-      if (status is Map && status['bridgeReady'] == false) {
-        _disposeMediaHost();
-        _liveTarget = null;
-        setState(() {
-          _liveState = null;
-          _liveActionError = 'Hermes 运行时已断开';
-        });
-      }
-    }
-    if (event['type'] != 'bridge') return;
-    final name = event['event'];
-    final raw = event['data'];
-    if (raw is! Map) return;
-    final data = raw.cast<Object?, Object?>();
-    if (name == 'desktop.live.changed') {
-      final target = _liveTarget;
-      if (target == null || (target['callId'] != null && data['callId'] != target['callId'])) return;
-      final next = AssistantLiveState.fromMap(data);
-      target['callId'] = next.callId;
-      setState(() {
-        _liveState = next;
-        if (!next.active) _liveTarget = null;
-      });
-      return;
-    }
-    if (name == 'desktop.live.media') {
-      final host = _mediaHost;
-      if (host != null && (data['op'] == 'close' || data['callId'] == _liveTarget?['callId'])) {
-        unawaited(_forwardMedia(host, data));
-      }
-    }
-  }
-
-  Future<void> _forwardMedia(LiveMediaHost host, Map<Object?, Object?> data) async {
-    try {
-      await host.handle(data);
-    } catch (_) {
-      // 音频薄层会自行把错误回执交给 Node；页面只负责转发。
-    }
-  }
-
-  String _describeLiveError(Object failure) {
-    if (failure is HermesRuntimeException) {
-      final message = failure.message?.trim();
-      return message != null && message.isNotEmpty ? message : failure.code;
-    }
-    if (failure is PlatformException) {
-      final message = failure.message?.trim();
-      return message != null && message.isNotEmpty ? message : failure.code;
-    }
-    if (failure is MissingPluginException) return '当前平台不支持 Live 语音';
-    final text = failure.toString().trim();
-    return text.isEmpty ? 'Live 操作失败' : text;
-  }
-
-  Future<void> _endLive() async {
-    final target = _liveTarget;
-    if (target == null) return;
-    _liveTarget = null;
-    try {
-      await _liveClient.bridgeCall('desktop.live.end', target);
-    } catch (_) {
-      // 运行时先退出时，本地媒体仍由页面释放。
-    }
-  }
-
-  Future<void> _startLive() async {
-    if (_liveCallBusy || _exiting || _liveTarget != null) return;
-    setState(() {
-      _liveCallBusy = true;
-      _liveActionError = null;
-    });
-    _ensureMediaHost();
-    final host = _mediaHost;
-    try {
-      final sessionId = await _controller.ensureSession();
-      if (!mounted || _exiting || host != _mediaHost) return;
-      if (sessionId == null || sessionId.isEmpty) {
-        throw const HermesRuntimeException('SESSION_NOT_FOUND', '当前还没有可用会话');
-      }
-      final params = <String, Object?>{'session_id': sessionId, 'profile': _controller.currentProfile};
-      _liveTarget = params;
-      final result = await _liveClient.bridgeCall('desktop.live.start', {...params});
-      if (result is Map && result['callId'] is String) params['callId'] = result['callId'];
-    } catch (failure) {
-      _liveTarget = null;
-      if (!mounted) return;
-      setState(() => _liveActionError = _describeLiveError(failure));
-    } finally {
-      if (mounted) {
-        setState(() => _liveCallBusy = false);
-      } else {
-        _liveCallBusy = false;
-      }
-    }
-  }
-
-  Future<void> _runLiveControl(String method) async {
-    final target = _liveTarget;
-    if (_liveCallBusy || _exiting || target == null) return;
-    setState(() {
-      _liveCallBusy = true;
-      _liveActionError = null;
-    });
-    try {
-      await _liveClient.bridgeCall(method, target);
-    } catch (failure) {
-      if (!mounted) return;
-      setState(() => _liveActionError = _describeLiveError(failure));
-    } finally {
-      if (mounted) {
-        setState(() => _liveCallBusy = false);
-      } else {
-        _liveCallBusy = false;
-      }
-    }
-  }
-
-  Future<void> _exit() async {
-    if (_exiting) return;
-    setState(() => _exiting = true);
-    unawaited(_endLive());
-    _disposeMediaHost();
-    if (mounted) widget.onExit();
   }
 
   Future<void> _send() async {
@@ -300,7 +100,7 @@ class _HermesAssistantPageState extends State<HermesAssistantPage> with WidgetsB
               return Column(
                 children: [
                   _header(context),
-                  _livePanel(context),
+                  LiveControls(live: widget.live),
                   if (_controller.error != null) _errorBanner(context, _controller.error!),
                   Expanded(
                     child: _controller.messages.isEmpty
@@ -348,7 +148,7 @@ class _HermesAssistantPageState extends State<HermesAssistantPage> with WidgetsB
           IconButton(
             key: const ValueKey('assistant-exit'),
             tooltip: '退出助理',
-            onPressed: _exiting ? null : () => unawaited(_exit()),
+            onPressed: widget.onExit,
             icon: const Icon(Icons.close_rounded),
           ),
           const SizedBox(width: 2),
@@ -367,135 +167,6 @@ class _HermesAssistantPageState extends State<HermesAssistantPage> with WidgetsB
             ),
           ),
           Icon(Icons.auto_awesome, size: 18, color: scheme.primary),
-        ],
-      ),
-    );
-  }
-
-  Widget _livePanel(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final state = _liveState;
-    final status = state?.status ?? AssistantLiveStatus.idle;
-    final active = state?.active ?? false;
-    final error = _liveActionError?.trim().isNotEmpty == true
-        ? _liveActionError!.trim()
-        : (state?.error?.trim().isNotEmpty == true ? state!.error!.trim() : null);
-    final showRetry = !active && error != null && error.isNotEmpty;
-    return Container(
-      key: const ValueKey('assistant-live-panel'),
-      margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.72),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: scheme.outlineVariant),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.graphic_eq,
-                size: 18,
-                color: active ? scheme.primary : scheme.onSurfaceVariant,
-              ),
-              const SizedBox(width: 6),
-              const Text('Live', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: active ? scheme.primaryContainer : scheme.surfaceContainerHigh,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  status.label,
-                  key: const ValueKey('assistant-live-status'),
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: active ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
-                  ),
-                ),
-              ),
-              if (state?.muted == true) ...[
-                const SizedBox(width: 6),
-                Text('已静音', style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant)),
-              ],
-              const Spacer(),
-              if (_liveCallBusy)
-                const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
-            ],
-          ),
-          if (state != null && state.caption.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 84),
-              child: SingleChildScrollView(
-                child: Text(
-                  state.caption,
-                  key: const ValueKey('assistant-live-caption'),
-                  style: TextStyle(fontSize: 12.5, height: 1.4, color: scheme.onSurface),
-                ),
-              ),
-            ),
-          ],
-          if (error != null && error.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Text(
-              error,
-              key: const ValueKey('assistant-live-error'),
-              style: TextStyle(fontSize: 12, color: scheme.error, height: 1.35),
-            ),
-          ],
-          const SizedBox(height: 8),
-          if (!active)
-            Row(
-              children: [
-                Tooltip(
-                  message: showRetry ? '重试 Live' : '开始 Live',
-                  child: FilledButton.icon(
-                    key: const ValueKey('assistant-live-start'),
-                    onPressed: _liveCallBusy || _exiting ? null : () => unawaited(_startLive()),
-                    icon: Icon(showRetry ? Icons.refresh_rounded : Icons.mic_none_rounded, size: 18),
-                    label: Text(showRetry ? '重试' : '开始 Live'),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    '仅前台语音，不自动开麦',
-                    style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
-                  ),
-                ),
-              ],
-            )
-          else
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                OutlinedButton.icon(
-                  key: const ValueKey('assistant-live-mute'),
-                  onPressed: _liveCallBusy || _exiting ? null : () => unawaited(_runLiveControl('desktop.live.mute')),
-                  icon: Icon(state?.muted == true ? Icons.mic_off_rounded : Icons.mic_rounded, size: 17),
-                  label: Text(state?.muted == true ? '取消静音' : '静音'),
-                ),
-                OutlinedButton.icon(
-                  key: const ValueKey('assistant-live-stop-turn'),
-                  onPressed: _liveCallBusy || _exiting ? null : () => unawaited(_runLiveControl('desktop.live.stopTurn')),
-                  icon: const Icon(Icons.stop_circle_outlined, size: 17),
-                  label: const Text('立即回答'),
-                ),
-                FilledButton.tonalIcon(
-                  key: const ValueKey('assistant-live-end'),
-                  onPressed: _liveCallBusy || _exiting ? null : () => unawaited(_runLiveControl('desktop.live.end')),
-                  icon: const Icon(Icons.call_end_rounded, size: 17),
-                  label: const Text('结束 Live'),
-                ),
-              ],
-            ),
         ],
       ),
     );
@@ -650,10 +321,7 @@ class _HermesAssistantPageState extends State<HermesAssistantPage> with WidgetsB
                 children: [
                   Icon(Icons.terminal, size: 16, color: scheme.primary),
                   const SizedBox(width: 6),
-                  Text(
-                    message.label ?? '命令结果',
-                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
-                  ),
+                  Text(message.label ?? '命令结果', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5)),
                 ],
               ),
               if (message.text.trim().isNotEmpty) ...[
@@ -715,10 +383,7 @@ class _HermesAssistantPageState extends State<HermesAssistantPage> with WidgetsB
                 hintMaxLines: 1,
                 filled: true,
                 isDense: true,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(22),
-                  borderSide: BorderSide.none,
-                ),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(22), borderSide: BorderSide.none),
                 contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
               ),
             ),
