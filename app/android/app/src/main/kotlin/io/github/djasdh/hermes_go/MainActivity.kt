@@ -1,6 +1,8 @@
 package io.github.djasdh.hermes_go
 
 import android.content.Context
+import android.app.NotificationManager
+import android.provider.Settings
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
@@ -17,6 +19,8 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import io.github.djasdh.hermes_go.feel.FeelPlugin
+import io.github.djasdh.hermes_go.hermes.HermesNotifications
+import io.github.djasdh.hermes_go.runtime.HermesRuntimeController
 import io.github.djasdh.hermes_go.performance.PerformancePlugin
 import io.github.djasdh.hermes_go.phone.PhoneControl
 import io.github.djasdh.hermes_go.phone.PhonePlugin
@@ -54,6 +58,10 @@ class MainActivity : FlutterActivity() {
 
     /** Device-test hook: `adb shell am start ... --ez hermes.start true`. */
     private fun handleRuntimeDebugIntent(intent: Intent?) {
+        if (intent?.action == HermesNotifications.OPEN) {
+            HermesNotifications.active?.focus(intent)?.let { HermesRuntimeController.get(this).focus(it) }
+            return
+        }
         when {
             intent?.getBooleanExtra("hermes.start", false) == true -> HermesRuntimeService.start(this)
             intent?.getBooleanExtra("hermes.install", false) == true -> HermesRuntimeService.start(this)
@@ -169,6 +177,21 @@ class MainActivity : FlutterActivity() {
         appChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
                 "getTimeZoneId" -> result.success(TimeZone.getDefault().id)
+                "notificationSettings" -> {
+                    val manager = getSystemService(NotificationManager::class.java)
+                    if (Build.VERSION.SDK_INT >= 33 && !manager.areNotificationsEnabled() &&
+                        checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                        !getPreferences(MODE_PRIVATE).getBoolean("notificationAsked", false)) {
+                        getPreferences(MODE_PRIVATE).edit().putBoolean("notificationAsked", true).apply()
+                        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 4712)
+                    } else {
+                        val standard = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                        val opened = Build.VERSION.SDK_INT >= 36 && manager.areNotificationsEnabled() &&
+                            runCatching { startActivity(Intent(standard).setAction(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)) }.isSuccess
+                        if (!opened) startActivity(standard)
+                    }
+                    result.success(null)
+                }
                 // 设置 → 性能 → 刷新率: auto | max | system, and whether Flutter is drawing.
                 "setRefreshRateMode" -> {
                     when (call.argument<String>("mode")) {

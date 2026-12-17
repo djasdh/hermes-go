@@ -39,6 +39,11 @@ class HermesRuntimeService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        HermesRuntimeController.get(this).notifications.start()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.i("HermesRuntime", "service action=${intent?.action}")
         when (intent?.action) {
@@ -57,6 +62,7 @@ class HermesRuntimeService : Service() {
     }
 
     override fun onDestroy() {
+        HermesRuntimeController.get(this).notifications.close()
         HermesRuntimeController.get(this).stop()
         super.onDestroy()
     }
@@ -98,7 +104,7 @@ class HermesRuntimeService : Service() {
             .setContentText("本机 Hermes 正在运行")
             .setOngoing(true)
             .setContentIntent(open)
-            .addAction(0, "停止", stop)
+            .addAction(0, "停止运行时", stop)
             .build()
     }
 

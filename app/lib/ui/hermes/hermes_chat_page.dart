@@ -1,13 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../runtime/hermes_chat_controller.dart';
 import '../../runtime/hermes_runtime_client.dart';
 import 'hermes_markdown.dart';
 
 class HermesChatPage extends StatefulWidget {
-  const HermesChatPage({super.key});
+  const HermesChatPage({super.key, this.onFocus});
+  final VoidCallback? onFocus;
 
   @override
   State<HermesChatPage> createState() => _HermesChatPageState();
@@ -16,13 +19,12 @@ class HermesChatPage extends StatefulWidget {
 class _HermesChatPageState extends State<HermesChatPage> {
   late final HermesChatController _controller;
   final _composer = TextEditingController();
-  final _clarify = TextEditingController();
   final _scroll = ScrollController();
 
   @override
   void initState() {
     super.initState();
-    _controller = HermesChatController();
+    _controller = HermesChatController(onFocus: () => widget.onFocus?.call());
     _controller.addListener(_scrollToEnd);
     unawaited(_controller.initialize());
   }
@@ -32,7 +34,6 @@ class _HermesChatPageState extends State<HermesChatPage> {
     _controller.removeListener(_scrollToEnd);
     _controller.dispose();
     _composer.dispose();
-    _clarify.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -61,8 +62,7 @@ class _HermesChatPageState extends State<HermesChatPage> {
       HermesRuntimePhase.notInstalled => '本机运行时未安装',
       HermesRuntimePhase.installing => progress == null ? '正在安装本机运行时' : '正在安装 $progress%',
       HermesRuntimePhase.starting => '正在启动本机 Hermes',
-      HermesRuntimePhase.running =>
-        status.connection == 'connected' ? '本机 Hermes · 已连接' : '本机 Hermes · 连接中',
+      HermesRuntimePhase.running => status.connection == 'connected' ? '本机 Hermes · 已连接' : '本机 Hermes · 连接中',
       HermesRuntimePhase.stopping => '正在停止',
       HermesRuntimePhase.stopped => '本机 Hermes 已停止',
       HermesRuntimePhase.error => status.error ?? '本机 Hermes 错误',
@@ -113,18 +113,16 @@ class _HermesChatPageState extends State<HermesChatPage> {
                         ],
                       ),
                     ),
-                    if (status.phase == HermesRuntimePhase.installing ||
-                        status.phase == HermesRuntimePhase.starting)
-                      const SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
+                    IconButton(
+                      tooltip: '通知与实时活动设置',
+                      onPressed: () => const MethodChannel('hermes/app').invokeMethod<void>('notificationSettings'),
+                      icon: const Icon(Icons.notifications_outlined),
+                    ),
+                    if (status.phase == HermesRuntimePhase.installing || status.phase == HermesRuntimePhase.starting)
+                      const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
                     else
                       IconButton(
-                        tooltip: status.phase == HermesRuntimePhase.running
-                            ? '停止本机 Hermes'
-                            : '启动本机 Hermes',
+                        tooltip: status.phase == HermesRuntimePhase.running ? '停止本机 Hermes' : '启动本机 Hermes',
                         onPressed: _controller.starting
                             ? null
                             : () async {
@@ -161,16 +159,11 @@ class _HermesChatPageState extends State<HermesChatPage> {
                   width: double.infinity,
                   margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                   padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: scheme.errorContainer,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    _controller.error!,
-                    style: TextStyle(color: scheme.onErrorContainer, fontSize: 12),
-                  ),
+                  decoration: BoxDecoration(color: scheme.errorContainer, borderRadius: BorderRadius.circular(12)),
+                  child: Text(_controller.error!, style: TextStyle(color: scheme.onErrorContainer, fontSize: 12)),
                 ),
-              if (_controller.pendingPrompt != null) _promptCard(context, _controller.pendingPrompt!),
+              if (_controller.pendingPrompt != null)
+                Flexible(child: SingleChildScrollView(child: _promptCard(context, _controller.pendingPrompt!))),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 6, 12, 12),
                 child: Row(
@@ -236,11 +229,7 @@ class _HermesChatPageState extends State<HermesChatPage> {
               runSpacing: 8,
               alignment: WrapAlignment.center,
               children: [
-                for (final prompt in const [
-                  '查看当前工作区',
-                  '运行 uname -a',
-                  '写一个 hello.py 并运行',
-                ])
+                for (final prompt in const ['查看当前工作区', '运行 uname -a', '写一个 hello.py 并运行'])
                   ActionChip(
                     label: Text(prompt),
                     onPressed: () {
@@ -265,10 +254,7 @@ class _HermesChatPageState extends State<HermesChatPage> {
           child: Container(
             margin: const EdgeInsets.only(top: 10, left: 36),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(
-              color: scheme.primaryContainer,
-              borderRadius: BorderRadius.circular(16),
-            ),
+            decoration: BoxDecoration(color: scheme.primaryContainer, borderRadius: BorderRadius.circular(16)),
             child: SelectableText(message.text),
           ),
         );
@@ -279,19 +265,12 @@ class _HermesChatPageState extends State<HermesChatPage> {
               ? Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
+                    const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
                     const SizedBox(width: 8),
                     Text('思考中…', style: TextStyle(color: scheme.onSurfaceVariant)),
                   ],
                 )
-              : HermesMarkdown(
-                  message.text,
-                  style: const TextStyle(fontSize: 15, height: 1.55),
-                ),
+              : HermesMarkdown(message.text, style: const TextStyle(fontSize: 15, height: 1.55)),
         );
       case HermesChatRole.tool:
         return Container(
@@ -310,9 +289,15 @@ class _HermesChatPageState extends State<HermesChatPage> {
                   Icon(
                     message.running
                         ? Icons.build_circle_outlined
-                        : message.failed ? Icons.error_outline : Icons.check_circle_outline,
+                        : message.failed
+                        ? Icons.error_outline
+                        : Icons.check_circle_outline,
                     size: 18,
-                    color: message.running ? scheme.tertiary : message.failed ? scheme.error : scheme.primary,
+                    color: message.running
+                        ? scheme.tertiary
+                        : message.failed
+                        ? scheme.error
+                        : scheme.primary,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -322,11 +307,7 @@ class _HermesChatPageState extends State<HermesChatPage> {
                     ),
                   ),
                   if (message.running)
-                    const SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
+                    const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
                 ],
               ),
               if (message.detail != null && message.detail!.isNotEmpty) ...[
@@ -354,20 +335,14 @@ class _HermesChatPageState extends State<HermesChatPage> {
         return Container(
           margin: const EdgeInsets.only(top: 10),
           padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: scheme.errorContainer,
-            borderRadius: BorderRadius.circular(12),
-          ),
+          decoration: BoxDecoration(color: scheme.errorContainer, borderRadius: BorderRadius.circular(12)),
           child: Text(message.text, style: TextStyle(color: scheme.onErrorContainer, fontSize: 13)),
         );
       case HermesChatRole.notice:
         return Padding(
           padding: const EdgeInsets.only(top: 10),
           child: Center(
-            child: Text(
-              message.text,
-              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-            ),
+            child: Text(message.text, style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
           ),
         );
     }
@@ -376,16 +351,10 @@ class _HermesChatPageState extends State<HermesChatPage> {
   Widget _promptCard(BuildContext context, HermesPendingPrompt prompt) {
     final scheme = Theme.of(context).colorScheme;
     final approval = prompt.kind == HermesPromptKind.approval;
-    final choices = prompt.choices.isEmpty
-        ? (approval ? const ['once', 'deny'] : const <String>[])
-        : prompt.choices;
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: scheme.secondaryContainer,
-        borderRadius: BorderRadius.circular(16),
-      ),
+      decoration: BoxDecoration(color: scheme.secondaryContainer, borderRadius: BorderRadius.circular(16)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -393,10 +362,7 @@ class _HermesChatPageState extends State<HermesChatPage> {
             children: [
               Icon(approval ? Icons.shield_outlined : Icons.help_outline, size: 20),
               const SizedBox(width: 8),
-              Text(
-                approval ? '需要授权' : '需要补充信息',
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
+              Text(approval ? '需要授权' : '需要补充信息', style: const TextStyle(fontWeight: FontWeight.w700)),
             ],
           ),
           if (prompt.command != null) ...[
@@ -404,51 +370,29 @@ class _HermesChatPageState extends State<HermesChatPage> {
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: scheme.surface,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: SelectableText(
-                prompt.command!,
-                style: const TextStyle(fontFamily: 'JetBrainsMono', fontSize: 12),
-              ),
+              decoration: BoxDecoration(color: scheme.surface, borderRadius: BorderRadius.circular(10)),
+              child: SelectableText(prompt.command!, style: const TextStyle(fontFamily: 'JetBrainsMono', fontSize: 12)),
             ),
           ],
-          if (prompt.description != null || prompt.question != null) ...[
+          if (prompt.description != null || (prompt.question != null && prompt.questions.isEmpty)) ...[
             const SizedBox(height: 8),
             Text(prompt.description ?? prompt.question ?? ''),
           ],
           const SizedBox(height: 10),
-          if (choices.isNotEmpty)
+          if (approval)
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
-                for (final choice in choices)
+                for (final choice in prompt.choices)
                   FilledButton.tonal(
                     onPressed: () => unawaited(_controller.respondPrompt(choice)),
                     child: Text(_choiceLabel(choice)),
                   ),
               ],
             )
-          else ...[
-            TextField(
-              controller: _clarify,
-              minLines: 1,
-              maxLines: 4,
-              decoration: const InputDecoration(hintText: '输入回答'),
-            ),
-            const SizedBox(height: 8),
-            FilledButton(
-              onPressed: () {
-                final answer = _clarify.text.trim();
-                if (answer.isEmpty) return;
-                _clarify.clear();
-                unawaited(_controller.respondPrompt(answer));
-              },
-              child: const Text('提交'),
-            ),
-          ],
+          else
+            _Questions(key: ObjectKey(prompt), prompt: prompt, controller: _controller),
         ],
       ),
     );
@@ -463,3 +407,90 @@ class _HermesChatPageState extends State<HermesChatPage> {
   };
 }
 
+class _Questions extends StatefulWidget {
+  const _Questions({super.key, required this.prompt, required this.controller});
+  final HermesPendingPrompt prompt;
+  final HermesChatController controller;
+  @override
+  State<_Questions> createState() => _QuestionsState();
+}
+
+class _QuestionsState extends State<_Questions> {
+  late final questions = widget.prompt.questions.isEmpty
+      ? [
+          {'qid': 'answer', 'choices': widget.prompt.choices, 'multi_select': widget.prompt.multiSelect},
+        ]
+      : widget.prompt.questions;
+  late final answers = <String, String>{
+    for (final e in widget.prompt.answers.entries)
+      if (e.key is String && e.value is String) e.key as String: e.value as String,
+  };
+
+  Widget _question(Map<Object?, Object?> question) {
+    final id = question['qid'] as String;
+    final choices = question['choices'];
+    final multi = question['multi_select'] == true;
+    final selected = <String>{};
+    if (multi && answers[id] != null) {
+      try {
+        final values = jsonDecode(answers[id]!);
+        if (values is List) selected.addAll(values.whereType<String>());
+      } on FormatException {
+        selected.add(answers[id]!);
+      }
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (question['question'] is String) Text(question['question'] as String),
+        if (choices is List && choices.isNotEmpty)
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final choice in choices.whereType<String>())
+                FilterChip(
+                  label: Text(choice),
+                  selected: multi ? selected.contains(choice) : answers[id] == choice,
+                  onSelected: (value) => setState(() {
+                    if (multi) {
+                      value ? selected.add(choice) : selected.remove(choice);
+                      answers[id] = selected.isEmpty ? '' : jsonEncode(selected.toList());
+                    } else {
+                      answers[id] = value ? choice : '';
+                    }
+                  }),
+                ),
+            ],
+          )
+        else
+          TextFormField(
+            initialValue: answers[id],
+            maxLines: 4,
+            minLines: 1,
+            decoration: const InputDecoration(hintText: '输入回答'),
+            onChanged: (value) => setState(() => answers[id] = value.trim()),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ready = questions.every((q) => answers[q['qid']]?.isNotEmpty == true);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final question in questions) _question(question),
+        FilledButton(
+          onPressed: !ready
+              ? null
+              : () => widget.controller.respondPrompt(
+                  answers[questions.first['qid']]!,
+                  answers: widget.prompt.questions.isEmpty ? null : answers,
+                ),
+          child: const Text('提交'),
+        ),
+      ],
+    );
+  }
+}

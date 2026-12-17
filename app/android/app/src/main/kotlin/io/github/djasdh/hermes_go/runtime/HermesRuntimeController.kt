@@ -5,6 +5,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import io.github.djasdh.hermes_go.hermes.HermesNotifications
+import io.github.djasdh.hermes_go.hermes.fields
 import io.github.djasdh.hermes_go.phone.HermesPhoneEndpoint
 import org.json.JSONObject
 import java.io.File
@@ -61,6 +63,20 @@ class HermesRuntimeController private constructor(private val app: Context) {
     )
     @Volatile private var process: HermesBridgeProcess? = null
     @Volatile private var phoneEndpoint: HermesPhoneEndpoint? = null
+    internal val notifications by lazy {
+        HermesNotifications(app, { method, args, done -> call(method, HermesJson.fromMap(args), done) }, ::emit)
+    }
+
+    private var focusSession: String? = null
+    internal fun focus(id: String) {
+        focusSession = id
+        if (synchronized(sinks) { sinks.isNotEmpty() }) consumeFocus()?.let(::emit)
+    }
+
+    internal fun consumeFocus(): Map<String, Any?>? = focusSession?.let {
+        focusSession = null
+        mapOf("type" to "focus", "session_id" to it)
+    }
 
     fun addSink(sink: EventSink) = synchronized(sinks) { sinks += sink }
     fun removeSink(sink: EventSink) = synchronized(sinks) { sinks -= sink }
@@ -211,6 +227,8 @@ class HermesRuntimeController private constructor(private val app: Context) {
                 "data" to event.data,
             )
             main.post {
+                if (phoneEndpoint !== endpoint) return@post
+                notifications.bridge(event.name, event.data.fields())
                 emit(mapOf("type" to "status", "status" to next.toMap()))
                 emit(bridgeEvent)
             }
@@ -261,7 +279,13 @@ class HermesRuntimeController private constructor(private val app: Context) {
         status = next
         Log.i(TAG, "phase=${next.phase.wire} bridgeReady=${next.bridgeReady} connection=${next.connection} error=${next.error}")
         val snapshot = next
-        main.post { emit(mapOf("type" to "status", "status" to snapshot.toMap())) }
+        main.post {
+            if (snapshot.phase in setOf(HermesRuntimePhase.STOPPED, HermesRuntimePhase.STOPPING, HermesRuntimePhase.ERROR)) {
+                notifications.clear()
+                focusSession = null
+            }
+            emit(mapOf("type" to "status", "status" to snapshot.toMap()))
+        }
     }
 
     private fun appendLog(line: String, stream: String) {

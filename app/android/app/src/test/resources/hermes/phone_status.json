@@ -1,0 +1,150 @@
+{
+  "source": {
+    "contract": "PhoneControl status sink mirrored by HermesCoordinator.phone(status)",
+    "privacy": "All fields are synthetic; app labels and task ids are never credentials or raw screen content."
+  },
+  "snapshots": [
+    {
+      "name": "main_screen_running",
+      "status": {
+        "statusRevision": 10,
+        "enabled": true,
+        "selectedTaskId": 41,
+        "taskProtocol": 1,
+        "background": {
+          "available": true
+        },
+        "tasks": [
+          {
+            "id": 41,
+            "sessionId": "sess-1",
+            "active": true,
+            "paused": false,
+            "app": "微信",
+            "backgroundSlot": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "paused_background_task",
+      "status": {
+        "statusRevision": 11,
+        "enabled": true,
+        "selectedTaskId": 41,
+        "taskProtocol": 1,
+        "background": {
+          "available": true
+        },
+        "tasks": [
+          {
+            "id": 41,
+            "sessionId": "sess-1",
+            "active": true,
+            "paused": false,
+            "app": "微信",
+            "backgroundSlot": false
+          },
+          {
+            "id": 42,
+            "sessionId": "sess-2",
+            "active": true,
+            "paused": true,
+            "app": "  Chrome\n\t浏览器  ",
+            "backgroundSlot": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "retiring_and_stopped_ignored",
+      "status": {
+        "statusRevision": 12,
+        "enabled": false,
+        "selectedTaskId": null,
+        "taskProtocol": 1,
+        "tasks": [
+          {
+            "id": 41,
+            "sessionId": "sess-1",
+            "active": true,
+            "paused": false,
+            "app": "微信",
+            "retiring": true
+          },
+          {
+            "id": 43,
+            "sessionId": "sess-1",
+            "active": true,
+            "paused": false,
+            "app": "停止中",
+            "stopped": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "legacy_protocol_ignored",
+      "status": {
+        "statusRevision": 13,
+        "enabled": true,
+        "taskProtocol": 2,
+        "tasks": [
+          {
+            "id": 99,
+            "sessionId": "sess-1",
+            "active": true,
+            "paused": false,
+            "app": "旧协议任务"
+          }
+        ]
+      }
+    },
+    {
+      "name": "long_and_control_app_label",
+      "status": {
+        "statusRevision": 14,
+        "enabled": true,
+        "selectedTaskId": 50,
+        "taskProtocol": 1,
+        "tasks": [
+          {
+            "id": 50,
+            "sessionId": "sess-1",
+            "active": true,
+            "paused": false,
+            "app": "超长应用名\u0000包含控制字符\t和换行\nABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文",
+            "backgroundSlot": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "two_active_tasks_same_session_highest_id",
+      "status": {
+        "statusRevision": 15,
+        "enabled": true,
+        "selectedTaskId": 60,
+        "taskProtocol": 1,
+        "tasks": [
+          {
+            "id": 60,
+            "sessionId": "sess-1",
+            "active": true,
+            "paused": false,
+            "app": "任务六十",
+            "backgroundSlot": false
+          },
+          {
+            "id": 61,
+            "sessionId": "sess-1",
+            "active": true,
+            "paused": true,
+            "app": "任务六十一",
+            "backgroundSlot": true
+          }
+        ]
+      }
+    }
+  ]
+}

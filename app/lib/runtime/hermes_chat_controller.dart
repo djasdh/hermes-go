@@ -45,6 +45,8 @@ class HermesPendingPrompt {
     this.question,
     this.choices = const [],
     this.multiSelect = false,
+    this.questions = const [],
+    this.answers = const {},
   });
 
   final HermesPromptKind kind;
@@ -57,18 +59,21 @@ class HermesPendingPrompt {
   final String? question;
   final List<String> choices;
   final bool multiSelect;
+  final List<Map<Object?, Object?>> questions;
+  final Map<Object?, Object?> answers;
 }
 
 /// Chat-side state machine over the native local runtime and the Hermes
 /// Gateway event stream. It stays deliberately independent of widgets so the
 /// device UI can be rebuilt without changing the protocol handling.
 class HermesChatController extends ChangeNotifier {
-  HermesChatController({HermesRuntimeClient? client, PhoneChannel? phone})
-      : _client = client ?? HermesRuntimeClient(),
-        _phone = phone ?? PhoneChannel();
+  HermesChatController({HermesRuntimeClient? client, PhoneChannel? phone, this.onFocus})
+    : _client = client ?? HermesRuntimeClient(),
+      _phone = phone ?? PhoneChannel();
 
   final HermesRuntimeClient _client;
   final PhoneChannel _phone;
+  final VoidCallback? onFocus;
   final List<HermesChatMessage> messages = [];
 
   HermesRuntimeStatus status = const HermesRuntimeStatus();
@@ -185,10 +190,7 @@ class HermesChatController extends ChangeNotifier {
       if (id != _sessionId || generation != _executionGeneration || !turnRunning) return;
       await _client.bridgeCall('gateway.request', {
         'method': 'session.interrupt',
-        'params': {
-          'session_id': id,
-          'execution_generation': generation,
-        },
+        'params': {'session_id': id, 'execution_generation': generation},
       });
       if (id != _sessionId || generation != _executionGeneration) return;
       for (final task in phone.tasks) {
@@ -206,44 +208,28 @@ class HermesChatController extends ChangeNotifier {
     }
   }
 
-  Future<void> respondPrompt(String answer) async {
+  Future<void> respondPrompt(String answer, {Map<String, String>? answers}) async {
     final prompt = pendingPrompt;
     if (prompt == null) return;
-    pendingPrompt = null;
-    notifyListeners();
     try {
-      if (prompt.bridgeRequestId != null) {
-        final result = prompt.kind == HermesPromptKind.approval
-            ? <String, Object?>{'choice': answer}
-            : <String, Object?>{
-                'answers': {prompt.promptId ?? 'answer': answer},
-              };
-        await _client.bridgeCall('gateway.respond', {
-          'requestId': prompt.bridgeRequestId,
-          'result': result,
-        });
-      } else if (prompt.kind == HermesPromptKind.approval) {
-        await _client.bridgeCall('gateway.request', {
-          'method': 'approval.respond',
-          'params': {
-            'session_id': prompt.sessionId ?? _sessionId,
-            'execution_generation': prompt.executionGeneration,
-            'prompt_id': prompt.promptId,
-            'choice': answer,
-          },
-        });
-      } else {
-        await _client.bridgeCall('gateway.request', {
-          'method': 'clarify.respond',
-          'params': {
-            'session_id': prompt.sessionId ?? _sessionId,
-            'execution_generation': prompt.executionGeneration,
-            'prompt_id': prompt.promptId,
-            'answer': answer,
-          },
-        });
+      // 聊天页与系统通知使用同一个待处理请求和回执路由。
+      final accepted = await _client.respondInteraction({
+        'session_id': prompt.sessionId,
+        'execution_generation': prompt.executionGeneration,
+        'prompt_id': prompt.promptId,
+        'requestId': prompt.bridgeRequestId,
+        'kind': prompt.kind.name,
+        'answer': answer,
+        'answers': ?answers,
+      });
+      if (_sessionId != prompt.sessionId) return;
+      if (accepted) {
+        if (identical(pendingPrompt, prompt)) pendingPrompt = null;
+        error = null;
+        _add(HermesChatRole.notice, '已提交回复');
+      } else if (identical(pendingPrompt, prompt)) {
+        error = '回复未送达，请确认请求仍有效后重试';
       }
-      _add(HermesChatRole.notice, '已回复：$answer');
     } catch (failure) {
       error = _describe(failure);
     }
@@ -259,10 +245,7 @@ class HermesChatController extends ChangeNotifier {
       notifyListeners();
       if (status.connection == 'connected') return;
       if (status.phase == HermesRuntimePhase.error) {
-        throw HermesRuntimeException(
-          'RUNTIME_ERROR',
-          status.error ?? '本机 Hermes 启动失败',
-        );
+        throw HermesRuntimeException('RUNTIME_ERROR', status.error ?? '本机 Hermes 启动失败');
       }
       await Future<void>.delayed(const Duration(seconds: 1));
     }
@@ -276,10 +259,7 @@ class HermesChatController extends ChangeNotifier {
       notifyListeners();
       if (status.connection == 'connected') return;
       if (status.phase == HermesRuntimePhase.error) {
-        throw HermesRuntimeException(
-          'RUNTIME_ERROR',
-          status.error ?? '本机 Hermes 启动失败',
-        );
+        throw HermesRuntimeException('RUNTIME_ERROR', status.error ?? '本机 Hermes 启动失败');
       }
       await Future<void>.delayed(const Duration(seconds: 1));
     }
@@ -290,10 +270,7 @@ class HermesChatController extends ChangeNotifier {
     if (_sessionId != null) return;
     final result = await _client.bridgeCall('gateway.request', {
       'method': 'session.create',
-      'params': {
-        'source': 'gui',
-        'cwd': '/root/workspace',
-      },
+      'params': {'source': 'gui', 'cwd': '/root/workspace'},
     });
     final map = _map(result);
     final id = _text(map['session_id']);
@@ -306,6 +283,20 @@ class HermesChatController extends ChangeNotifier {
 
   void _onEvent(Map<Object?, Object?> event) {
     switch (_text(event['type'])) {
+      case 'focus':
+        final id = _text(event['session_id']);
+        if (id != null) unawaited(_focus(id));
+        return;
+      case 'interaction':
+        if (_sessionId != event['session_id']) return;
+        final p = _map(event['prompt']);
+        if (p.isEmpty) {
+          pendingPrompt = null;
+          notifyListeners();
+        } else {
+          _showPrompt(p['kind'] == 'approval' ? HermesPromptKind.approval : HermesPromptKind.clarify, p);
+        }
+        return;
       case 'status':
         final next = event['status'];
         if (next is Map) {
@@ -314,10 +305,7 @@ class HermesChatController extends ChangeNotifier {
         }
         return;
       case 'bridge':
-        _handleBridgeEvent(
-          _text(event['event']) ?? '',
-          _map(event['data']),
-        );
+        _handleBridgeEvent(_text(event['event']) ?? '', _map(event['data']));
         return;
       default:
         return;
@@ -328,9 +316,6 @@ class HermesChatController extends ChangeNotifier {
     switch (name) {
       case 'gateway.event':
         _handleGatewayEvent(data);
-        return;
-      case 'gateway.server_request':
-        _handleServerRequest(data);
         return;
       case 'connection.state':
         final state = _text(data['state']);
@@ -350,13 +335,10 @@ class HermesChatController extends ChangeNotifier {
     final type = _text(event['type']) ?? '';
     final payload = _map(event['payload']);
     final payloadSession = _text(payload['session_id']);
-    if (_sessionId != null &&
-        payloadSession != null &&
-        payloadSession != _sessionId) {
+    if (_sessionId != null && payloadSession != null && payloadSession != _sessionId) {
       return;
     }
-    final generation =
-        _int(event['execution_generation']) ?? _int(payload['execution_generation']);
+    final generation = _int(event['execution_generation']) ?? _int(payload['execution_generation']);
     if (generation != null) _executionGeneration = generation;
 
     switch (type) {
@@ -405,64 +387,73 @@ class HermesChatController extends ChangeNotifier {
         turnRunning = false;
         notifyListeners();
         return;
-      case 'approval.request':
-        _showPrompt(HermesPromptKind.approval, payload);
-        return;
-      case 'clarify.request':
-        _showPrompt(HermesPromptKind.clarify, payload);
-        return;
-      case 'approval.settled':
-      case 'clarify.settled':
-        final promptId = _text(payload['prompt_id']);
-        if (pendingPrompt == null || promptId == null || pendingPrompt!.promptId == promptId) {
-          pendingPrompt = null;
-          notifyListeners();
-        }
-        return;
       default:
         return;
     }
   }
 
-  void _handleServerRequest(Map<Object?, Object?> data) {
-    final method = _text(data['method']) ?? '';
-    final requestId = _text(data['requestId']);
-    if (requestId == null) return;
-    final params = _map(data['params']);
-    final kind = method == 'approval.request'
-        ? HermesPromptKind.approval
-        : method == 'clarify.request'
-            ? HermesPromptKind.clarify
-            : null;
-    if (kind == null) return;
-    pendingPrompt = HermesPendingPrompt(
-      kind: kind,
-      bridgeRequestId: requestId,
-      sessionId: _text(params['session_id']) ?? _sessionId,
-      promptId: _text(params['request_id']) ?? _text(params['prompt_id']),
-      executionGeneration:
-          _int(data['execution_generation']) ?? _int(params['execution_generation']),
-      command: _text(params['command']),
-      description: _text(params['description']),
-      question: _text(params['question']),
-      choices: _strings(params['choices']),
-      multiSelect: params['multi_select'] == true,
-    );
-    notifyListeners();
+  Future<void> _focus(String id) async {
+    onFocus?.call();
+    try {
+      if (_sessionId != id) {
+        _sessionId = id;
+        _assistantId = null;
+        pendingPrompt = null;
+        messages.clear();
+        _executionGeneration = null;
+        turnRunning = true;
+        notifyListeners();
+        final snapshot = _map(
+          await _client.bridgeCall('gateway.request', {
+            'method': 'session.resume',
+            'params': {'session_id': id},
+          }),
+        );
+        if (_sessionId != id) return;
+        _executionGeneration ??= _int(snapshot['execution_generation']);
+        turnRunning = snapshot['running'] == true;
+        final rows = snapshot['messages'];
+        if (rows is List && messages.isEmpty) {
+          for (final row in rows.whereType<Map>()) {
+            final text = _text(row['text'] ?? row['content']);
+            if (text != null && (row['role'] == 'user' || row['role'] == 'assistant')) {
+              _add(row['role'] == 'user' ? HermesChatRole.user : HermesChatRole.assistant, text);
+            }
+          }
+        }
+        notifyListeners();
+      }
+      _onEvent(await _client.pendingInteraction(id));
+    } catch (failure) {
+      if (_sessionId != id) return;
+      error = _describe(failure);
+      turnRunning = false;
+      notifyListeners();
+    }
   }
 
   void _showPrompt(HermesPromptKind kind, Map<Object?, Object?> payload) {
     pendingPrompt = HermesPendingPrompt(
       kind: kind,
+      bridgeRequestId: _text(payload['requestId']),
       sessionId: _text(payload['session_id']) ?? _sessionId,
       promptId: _text(payload['prompt_id']),
-      executionGeneration: _int(payload['execution_generation']) ??
-          _executionGeneration,
+      executionGeneration: _int(payload['execution_generation']) ?? _executionGeneration,
       command: _text(payload['command']),
-      description: _text(payload['description']),
+      description: _text(
+        [
+          for (final key in ['description', 'path', 'access', 'host', 'risk', 'edit'])
+            if (payload[key] != null) _pretty(payload[key]),
+        ].join('\n'),
+      ),
       question: _text(payload['question']),
       choices: _strings(payload['choices']),
       multiSelect: payload['multi_select'] == true,
+      questions: [
+        for (final q in (payload['questions'] is List ? payload['questions'] as List : const []))
+          if (q is Map) _map(q),
+      ],
+      answers: _map(payload['answers']),
     );
     notifyListeners();
   }
@@ -501,7 +492,10 @@ class HermesChatController extends ChangeNotifier {
       toolName: name,
       detail: name.startsWith('phone_')
           ? '正在请求手机操作…'
-          : _text(payload['preview']) ?? _text(payload['args_text']) ?? _text(payload['context']) ?? _pretty(payload['args']),
+          : _text(payload['preview']) ??
+                _text(payload['args_text']) ??
+                _text(payload['context']) ??
+                _pretty(payload['args']),
       running: true,
     );
     messages.add(message);
@@ -535,7 +529,8 @@ class HermesChatController extends ChangeNotifier {
       }
       return;
     }
-    message.detail = _text(payload['summary']) ??
+    message.detail =
+        _text(payload['summary']) ??
         _formatResult(payload['result']) ??
         _text(payload['result_text']) ??
         message.detail;
@@ -609,11 +604,9 @@ class HermesChatController extends ChangeNotifier {
     return failure.toString();
   }
 
-  static Map<Object?, Object?> _map(Object? value) =>
-      value is Map ? value.cast<Object?, Object?>() : const {};
+  static Map<Object?, Object?> _map(Object? value) => value is Map ? value.cast<Object?, Object?>() : const {};
 
-  static String? _text(Object? value) =>
-      value is String && value.trim().isNotEmpty ? value : null;
+  static String? _text(Object? value) => value is String && value.trim().isNotEmpty ? value : null;
 
   static int? _int(Object? value) => value is num ? value.toInt() : null;
 
@@ -639,15 +632,14 @@ class HermesChatController extends ChangeNotifier {
 }
 
 extension on HermesRuntimeStatus {
-  HermesRuntimeStatus copyWithConnection(String connection) =>
-      HermesRuntimeStatus(
-        phase: phase,
-        bridgeReady: bridgeReady,
-        connection: connection,
-        canonical: canonical,
-        profileId: profileId,
-        instanceId: instanceId,
-        error: error,
-        installProgress: installProgress,
-      );
+  HermesRuntimeStatus copyWithConnection(String connection) => HermesRuntimeStatus(
+    phase: phase,
+    bridgeReady: bridgeReady,
+    connection: connection,
+    canonical: canonical,
+    profileId: profileId,
+    instanceId: instanceId,
+    error: error,
+    installProgress: installProgress,
+  );
 }

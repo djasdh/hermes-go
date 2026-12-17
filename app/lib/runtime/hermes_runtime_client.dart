@@ -51,14 +51,12 @@ class HermesRuntimeStatus {
   final String? error;
   final int? installProgress;
 
-  bool get installed =>
-      phase != HermesRuntimePhase.notInstalled && phase != HermesRuntimePhase.installing;
+  bool get installed => phase != HermesRuntimePhase.notInstalled && phase != HermesRuntimePhase.installing;
 
   bool get running => phase == HermesRuntimePhase.running;
 
   factory HermesRuntimeStatus.fromMap(Map<Object?, Object?> map) {
-    String? text(Object? value) =>
-        value is String && value.trim().isNotEmpty ? value : null;
+    String? text(Object? value) => value is String && value.trim().isNotEmpty ? value : null;
     bool? flag(Object? value) => value is bool ? value : null;
     int? number(Object? value) => value is num ? value.toInt() : null;
     return HermesRuntimeStatus(
@@ -89,12 +87,16 @@ class HermesRuntimeClient {
   static const MethodChannel _methods = MethodChannel('hermes/runtime');
   static const EventChannel _events = EventChannel('hermes/runtime/events');
 
+  Future<bool> respondInteraction(Map<String, Object?> response) async =>
+      await _methods.invokeMethod<bool>('respondInteraction', response) ?? false;
+
+  Future<Map<Object?, Object?>> pendingInteraction(String sessionId) async =>
+      await _methods.invokeMapMethod<Object?, Object?>('pendingInteraction', sessionId) ?? const {};
+
   Future<HermesRuntimeStatus> status() async {
     try {
       final value = await _methods.invokeMethod<Object?>('getStatus');
-      return HermesRuntimeStatus.fromMap(
-        value is Map ? value.cast<Object?, Object?>() : const {},
-      );
+      return HermesRuntimeStatus.fromMap(value is Map ? value.cast<Object?, Object?>() : const {});
     } on PlatformException catch (error) {
       throw HermesRuntimeException(error.code, error.message, error.details);
     }
@@ -127,10 +129,7 @@ class HermesRuntimeClient {
   /// Calls a Node Bridge method (`connect`, `gateway.request`, `gateway.respond`, …).
   Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
     try {
-      return await _methods.invokeMethod<Object?>('bridgeCall', {
-        'method': method,
-        'params': ?params,
-      });
+      return await _methods.invokeMethod<Object?>('bridgeCall', {'method': method, 'params': ?params});
     } on PlatformException catch (error) {
       throw HermesRuntimeException(error.code, error.message, error.details);
     }
@@ -138,7 +137,12 @@ class HermesRuntimeClient {
 
   Future<List<String>> logs({int limit = 100}) async {
     final value = await _methods.invokeMethod<Object?>('getLogs', {'limit': limit});
-    return value is List ? [for (final line in value) if (line is String) line] : const [];
+    return value is List
+        ? [
+            for (final line in value)
+              if (line is String) line,
+          ]
+        : const [];
   }
 
   Stream<Map<Object?, Object?>> get events => _events

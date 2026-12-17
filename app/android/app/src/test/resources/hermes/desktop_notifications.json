@@ -1,0 +1,213 @@
+{
+  "source": {
+    "project": "NousResearch/hermes-agent",
+    "commit": "446e305fe5508432c6980f06e43d92dab74d0ba0",
+    "file": "apps/desktop/electron/notification-types.ts",
+    "license": "MIT",
+    "contract": "HermesNotification: title, body, silent, kind, sessionId, focusSessionId, tag, icon, activate, notifyId, actions[{id, text, activate?}]"
+  },
+  "cases": [
+    {
+      "name": "turn_done_unicode",
+      "valid": true,
+      "input": {
+        "title": "回复就绪 · Hermes Go",
+        "body": "已完成：分析报告 ✅ 包含中文、emoji 🚀 和组合字符 e\u0301。",
+        "silent": false,
+        "kind": "turnDone",
+        "sessionId": "sess-任务-1",
+        "focusSessionId": "stored-session-1",
+        "tag": "turn:7",
+        "icon": "file:///data/user/0/io.github.djasdh.hermes_go/files/icon.png",
+        "activate": "/session/sess-1",
+        "notifyId": "notify-123",
+        "actions": [
+          {
+            "id": "open",
+            "text": "查看会话",
+            "activate": "/session/sess-1"
+          }
+        ],
+        "extensions": {
+          "hermes-go.android.live-update": {
+            "version": 1,
+            "data": {
+              "shortText": "已完成",
+              "ongoing": false,
+              "promote": false,
+              "percent": 100,
+              "startedAt": 1765840000000
+            }
+          }
+        },
+        "unknownTopLevel": {
+          "must": "be dropped by desktop projection"
+        }
+      },
+      "expected": {
+        "title": "回复就绪 · Hermes Go",
+        "body": "已完成：分析报告 ✅ 包含中文、emoji 🚀 和组合字符 e\u0301。",
+        "silent": false,
+        "kind": "turnDone",
+        "sessionId": "sess-任务-1",
+        "focusSessionId": "stored-session-1",
+        "tag": "turn:7",
+        "icon": "file:///data/user/0/io.github.djasdh.hermes_go/files/icon.png",
+        "activate": "/session/sess-1",
+        "notifyId": "notify-123",
+        "actions": [
+          {
+            "id": "open",
+            "text": "查看会话",
+            "activate": "/session/sess-1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "approval_actions",
+      "valid": true,
+      "input": {
+        "title": "Hermes Go · 待授权",
+        "body": "rm -rf /tmp/hermes-demo",
+        "silent": true,
+        "kind": "approval",
+        "sessionId": "sess-approval-1",
+        "actions": [
+          {
+            "id": "approve:prompt-approval-1",
+            "text": "允许一次"
+          },
+          {
+            "id": "reject:prompt-approval-1",
+            "text": "拒绝"
+          },
+          {
+            "id": "open",
+            "text": "查看详情"
+          }
+        ]
+      },
+      "expected": {
+        "title": "Hermes Go · 待授权",
+        "body": "rm -rf /tmp/hermes-demo",
+        "silent": true,
+        "kind": "approval",
+        "sessionId": "sess-approval-1",
+        "actions": [
+          {
+            "id": "approve:prompt-approval-1",
+            "text": "允许一次"
+          },
+          {
+            "id": "reject:prompt-approval-1",
+            "text": "拒绝"
+          },
+          {
+            "id": "open",
+            "text": "查看详情"
+          }
+        ]
+      }
+    },
+    {
+      "name": "plugin_global",
+      "valid": true,
+      "input": {
+        "title": "插件通知",
+        "body": "后台索引已完成",
+        "kind": "plugin",
+        "tag": "indexer",
+        "activate": "hermes://index-network/intent/1",
+        "notifyId": "indexer:abc",
+        "actions": [
+          {
+            "id": "view",
+            "text": "打开",
+            "activate": "hermes://index-network/intent/1"
+          }
+        ]
+      },
+      "expected": {
+        "title": "插件通知",
+        "body": "后台索引已完成",
+        "kind": "plugin",
+        "tag": "indexer",
+        "activate": "hermes://index-network/intent/1",
+        "notifyId": "indexer:abc",
+        "actions": [
+          {
+            "id": "view",
+            "text": "打开",
+            "activate": "hermes://index-network/intent/1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty",
+      "valid": true,
+      "input": {},
+      "expected": {}
+    },
+    {
+      "name": "reject_non_string_title",
+      "valid": false,
+      "input": {
+        "title": 42
+      }
+    },
+    {
+      "name": "reject_non_boolean_silent",
+      "valid": false,
+      "input": {
+        "silent": "yes"
+      }
+    },
+    {
+      "name": "reject_non_list_actions",
+      "valid": false,
+      "input": {
+        "actions": {
+          "id": "once",
+          "text": "允许"
+        }
+      }
+    },
+    {
+      "name": "reject_action_missing_id",
+      "valid": false,
+      "input": {
+        "actions": [
+          {
+            "text": "允许"
+          }
+        ]
+      }
+    },
+    {
+      "name": "reject_action_missing_text",
+      "valid": false,
+      "input": {
+        "actions": [
+          {
+            "id": "once"
+          }
+        ]
+      }
+    },
+    {
+      "name": "reject_action_non_string_activate",
+      "valid": false,
+      "input": {
+        "actions": [
+          {
+            "id": "once",
+            "text": "允许",
+            "activate": 7
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,372 @@
+{
+  "source": {
+    "project": "NousResearch/hermes-agent",
+    "commit": "446e305fe5508432c6980f06e43d92dab74d0ba0",
+    "shared": "third_party/hermes-shared/src/gateway-events.ts",
+    "contract": "third_party/hermes-shared/src/gateway-contract.generated.ts",
+    "license": "MIT"
+  },
+  "events": [
+    {
+      "name": "message_start",
+      "frame": {
+        "type": "message.start",
+        "session_id": "sess-1",
+        "execution_generation": 7,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 1,
+        "payload": {
+          "turn_id": "turn-1"
+        }
+      }
+    },
+    {
+      "name": "message_delta_unicode",
+      "frame": {
+        "type": "message.delta",
+        "session_id": "sess-1",
+        "execution_generation": 7,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 2,
+        "payload": {
+          "text": "正在分析：中文、emoji 🚀、组合 e\u0301、RTL \u05e9\u05dc\u05d5\u05dd、代理对 \ud83d\udee0\ufe0f。",
+          "turn_id": "turn-1",
+          "segment": 0,
+          "offset": 0
+        }
+      }
+    },
+    {
+      "name": "message_delta_long_truncation",
+      "frame": {
+        "type": "message.delta",
+        "session_id": "sess-1",
+        "execution_generation": 7,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 3,
+        "payload": {
+          "text": "长文本边界测试：0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ中文🚀🔥✨🧪📱🛠️结尾"
+        }
+      }
+    },
+    {
+      "name": "tool_start_terminal",
+      "frame": {
+        "type": "tool.start",
+        "session_id": "sess-1",
+        "execution_generation": 7,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 4,
+        "payload": {
+          "tool_id": "tool-1",
+          "name": "terminal",
+          "context": "运行测试",
+          "args": {
+            "command": "pytest -q"
+          }
+        }
+      }
+    },
+    {
+      "name": "tool_progress_half",
+      "frame": {
+        "type": "tool.progress",
+        "session_id": "sess-1",
+        "execution_generation": 7,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 5,
+        "payload": {
+          "tool_id": "tool-1",
+          "name": "terminal",
+          "progress": 3,
+          "total": 6,
+          "percent": 50,
+          "message": "运行中 3/6"
+        }
+      }
+    },
+    {
+      "name": "tool_progress_mcp_percent_only",
+      "frame": {
+        "type": "tool.progress",
+        "session_id": "sess-1",
+        "execution_generation": 7,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 6,
+        "payload": {
+          "tool_id": "tool-1",
+          "name": "terminal",
+          "progress": 0,
+          "percent": 125,
+          "message": "越界百分比必须收敛"
+        }
+      }
+    },
+    {
+      "name": "tool_complete_terminal",
+      "frame": {
+        "type": "tool.complete",
+        "session_id": "sess-1",
+        "execution_generation": 7,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 7,
+        "payload": {
+          "tool_id": "tool-1",
+          "name": "terminal",
+          "duration_s": 1.25,
+          "result": "{\"output\":\"ok\",\"exit_code\":0}",
+          "summary": "ok"
+        }
+      }
+    },
+    {
+      "name": "approval_request_canonical",
+      "frame": {
+        "type": "approval.request",
+        "session_id": "sess-1",
+        "execution_generation": 7,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 8,
+        "payload": {
+          "kind": "approval",
+          "prompt_id": "prompt-approval-1",
+          "request_id": "prompt-approval-1",
+          "execution_generation": 7,
+          "command": "rm -rf /tmp/hermes-demo",
+          "description": "删除临时演示目录",
+          "choices": [
+            "once",
+            "deny",
+            "session",
+            "always"
+          ]
+        }
+      }
+    },
+    {
+      "name": "approval_request_simple",
+      "frame": {
+        "type": "approval.request",
+        "session_id": "sess-1",
+        "execution_generation": 7,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 8,
+        "payload": {
+          "kind": "approval",
+          "prompt_id": "prompt-approval-simple",
+          "request_id": "prompt-approval-simple",
+          "execution_generation": 7,
+          "command": "echo SYNTHETIC-SECRET-COMMAND",
+          "description": "私密描述 SYNTHETIC-SECRET-DESCRIPTION",
+          "choices": [
+            "once",
+            "deny"
+          ]
+        }
+      }
+    },
+    {
+      "name": "approval_settled",
+      "frame": {
+        "type": "approval.settled",
+        "session_id": "sess-1",
+        "execution_generation": 7,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 9,
+        "payload": {
+          "prompt_id": "prompt-approval-1",
+          "execution_generation": 7
+        }
+      }
+    },
+    {
+      "name": "clarify_request_choices",
+      "frame": {
+        "type": "clarify.request",
+        "session_id": "sess-1",
+        "execution_generation": 8,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 10,
+        "payload": {
+          "kind": "clarify",
+          "prompt_id": "prompt-clarify-1",
+          "request_id": "prompt-clarify-1",
+          "execution_generation": 8,
+          "question": "部署到哪个环境？",
+          "choices": [
+            "staging",
+            "production",
+            "本地开发环境（仅用于验证）"
+          ],
+          "multi_select": false
+        }
+      }
+    },
+    {
+      "name": "clarify_request_free_form",
+      "frame": {
+        "type": "clarify.request",
+        "session_id": "sess-1",
+        "execution_generation": 8,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 11,
+        "payload": {
+          "kind": "clarify",
+          "prompt_id": "prompt-clarify-2",
+          "execution_generation": 8,
+          "question": "请补充目标目录名称（可包含中文与 emoji 🚀）",
+          "choices": [],
+          "multi_select": false
+        }
+      }
+    },
+    {
+      "name": "clarify_settled",
+      "frame": {
+        "type": "clarify.settled",
+        "session_id": "sess-1",
+        "execution_generation": 8,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 12,
+        "payload": {
+          "prompt_id": "prompt-clarify-1",
+          "execution_generation": 8
+        }
+      }
+    },
+    {
+      "name": "request_cancel",
+      "frame": {
+        "type": "request.cancel",
+        "session_id": "sess-1",
+        "execution_generation": 8,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 13,
+        "payload": {
+          "id": "prompt-clarify-2",
+          "method": "clarify",
+          "reason": "timeout"
+        }
+      }
+    },
+    {
+      "name": "message_complete",
+      "frame": {
+        "type": "message.complete",
+        "session_id": "sess-1",
+        "execution_generation": 8,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 14,
+        "payload": {
+          "text": "部署完成 ✅",
+          "status": "complete",
+          "usage": {
+            "input_tokens": 120,
+            "output_tokens": 45
+          }
+        }
+      }
+    },
+    {
+      "name": "error_event",
+      "frame": {
+        "type": "error",
+        "session_id": "sess-1",
+        "execution_generation": 9,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 15,
+        "payload": {
+          "message": "模型连接超时，请重试",
+          "code": "timeout"
+        }
+      }
+    },
+    {
+      "name": "session_replay_gap",
+      "frame": {
+        "type": "session.replay_gap",
+        "session_id": "sess-1",
+        "payload": {
+          "latest_seq": 15,
+          "replay_epoch": "epoch-b"
+        }
+      }
+    },
+    {
+      "name": "notification_show",
+      "frame": {
+        "type": "notification.show",
+        "session_id": "sess-1",
+        "execution_generation": 9,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 16,
+        "payload": {
+          "text": "额度即将用完",
+          "level": "warn",
+          "kind": "sticky",
+          "key": "credits",
+          "detail": "剩余额度不足 5%"
+        }
+      }
+    },
+    {
+      "name": "notification_clear",
+      "frame": {
+        "type": "notification.clear",
+        "session_id": "sess-1",
+        "execution_generation": 9,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "seq": 17,
+        "payload": {
+          "key": "credits",
+          "scope": "session"
+        }
+      }
+    },
+    {
+      "name": "gateway_ready_sessionless",
+      "frame": {
+        "type": "gateway.ready",
+        "payload": {
+          "replay_epoch": "epoch-a",
+          "heartbeat": true,
+          "change_events": true,
+          "session_authority": true
+        }
+      }
+    },
+    {
+      "name": "replayed_message_delta",
+      "frame": {
+        "type": "message.delta",
+        "session_id": "sess-1",
+        "execution_generation": 9,
+        "authority_epoch": 3,
+        "replay_epoch": "epoch-a",
+        "replayed": true,
+        "seq": 2,
+        "payload": {
+          "text": "重放的旧增量不应重新弹出通知"
+        }
+      }
+    }
+  ]
+}
