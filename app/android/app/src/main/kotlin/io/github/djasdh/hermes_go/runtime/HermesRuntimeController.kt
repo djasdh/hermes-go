@@ -309,7 +309,9 @@ class HermesRuntimeController private constructor(private val app: Context) {
             main.post {
                 if (phoneEndpoint !== endpoint) return@post
                 notifications.bridge(event.name, event.data.fields())
-                emit(mapOf("type" to "status", "status" to next.toMap()))
+                if (event.name == "bridge.ready" || event.name == "connection.state") {
+                    emit(mapOf("type" to "status", "status" to next.toMap()))
+                }
                 emit(bridgeEvent)
             }
             if (event.name == "bridge.ready") {
