@@ -23,10 +23,14 @@ class HermesChatMessage {
     this.progress,
     this.label,
     this.imageCount = 0,
-  });
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
 
   final int id;
   final HermesChatRole role;
+
+  /// 消息创建时间（用户气泡下方的时间戳）。
+  final DateTime createdAt;
   String text;
   final String? toolId;
   final String? toolName;

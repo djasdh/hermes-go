@@ -1,12 +1,19 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../pet/pet_controller.dart';
 import '../../pet/pet_theme.dart';
+import '../../pet/pet_view.dart';
 import '../../runtime/hermes_chat_controller.dart';
 import '../../runtime/hermes_runtime_client.dart';
+import '../../state/appearance_state.dart';
+import '../phone/phone_panel.dart';
+import '../theme/theme.dart';
 import 'hermes_command_sheet.dart';
 import 'hermes_history_sheet.dart';
 import 'hermes_markdown.dart';
@@ -14,75 +21,89 @@ import 'hermes_model_sheet.dart';
 import 'hermes_pending_images.dart';
 import 'hermes_queued_prompts.dart';
 import 'hermes_settings_sheet.dart';
+import 'hermes_theme.dart';
 
-class HermesChatPage extends StatefulWidget {
-  const HermesChatPage({super.key, this.onFocus, this.promptRelay, this.onPetMood});
-
-  final VoidCallback? onFocus;
-
-  /// 宠物首页写入非空字符串时，本页把它当作已输入的消息直接发出（忙时放回输入框）。
-  final ValueNotifier<String?>? promptRelay;
-
-  /// 把「思考 / 待机」上报给宠物首页，作为 R-01 的环境态。
-  final ValueChanged<PetMood>? onPetMood;
+/// Hermes 主页 —— 唯一的一屏：
+///
+/// 顶部是圆形玻璃按钮 + R-01 小头像 + “Hermes”；无消息时居中显示 R-01 橙色
+/// 培养体与一句欢迎语；底部胶囊输入条直接对话（聚焦 / 输入时展开成卡片）；发送
+/// 后在同一页进入消息流：用户气泡 + 复制 / 时间戳，生成中显示 “Thinking...” 计时
+/// 条，输入条变为排队 + 停止按钮。历史、设置、模型、运行时与手机操控都收在
+/// 「⋯」里。配色全部来自当前主题（默认莱茵橙），宠物形态与旧版完全一致。
+class HermesChatPage extends ConsumerStatefulWidget {
+  const HermesChatPage({super.key});
 
   @override
-  State<HermesChatPage> createState() => _HermesChatPageState();
+  ConsumerState<HermesChatPage> createState() => _HermesChatPageState();
 }
 
-class _HermesChatPageState extends State<HermesChatPage> {
+class _HermesChatPageState extends ConsumerState<HermesChatPage> {
   late final HermesChatController _controller;
+  late final PetController _pet;
   static const _imageChannel = MethodChannel('hermes/app');
   final _composer = TextEditingController();
   final _composerFocus = FocusNode();
   final _scroll = ScrollController();
+  final _composerFieldKey = GlobalKey(debugLabel: 'hermes-composer-field');
+
+  Timer? _turnTimer;
+  DateTime? _turnStartedAt;
+  Duration _turnElapsed = Duration.zero;
 
   @override
   void initState() {
     super.initState();
-    _controller = HermesChatController(onFocus: () => widget.onFocus?.call());
+    _controller = HermesChatController();
+    _pet = PetController();
     _controller.addListener(_onControllerChanged);
-    widget.promptRelay?.addListener(_onPromptRelay);
+    _composerFocus.addListener(_onComposerFocusChanged);
     unawaited(_controller.initialize());
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _pet.reducedMotion = MediaQuery.disableAnimationsOf(context);
+  }
+
+  @override
   void dispose() {
-    widget.promptRelay?.removeListener(_onPromptRelay);
-    widget.onPetMood?.call(PetMood.idle);
+    _turnTimer?.cancel();
     _controller.removeListener(_onControllerChanged);
     _controller.dispose();
+    _pet.dispose();
+    _composerFocus.removeListener(_onComposerFocusChanged);
     _composer.dispose();
     _composerFocus.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
-  void _onPromptRelay() {
-    final relay = widget.promptRelay;
-    if (relay == null) return;
-    final text = relay.value?.trim() ?? '';
-    if (text.isEmpty) return;
-    relay.value = null;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final busy = _controller.commandRunning || _controller.turnRunning || _controller.sessionBusy || _controller.starting;
-      _composer.text = text;
-      _composer.selection = TextSelection.collapsed(offset: text.length);
-      if (busy) {
-        _composerFocus.requestFocus();
-        setState(() {});
-        _showSnackBar('Hermes 正在处理上一条，已把消息放进输入框');
-        return;
-      }
-      unawaited(_send());
-    });
+  void _onComposerFocusChanged() {
+    _pet.inputFocus = _composerFocus.hasFocus;
+    if (mounted) setState(() {});
   }
 
   void _onControllerChanged() {
     _scrollToEnd();
-    final busy = _controller.turnRunning || _controller.commandRunning || _controller.starting;
-    widget.onPetMood?.call(busy ? PetMood.thinking : PetMood.idle);
+    final running = _controller.turnRunning;
+    _pet.setAmbient(running ? PetMood.thinking : null);
+    if (running && _turnStartedAt == null) {
+      _turnStartedAt = DateTime.now();
+      _turnElapsed = Duration.zero;
+      _turnTimer?.cancel();
+      _turnTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        final started = _turnStartedAt;
+        if (started == null) return;
+        setState(() => _turnElapsed = DateTime.now().difference(started));
+      });
+    } else if (!running && _turnStartedAt != null) {
+      _turnStartedAt = null;
+      _turnTimer?.cancel();
+      _turnTimer = null;
+      _turnElapsed = Duration.zero;
+    }
     final prefill = _controller.prefillText;
     if (prefill == null) return;
     final text = _controller.consumePrefill();
@@ -109,9 +130,18 @@ class _HermesChatPageState extends State<HermesChatPage> {
 
   void _showSnackBar(String message) {
     if (!mounted) return;
+    final scheme = Theme.of(context).colorScheme;
     final messenger = ScaffoldMessenger.of(context);
     messenger.hideCurrentSnackBar();
-    messenger.showSnackBar(SnackBar(content: Text(message)));
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(message, style: TextStyle(color: scheme.onInverseSurface)),
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: scheme.inverseSurface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 84),
+      ),
+    );
   }
 
   Future<void> _send() async {
@@ -173,6 +203,13 @@ class _HermesChatPageState extends State<HermesChatPage> {
     }
   }
 
+  void _copyMessage(HermesChatMessage message) {
+    final text = message.text.trim();
+    if (text.isEmpty) return;
+    unawaited(Clipboard.setData(ClipboardData(text: text)));
+    _showSnackBar('已复制');
+  }
+
   String _statusText(HermesRuntimeStatus status) {
     final remote = _controller.connectionConfig.isRemote;
     final label = remote ? '服务器 Hermes' : '本机 Hermes';
@@ -190,322 +227,467 @@ class _HermesChatPageState extends State<HermesChatPage> {
 
   Color _statusColor(BuildContext context, HermesRuntimeStatus status) {
     final scheme = Theme.of(context).colorScheme;
+    final colors = AppColors.of(context);
     return switch (status.phase) {
-      HermesRuntimePhase.running when status.connection == 'connected' => scheme.primary,
-      HermesRuntimePhase.installing || HermesRuntimePhase.starting => scheme.tertiary,
-      HermesRuntimePhase.error => scheme.error,
-      _ => scheme.outline,
+      HermesRuntimePhase.running when status.connection == 'connected' => colors.success,
+      HermesRuntimePhase.installing || HermesRuntimePhase.starting => scheme.primary,
+      HermesRuntimePhase.error => colors.danger,
+      _ => scheme.onSurfaceVariant,
     };
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, _) {
-        final status = _controller.status;
-        final scheme = Theme.of(context).colorScheme;
-        final busy = _controller.turnRunning || _controller.starting;
-        final slashTyped = _composer.text.trimLeft().startsWith('/');
-        final autoApprove = _controller.autoApproveActive;
-        final canQueue =
-            _controller.turnRunning &&
-            _controller.status.canonical != false &&
-            !_controller.sessionBusy &&
-            (_composer.text.trim().isNotEmpty || _controller.pendingImages.isNotEmpty);
+  // ── 「⋯」菜单：历史 / 模型 / 设置 / 命令 / 审批 / 运行时 / 手机操控 ─────
+  Future<void> _showMoreSheet() async {
+    final status = _controller.status;
+    final running = status.phase == HermesRuntimePhase.running || status.phase == HermesRuntimePhase.starting;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        void run(VoidCallback action) {
+          Navigator.of(sheetContext).pop();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) action();
+          });
+        }
+
+        final statusColor = _statusColor(sheetContext, status);
         return SafeArea(
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
-                child: Row(
-                  children: [
-                    CircleAvatar(
-                      backgroundColor: scheme.primaryContainer,
-                      child: Icon(Icons.auto_awesome, color: scheme.onPrimaryContainer),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Hermes', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
-                          Text(
-                            _statusText(status),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 12, color: _statusColor(context, status)),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: '通知与实时活动设置',
-                      onPressed: () => _imageChannel.invokeMethod<void>('notificationSettings'),
-                      icon: const Icon(Icons.notifications_outlined),
-                    ),
-                    IconButton(
-                      tooltip: '历史会话',
-                      onPressed: _controller.starting ? null : () => showHermesHistorySheet(context, _controller),
-                      icon: const Icon(Icons.history),
-                    ),
-                    IconButton(
-                      tooltip: '设置',
-                      onPressed: _controller.starting ? null : () => showHermesSettingsSheet(context, _controller),
-                      icon: const Icon(Icons.tune),
-                    ),
-                    if (status.phase == HermesRuntimePhase.installing || status.phase == HermesRuntimePhase.starting)
-                      const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
-                    else
-                      IconButton(
-                        tooltip: status.phase == HermesRuntimePhase.running ? '停止 Hermes' : '启动 Hermes',
-                        onPressed: _controller.starting
-                            ? null
-                            : () async {
-                                if (status.phase == HermesRuntimePhase.running ||
-                                    status.phase == HermesRuntimePhase.starting) {
-                                  await _controller.stopRuntime();
-                                } else {
-                                  await _controller.startRuntime();
-                                }
-                              },
-                        icon: Icon(
-                          status.phase == HermesRuntimePhase.running
-                              ? Icons.power_settings_new
-                              : Icons.play_circle_outline,
-                        ),
-                      ),
-                  ],
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 14),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _SheetTile(
+                  icon: Icons.phone_android_rounded,
+                  title: '手机操控',
+                  subtitle: '无障碍、截图与设备操作',
+                  onTap: () => run(_openPhonePanel),
                 ),
-              ),
-              if (status.phase == HermesRuntimePhase.installing)
-                LinearProgressIndicator(value: (status.installProgress ?? 0) / 100),
-              Expanded(
-                child: _controller.messages.isEmpty
-                    ? _welcome(context)
-                    : ListView.builder(
-                        controller: _scroll,
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                        itemCount: _controller.messages.length,
-                        itemBuilder: (context, index) => _message(context, _controller.messages[index]),
-                      ),
-              ),
-              if (_controller.error != null)
-                Container(
-                  width: double.infinity,
-                  margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(color: scheme.errorContainer, borderRadius: BorderRadius.circular(12)),
-                  child: Text(_controller.error!, style: TextStyle(color: scheme.onErrorContainer, fontSize: 12)),
+                _SheetTile(
+                  icon: Icons.history_rounded,
+                  title: '历史会话',
+                  subtitle: '切换、置顶或删除会话',
+                  onTap: () => run(() => unawaited(showHermesHistorySheet(context, _controller))),
                 ),
-              if (_controller.pendingPrompts.isNotEmpty)
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 300),
-                  child: SingleChildScrollView(
-                    child: Column(
-                      children: [
-                        for (final prompt in _controller.pendingPrompts)
-                          _PromptCard(key: ValueKey('prompt-${prompt.key}'), controller: _controller, prompt: prompt),
-                      ],
-                    ),
-                  ),
+                _SheetTile(
+                  icon: Icons.memory_rounded,
+                  title: '模型',
+                  subtitle: _controller.currentModelLabel,
+                  onTap: () => run(() => unawaited(showHermesModelSheet(context, _controller))),
                 ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 2, 12, 2),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Row(
-                        children: [
-                          Flexible(
-                            child: Tooltip(
-                              message: '${_controller.currentProviderLabel} · 切换模型或配置 API Key',
-                              child: ActionChip(
-                                avatar: const Icon(Icons.memory, size: 16),
-                                label: Text(
-                                  _controller.currentModelLabel,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                                visualDensity: VisualDensity.compact,
-                                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                onPressed: () => showHermesModelSheet(context, _controller),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Tooltip(
-                            message: '授权与自动批准设置',
-                            child: ActionChip(
-                              avatar: Icon(
-                                autoApprove ? Icons.gpp_maybe_outlined : Icons.shield_outlined,
-                                size: 16,
-                                color: autoApprove ? scheme.error : null,
-                              ),
-                              label: Text(
-                                _controller.approvalModeLabel,
-                                style: TextStyle(fontSize: 12, color: autoApprove ? scheme.onErrorContainer : null),
-                              ),
-                              backgroundColor: autoApprove ? scheme.errorContainer : null,
-                              visualDensity: VisualDensity.compact,
-                              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              onPressed: () => showHermesSettingsSheet(context, _controller, initialTab: 2),
-                            ),
-                          ),
-                          if (_controller.commandRunning || _controller.modelBusy) ...[
-                            const SizedBox(width: 8),
-                            const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-                          ],
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    IconButton.filledTonal(
-                      tooltip: '命令面板',
-                      onPressed: _controller.commandRunning ? null : () => showHermesCommandSheet(context, _controller),
-                      visualDensity: VisualDensity.compact,
-                      iconSize: 20,
-                      icon: const Icon(Icons.add),
-                    ),
-                  ],
+                _SheetTile(
+                  icon: Icons.shield_outlined,
+                  title: '审批 · ${_controller.approvalModeLabel}',
+                  subtitle: _controller.autoApproveActive ? '自动批准已开启' : '发送前确认敏感操作',
+                  onTap: () => run(() => unawaited(showHermesSettingsSheet(context, _controller, initialTab: 2))),
                 ),
-              ),
-              if (slashTyped)
-                Container(
-                  margin: const EdgeInsets.fromLTRB(16, 2, 16, 2),
-                  padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
-                  decoration: BoxDecoration(color: scheme.secondaryContainer, borderRadius: BorderRadius.circular(12)),
-                  child: Row(
-                    children: [
-                      Icon(Icons.info_outline, size: 16, color: scheme.onSecondaryContainer),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '命令请从命令面板点选运行；直接发送会作为普通消息。',
-                          style: TextStyle(fontSize: 11, color: scheme.onSecondaryContainer),
-                        ),
-                      ),
-                      TextButton(
-                        style: TextButton.styleFrom(
-                          foregroundColor: scheme.onSecondaryContainer,
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        onPressed: () {
-                          final token = _composer.text.trimLeft().split(RegExp(r'\s+')).first;
-                          unawaited(
-                            showHermesCommandSheet(context, _controller, initialQuery: token == '/' ? null : token),
-                          );
-                        },
-                        child: const Text('打开命令面板'),
-                      ),
-                    ],
-                  ),
+                _SheetTile(
+                  icon: running ? Icons.stop_circle_outlined : Icons.play_circle_outline_rounded,
+                  title: running ? '停止 Hermes' : '启动 Hermes',
+                  subtitle: _statusText(status),
+                  subtitleColor: statusColor,
+                  onTap: () => run(() => unawaited(running ? _controller.stopRuntime() : _controller.startRuntime())),
                 ),
-              if (_controller.queuedPrompts.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
-                  child: HermesQueuedPromptsStrip(controller: _controller),
+                _SheetTile(
+                  icon: Icons.tune_rounded,
+                  title: '设置',
+                  subtitle: '连接、模型、授权、运行时',
+                  onTap: () => run(() => unawaited(showHermesSettingsSheet(context, _controller))),
                 ),
-              if (_controller.pendingImages.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
-                  child: HermesPendingImagesStrip(controller: _controller),
+                _SheetTile(
+                  icon: Icons.terminal_rounded,
+                  title: '命令面板',
+                  subtitle: '斜杠命令与快捷操作',
+                  onTap: () => run(() => unawaited(showHermesCommandSheet(context, _controller))),
                 ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    IconButton.filledTonal(
-                      tooltip: '上传图片',
-                      onPressed: busy || _controller.commandRunning || _controller.sessionBusy || _controller.starting
-                          ? null
-                          : () => unawaited(_pickImages()),
-                      icon: const Icon(Icons.add_photo_alternate_outlined),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: TextField(
-                        controller: _composer,
-                        focusNode: _composerFocus,
-                        minLines: 1,
-                        maxLines: 5,
-                        textInputAction: TextInputAction.send,
-                        onChanged: (_) => setState(() {}),
-                        onSubmitted: (_) => unawaited(_send()),
-                        decoration: InputDecoration(
-                          hintText: '给 Hermes 发消息…',
-                          hintMaxLines: 1,
-                          filled: true,
-                          isDense: true,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(22),
-                            borderSide: BorderSide.none,
-                          ),
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-                        ),
-                      ),
-                    ),
-                    if (canQueue) ...[
-                      const SizedBox(width: 6),
-                      IconButton.filledTonal(
-                        tooltip: '排队发送',
-                        onPressed: () => unawaited(_send()),
-                        icon: const Icon(Icons.schedule_send),
-                      ),
-                    ],
-                    const SizedBox(width: 6),
-                    IconButton.filled(
-                      tooltip: busy && _controller.turnRunning ? '停止任务' : '发送',
-                      onPressed: busy && _controller.turnRunning
-                          ? () => unawaited(_controller.stopTurn())
-                          : () => unawaited(_send()),
-                      icon: Icon(busy && _controller.turnRunning ? Icons.stop : Icons.arrow_upward),
-                    ),
-                  ],
+                _SheetTile(
+                  icon: Icons.add_comment_outlined,
+                  title: '新建会话',
+                  subtitle: '清空当前会话上下文',
+                  onTap: () => run(() => unawaited(_controller.runNewConversation())),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         );
       },
     );
   }
 
-  Widget _welcome(BuildContext context) {
+  void _openPhonePanel() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const _PhonePanelPage()),
+    );
+  }
+
+  // ── 页面 ──────────────────────────────────────────────────────────
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final palette = PetPalette.resolve(context, ref.watch(accentProvider).id);
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: hermesSystemOverlay(theme.brightness),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            const AppBackdrop(child: SizedBox.expand()),
+            SafeArea(
+              child: AnimatedBuilder(
+                animation: _controller,
+                builder: (context, _) {
+                  final status = _controller.status;
+                  final busy = _controller.turnRunning || _controller.starting;
+                  final hasMessages = _controller.messages.isNotEmpty || _controller.pendingPrompts.isNotEmpty;
+                  final expanded = _composerFocus.hasFocus || _composer.text.trim().isNotEmpty;
+                  return Column(
+                    children: [
+                      _topBar(context, palette),
+                      if (status.phase == HermesRuntimePhase.installing)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 0, 18, 4),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(2),
+                            child: LinearProgressIndicator(
+                              value: (status.installProgress ?? 0) / 100,
+                              minHeight: 3,
+                              backgroundColor: scheme.surfaceContainerHighest,
+                              color: scheme.primary,
+                            ),
+                          ),
+                        ),
+                      Expanded(
+                        child: hasMessages
+                            ? ListView.builder(
+                                controller: _scroll,
+                                padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                                itemCount: _controller.messages.length,
+                                itemBuilder: (context, index) => _message(context, _controller.messages[index]),
+                              )
+                            : _emptyState(context, palette),
+                      ),
+                      if (_controller.error != null)
+                        Container(
+                          width: double.infinity,
+                          margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: scheme.errorContainer,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: scheme.error.withValues(alpha: 0.35)),
+                          ),
+                          child: Text(_controller.error!, style: TextStyle(color: scheme.onErrorContainer, fontSize: 12.5)),
+                        ),
+                      if (_controller.pendingPrompts.isNotEmpty)
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxHeight: 300),
+                          child: SingleChildScrollView(
+                            child: Column(
+                              children: [
+                                for (final prompt in _controller.pendingPrompts)
+                                  _PromptCard(key: ValueKey('prompt-${prompt.key}'), controller: _controller, prompt: prompt),
+                              ],
+                            ),
+                          ),
+                        ),
+                      if (_controller.queuedPrompts.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
+                          child: HermesQueuedPromptsStrip(controller: _controller),
+                        ),
+                      if (_controller.pendingImages.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
+                          child: HermesPendingImagesStrip(controller: _controller),
+                        ),
+                      if (_controller.turnRunning) _thinkingStrip(context),
+                      _composerArea(context, expanded: expanded, busy: busy),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _topBar(BuildContext context, PetPalette palette) {
     final scheme = Theme.of(context).colorScheme;
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(28),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 6),
+      child: Row(
+        children: [
+          _CircleButton(
+            icon: Icons.history_rounded,
+            tooltip: '历史会话',
+            onTap: () => unawaited(showHermesHistorySheet(context, _controller)),
+          ),
+          const SizedBox(width: 12),
+          _MiniPetAvatar(palette: palette),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Hermes',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppType.wordmark(size: 23, color: scheme.onSurface).copyWith(height: 1.15, letterSpacing: 0.2),
+            ),
+          ),
+          if (_controller.starting)
+            Padding(
+              padding: const EdgeInsets.only(right: 10),
+              child: SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary),
+              ),
+            ),
+          _CircleButton(
+            icon: Icons.more_horiz_rounded,
+            tooltip: '更多',
+            onTap: () => unawaited(_showMoreSheet()),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _emptyState(BuildContext context, PetPalette palette) {
+    final scheme = Theme.of(context).colorScheme;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final petHeight = (constraints.maxHeight * 0.36).clamp(170.0, 250.0).toDouble();
+        return SingleChildScrollView(
+          physics: const ClampingScrollPhysics(),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 4, 24, 16),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  SizedBox(
+                    height: petHeight,
+                    width: double.infinity,
+                    child: PetView(controller: _pet, palette: palette),
+                  ),
+                  const SizedBox(height: 14),
+                  const FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      '今天想一起研究什么？',
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontSize: 27,
+                        fontWeight: FontWeight.w800,
+                        height: 1.2,
+                        letterSpacing: -0.4,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '问我一个问题，丢给我一个想法，或者让我带你在手机里逛逛。',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 14.5, height: 1.6, color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _thinkingStrip(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final colors = AppColors.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 2, 14, 8),
+      child: GlassSurface(
+        tier: GlassTier.pill,
+        borderRadius: BorderRadius.circular(23),
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: SizedBox(
+          height: 46,
+          child: Row(
+            children: [
+              _DottedOrb(
+                size: 22,
+                color: scheme.primary,
+                highlight: Color.lerp(scheme.primary, scheme.onSurface, 0.3)!,
+              ),
+              const SizedBox(width: 11),
+              Text(
+                'Thinking...',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500, color: scheme.onSurface, letterSpacing: 0.1),
+              ),
+              const Spacer(),
+              Text(
+                formatTurnElapsed(_turnElapsed),
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: colors.textTertiary,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _composerShell(
+    BuildContext context, {
+    required double radius,
+    required bool focused,
+    required Widget child,
+    EdgeInsetsGeometry? padding,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final surfaces = AppSurfaces.of(context);
+    final style = surfaces.chrome.copyWith(
+      hairline: focused ? scheme.primary.withValues(alpha: 0.5) : surfaces.chrome.hairline,
+      hairlineWidth: focused ? 1.2 : surfaces.chrome.hairlineWidth,
+    );
+    return GlassSurface(
+      tier: GlassTier.chrome,
+      borderRadius: BorderRadius.circular(radius),
+      padding: padding,
+      style: style,
+      child: child,
+    );
+  }
+
+  Widget _composerArea(BuildContext context, {required bool expanded, required bool busy}) {
+    final scheme = Theme.of(context).colorScheme;
+    final surfaces = AppSurfaces.of(context);
+    final running = _controller.turnRunning;
+    final hasContent = _composer.text.trim().isNotEmpty || _controller.pendingImages.isNotEmpty;
+    final showStop = running && !hasContent;
+    final canQueue = running && hasContent;
+    final hint = running ? '排队消息……' : '和 Hermes 说点什么……';
+    final canAttach = !(busy || _controller.commandRunning || _controller.sessionBusy);
+
+    final field = TextField(
+      key: _composerFieldKey,
+      controller: _composer,
+      focusNode: _composerFocus,
+      minLines: 1,
+      maxLines: expanded ? 5 : 1,
+      textInputAction: expanded ? TextInputAction.newline : TextInputAction.send,
+      onChanged: (_) => setState(() {}),
+      onSubmitted: expanded ? null : (_) => unawaited(_send()),
+      cursorColor: scheme.primary,
+      style: TextStyle(fontSize: 16.5, color: scheme.onSurface, height: 1.3),
+      decoration: InputDecoration(
+        hintText: hint,
+        hintMaxLines: 1,
+        hintStyle: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w400, color: scheme.onSurfaceVariant.withValues(alpha: 0.8)),
+        filled: false,
+        isDense: true,
+        border: InputBorder.none,
+        enabledBorder: InputBorder.none,
+        focusedBorder: InputBorder.none,
+        contentPadding: EdgeInsets.zero,
+      ),
+    );
+
+    final plus = _ComposerPlusButton(onTap: canAttach ? () => unawaited(_pickImages()) : null);
+    final modelGlyph = _ModelGlyph(size: 20, color: scheme.primary, eyeColor: surfaces.chrome.fallbackFill);
+
+    if (!expanded) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+        child: _composerShell(
+          context,
+          radius: 28,
+          focused: false,
+          padding: const EdgeInsets.only(left: 6, right: 6),
+          child: SizedBox(
+            height: 56,
+            child: Row(
+              children: [
+                plus,
+                const SizedBox(width: 2),
+                Expanded(child: field),
+                modelGlyph,
+                const SizedBox(width: 12),
+                if (showStop)
+                  _StopButton(size: 44, onTap: () => unawaited(_controller.stopTurn()))
+                else
+                  _MicButton(onTap: () => _composerFocus.requestFocus()),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+      child: _composerShell(
+        context,
+        radius: 26,
+        focused: _composerFocus.hasFocus,
+        padding: const EdgeInsets.fromLTRB(18, 12, 10, 8),
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Icon(Icons.auto_awesome, size: 52, color: scheme.primary),
-            const SizedBox(height: 14),
-            const Text('Hermes Go', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 8),
-            Text(
-              _controller.connectionConfig.isRemote
-                  ? '已连接远程 Hermes 服务器，可以读取服务器工作区、执行命令和调用工具。'
-                  : '本机 Hermes 运行在手机内部，可以读取工作区、执行命令和调用工具。',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: scheme.onSurfaceVariant, height: 1.5),
-            ),
-            const SizedBox(height: 22),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              alignment: WrapAlignment.center,
+            field,
+            const SizedBox(height: 2),
+            Row(
               children: [
-                for (final prompt in const ['查看当前工作区', '运行 uname -a', '写一个 hello.py 并运行'])
-                  ActionChip(
-                    label: Text(prompt),
-                    onPressed: () {
-                      _composer.text = prompt;
-                      unawaited(_send());
-                    },
+                plus,
+                const SizedBox(width: 2),
+                Flexible(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => unawaited(showHermesModelSheet(context, _controller)),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          modelGlyph,
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              _controller.currentModelLabel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500, color: scheme.onSurfaceVariant),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
+                ),
+                const Spacer(),
+                IconButton(
+                  tooltip: '语音输入',
+                  onPressed: () => _composerFocus.requestFocus(),
+                  icon: Icon(Icons.mic_none_rounded, size: 23, color: scheme.onSurfaceVariant),
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                  visualDensity: VisualDensity.compact,
+                ),
+                const SizedBox(width: 4),
+                if (showStop)
+                  _StopButton(size: 40, onTap: () => unawaited(_controller.stopTurn()))
+                else
+                  _SendButton(enabled: hasContent, queueing: canQueue, onTap: hasContent ? () => unawaited(_send()) : null),
               ],
             ),
           ],
@@ -516,92 +698,97 @@ class _HermesChatPageState extends State<HermesChatPage> {
 
   Widget _message(BuildContext context, HermesChatMessage message) {
     final scheme = Theme.of(context).colorScheme;
+    final surfaces = AppSurfaces.of(context);
+    final colors = AppColors.of(context);
+    final locale = Localizations.localeOf(context);
     switch (message.role) {
       case HermesChatRole.user:
         final hasText = message.text.trim().isNotEmpty;
         final hasBadges = message.imageCount > 0 || message.queued;
         return Align(
           alignment: Alignment.centerRight,
-          child: Container(
-            margin: const EdgeInsets.only(top: 10, left: 36),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(color: scheme.primaryContainer, borderRadius: BorderRadius.circular(16)),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (hasBadges)
-                  Wrap(
-                    spacing: 4,
-                    runSpacing: 4,
-                    alignment: WrapAlignment.end,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Container(
+                margin: const EdgeInsets.only(top: 10, left: 44),
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                decoration: BoxDecoration(
+                  color: surfaces.userBubble,
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (hasBadges)
+                      Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        alignment: WrapAlignment.end,
+                        children: [
+                          if (message.imageCount > 0)
+                            _userBadge(
+                              Icons.image_outlined,
+                              message.imageCount == 1 ? '图片' : '图片 × ${message.imageCount}',
+                              surfaces.onUserBubble,
+                            ),
+                          if (message.queued) _userBadge(Icons.schedule_send_rounded, '排队中', surfaces.onUserBubble),
+                        ],
+                      ),
+                    if (hasBadges && hasText) const SizedBox(height: 6),
+                    if (hasText)
+                      SelectableText(
+                        message.text,
+                        style: TextStyle(fontSize: 16.5, height: 1.4, color: surfaces.onUserBubble),
+                      ),
+                  ],
+                ),
+              ),
+              if (hasText)
+                Padding(
+                  padding: const EdgeInsets.only(top: 7, right: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      if (message.imageCount > 0)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: scheme.primary.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.image_outlined, size: 15, color: scheme.onPrimaryContainer),
-                              const SizedBox(width: 4),
-                              Text(
-                                message.imageCount == 1 ? '图片' : '图片 × ${message.imageCount}',
-                                style: TextStyle(fontSize: 12, color: scheme.onPrimaryContainer),
-                              ),
-                            ],
-                          ),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(8),
+                        onTap: () => _copyMessage(message),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(Icons.content_copy_rounded, size: 15, color: colors.textTertiary),
                         ),
-                      if (message.queued)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: scheme.tertiaryContainer,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.schedule_send, size: 15, color: scheme.onTertiaryContainer),
-                              const SizedBox(width: 4),
-                              Text('排队中', style: TextStyle(fontSize: 12, color: scheme.onTertiaryContainer)),
-                            ],
-                          ),
-                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        formatHermesTimestamp(message.createdAt, locale),
+                        style: TextStyle(fontSize: 12.5, color: colors.textTertiary, letterSpacing: 0.1),
+                      ),
                     ],
                   ),
-                if (hasBadges && hasText) const SizedBox(height: 6),
-                if (hasText) SelectableText(message.text),
-              ],
-            ),
+                ),
+            ],
           ),
         );
       case HermesChatRole.assistant:
         return Padding(
-          padding: const EdgeInsets.only(top: 12, right: 20),
+          padding: const EdgeInsets.only(top: 14, right: 18, left: 2),
           child: message.text.isEmpty
               ? Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                    SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary)),
                     const SizedBox(width: 8),
                     Text('思考中…', style: TextStyle(color: scheme.onSurfaceVariant)),
                   ],
                 )
-              : HermesMarkdown(message.text, style: const TextStyle(fontSize: 15, height: 1.55)),
+              : HermesMarkdown(message.text, style: TextStyle(fontSize: 15.5, height: 1.6, color: scheme.onSurface)),
         );
       case HermesChatRole.tool:
-        return Container(
-          margin: const EdgeInsets.only(top: 10),
+        return GlassSurface(
+          tier: GlassTier.card,
+          borderRadius: BorderRadius.circular(16),
           padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: scheme.outlineVariant),
-          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -615,20 +802,20 @@ class _HermesChatPageState extends State<HermesChatPage> {
                         : Icons.check_circle_outline,
                     size: 18,
                     color: message.running
-                        ? scheme.tertiary
+                        ? scheme.primary
                         : message.failed
-                        ? scheme.error
-                        : scheme.primary,
+                        ? colors.danger
+                        : colors.success,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       message.toolName ?? 'tool',
-                      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: scheme.onSurface),
                     ),
                   ),
                   if (message.running)
-                    const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                    SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary)),
                 ],
               ),
               if (message.detail != null && message.detail!.isNotEmpty) ...[
@@ -647,28 +834,31 @@ class _HermesChatPageState extends State<HermesChatPage> {
               ],
               if (message.running && message.progress != null) ...[
                 const SizedBox(height: 8),
-                LinearProgressIndicator(value: message.progress! / 100),
+                LinearProgressIndicator(
+                  value: message.progress! / 100,
+                  color: scheme.primary,
+                  backgroundColor: scheme.surfaceContainerHighest,
+                ),
               ],
             ],
           ),
         );
       case HermesChatRole.command:
-        return Container(
-          margin: const EdgeInsets.only(top: 10),
+        return GlassSurface(
+          tier: GlassTier.card,
+          borderRadius: BorderRadius.circular(16),
           padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: scheme.outlineVariant),
-          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  Icon(Icons.terminal, size: 17, color: scheme.primary),
+                  Icon(Icons.terminal_rounded, size: 17, color: scheme.primary),
                   const SizedBox(width: 8),
-                  Text(message.label ?? '命令结果', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                  Text(
+                    message.label ?? '命令结果',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: scheme.onSurface),
+                  ),
                 ],
               ),
               const SizedBox(height: 8),
@@ -683,8 +873,12 @@ class _HermesChatPageState extends State<HermesChatPage> {
         return Container(
           margin: const EdgeInsets.only(top: 10),
           padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(color: scheme.errorContainer, borderRadius: BorderRadius.circular(12)),
-          child: Text(message.text, style: TextStyle(color: scheme.onErrorContainer, fontSize: 13)),
+          decoration: BoxDecoration(
+            color: colors.dangerContainer,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: colors.danger.withValues(alpha: 0.35)),
+          ),
+          child: Text(message.text, style: TextStyle(color: colors.onDangerContainer, fontSize: 13)),
         );
       case HermesChatRole.notice:
         return Padding(
@@ -693,11 +887,450 @@ class _HermesChatPageState extends State<HermesChatPage> {
             child: Text(
               message.text,
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+              style: TextStyle(fontSize: 12, color: colors.textTertiary),
             ),
           ),
         );
     }
+  }
+
+  Widget _userBadge(IconData icon, String label, Color foreground) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: foreground.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: foreground),
+          const SizedBox(width: 4),
+          Text(label, style: TextStyle(fontSize: 12, color: foreground)),
+        ],
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// 主页小部件
+// ═══════════════════════════════════════════════════════════════════════
+
+class _CircleButton extends StatelessWidget {
+  const _CircleButton({required this.icon, required this.tooltip, required this.onTap});
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        child: GlassSurface(
+          tier: GlassTier.pill,
+          circle: true,
+          onTap: onTap,
+          child: SizedBox(
+            width: 44,
+            height: 44,
+            child: Icon(icon, size: 21, color: scheme.onSurfaceVariant),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniPetAvatar extends StatelessWidget {
+  const _MiniPetAvatar({required this.palette});
+
+  final PetPalette palette;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    Widget eye() => Container(
+      width: 5,
+      height: 13,
+      decoration: BoxDecoration(color: palette.eye, borderRadius: BorderRadius.circular(2.5)),
+    );
+    return Transform.rotate(
+      angle: -0.1,
+      child: Container(
+        width: 38,
+        height: 38,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [palette.a, palette.b, palette.c],
+            stops: const [0, 0.55, 1],
+          ),
+          border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6), width: 0.5),
+          boxShadow: [
+            BoxShadow(
+              color: palette.shadow.withValues(alpha: palette.isDark ? 0.35 : 0.22),
+              blurRadius: 10,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [eye(), const SizedBox(width: 5), eye()],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ComposerPlusButton extends StatelessWidget {
+  const _ComposerPlusButton({required this.onTap});
+
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return IconButton(
+      tooltip: '上传图片',
+      onPressed: onTap,
+      icon: Icon(Icons.add_rounded, size: 25, color: scheme.onSurfaceVariant),
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 42, minHeight: 42),
+      visualDensity: VisualDensity.compact,
+    );
+  }
+}
+
+class _MicButton extends StatelessWidget {
+  const _MicButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Semantics(
+      button: true,
+      label: '语音输入',
+      child: Material(
+        color: scheme.primaryContainer,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(
+            width: 44,
+            height: 44,
+            child: Icon(Icons.mic_none_rounded, size: 22, color: scheme.onPrimaryContainer),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StopButton extends StatelessWidget {
+  const _StopButton({required this.size, required this.onTap});
+
+  final double size;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final colors = AppColors.of(context);
+    return Semantics(
+      button: true,
+      label: '停止生成',
+      child: Material(
+        color: scheme.errorContainer,
+        shape: CircleBorder(side: BorderSide(color: colors.danger.withValues(alpha: 0.35))),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(
+            width: size,
+            height: size,
+            child: Center(
+              child: Container(
+                width: size * 0.28,
+                height: size * 0.28,
+                decoration: BoxDecoration(
+                  color: colors.danger,
+                  borderRadius: BorderRadius.circular(size * 0.07),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SendButton extends StatelessWidget {
+  const _SendButton({required this.enabled, required this.queueing, required this.onTap});
+
+  final bool enabled;
+  final bool queueing;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final colors = AppColors.of(context);
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: queueing ? '排队发送' : '发送',
+      child: Material(
+        color: enabled ? scheme.primary : scheme.surfaceContainerHighest,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(
+            width: 40,
+            height: 40,
+            child: Icon(
+              Icons.arrow_upward_rounded,
+              size: 21,
+              color: enabled ? scheme.onPrimary : colors.textDisabled,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 输入条里的小鲸鱼模型标记，用当前主题的主色绘制。
+class _ModelGlyph extends StatelessWidget {
+  const _ModelGlyph({required this.size, required this.color, required this.eyeColor});
+
+  final double size;
+  final Color color;
+  final Color eyeColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(painter: _ModelGlyphPainter(color: color, eyeColor: eyeColor)),
+    );
+  }
+}
+
+class _ModelGlyphPainter extends CustomPainter {
+  const _ModelGlyphPainter({required this.color, required this.eyeColor});
+
+  final Color color;
+  final Color eyeColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+    // 圆润的身体 + 右侧翘起的尾鳍
+    final body = Path()
+      ..moveTo(w * 0.08, h * 0.56)
+      ..cubicTo(w * 0.08, h * 0.28, w * 0.36, h * 0.22, w * 0.58, h * 0.32)
+      ..cubicTo(w * 0.72, h * 0.38, w * 0.80, h * 0.50, w * 0.78, h * 0.62)
+      ..cubicTo(w * 0.74, h * 0.82, w * 0.42, h * 0.88, w * 0.22, h * 0.78)
+      ..cubicTo(w * 0.13, h * 0.73, w * 0.08, h * 0.66, w * 0.08, h * 0.56)
+      ..close();
+    canvas.drawPath(body, paint);
+    final tail = Path()
+      ..moveTo(w * 0.68, h * 0.40)
+      ..quadraticBezierTo(w * 0.84, h * 0.16, w * 0.96, h * 0.12)
+      ..quadraticBezierTo(w * 0.92, h * 0.30, w * 0.86, h * 0.44)
+      ..quadraticBezierTo(w * 0.78, h * 0.50, w * 0.68, h * 0.40)
+      ..close();
+    canvas.drawPath(tail, paint);
+    final fin = Path()
+      ..moveTo(w * 0.40, h * 0.80)
+      ..quadraticBezierTo(w * 0.46, h * 0.96, w * 0.58, h * 0.92)
+      ..quadraticBezierTo(w * 0.54, h * 0.80, w * 0.46, h * 0.76)
+      ..close();
+    canvas.drawPath(fin, paint);
+    canvas.drawCircle(Offset(w * 0.28, h * 0.52), w * 0.055, Paint()..color = eyeColor);
+  }
+
+  @override
+  bool shouldRepaint(_ModelGlyphPainter oldDelegate) => oldDelegate.color != color || oldDelegate.eyeColor != eyeColor;
+}
+
+/// “Thinking...” 左侧的脉动点阵球。
+class _DottedOrb extends StatefulWidget {
+  const _DottedOrb({required this.size, required this.color, required this.highlight});
+
+  final double size;
+  final Color color;
+  final Color highlight;
+
+  @override
+  State<_DottedOrb> createState() => _DottedOrbState();
+}
+
+class _DottedOrbState extends State<_DottedOrb> with SingleTickerProviderStateMixin {
+  late final AnimationController _spin = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500))..repeat();
+
+  @override
+  void dispose() {
+    _spin.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    if (reduce) {
+      return CustomPaint(
+        size: Size.square(widget.size),
+        painter: _DottedOrbPainter(t: 0.25, color: widget.color, highlight: widget.highlight),
+      );
+    }
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _spin,
+        builder: (context, _) => CustomPaint(
+          size: Size.square(widget.size),
+          painter: _DottedOrbPainter(t: _spin.value, color: widget.color, highlight: widget.highlight),
+        ),
+      ),
+    );
+  }
+}
+
+class _DottedOrbPainter extends CustomPainter {
+  const _DottedOrbPainter({required this.t, required this.color, required this.highlight});
+
+  final double t;
+  final Color color;
+  final Color highlight;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = Offset(size.width / 2, size.height / 2);
+    final r = size.width * 0.46;
+    const count = 34;
+    const golden = 2.399963229728653;
+    for (var i = 0; i < count; i++) {
+      // 球面均匀分布：螺旋 + 圆环半径
+      final frac = (i + 0.5) / count;
+      final ring = math.sqrt(frac) * r;
+      final ang = i * golden + t * 2 * math.pi * (0.35 + frac * 0.3);
+      final pulse = 0.5 + 0.5 * math.sin(t * 2 * math.pi * 2 + i * 0.9);
+      final dotR = size.width * (0.045 + 0.055 * pulse);
+      final alpha = 0.35 + 0.65 * pulse;
+      final dotColor = Color.lerp(color, highlight, pulse)!;
+      canvas.drawCircle(
+        Offset(c.dx + math.cos(ang) * ring, c.dy + math.sin(ang) * ring),
+        dotR,
+        Paint()..color = dotColor.withValues(alpha: alpha),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DottedOrbPainter oldDelegate) =>
+      oldDelegate.t != t || oldDelegate.color != color || oldDelegate.highlight != highlight;
+}
+
+class _SheetTile extends StatelessWidget {
+  const _SheetTile({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    this.subtitleColor,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+  final Color? subtitleColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return ListTile(
+      onTap: onTap,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 1),
+      leading: Container(
+        width: 40,
+        height: 40,
+        decoration: BoxDecoration(color: scheme.primaryContainer, borderRadius: BorderRadius.circular(12)),
+        child: Icon(icon, size: 21, color: scheme.onPrimaryContainer),
+      ),
+      title: Text(title, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: scheme.onSurface)),
+      subtitle: Text(
+        subtitle,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 12, color: subtitleColor ?? scheme.onSurfaceVariant),
+      ),
+      trailing: Icon(Icons.chevron_right_rounded, size: 20, color: scheme.onSurfaceVariant.withValues(alpha: 0.6)),
+    );
+  }
+}
+
+class _PhonePanelPage extends StatelessWidget {
+  const _PhonePanelPage();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: hermesSystemOverlay(theme.brightness),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: AppBackdrop(
+          child: SafeArea(
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 6),
+                  child: Row(
+                    children: [
+                      _CircleButton(icon: Icons.arrow_back_rounded, tooltip: '返回', onTap: () => Navigator.of(context).maybePop()),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Text(
+                          '手机操控',
+                          style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600, color: scheme.onSurface),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Expanded(child: PhonePanel()),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

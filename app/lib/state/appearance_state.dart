@@ -58,9 +58,11 @@ class AppearanceController extends Notifier<AppearanceSettings> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final source = AccentSource.values.asNameMap()[prefs.getString(_sourceKey)] ?? AccentSource.preset;
+      final storedPreset = prefs.getString(_presetKey);
       state = AppearanceSettings(
         source: source,
-        presetId: AppAccent.preset(prefs.getString(_presetKey)).id,
+        // 从未保存过预设时使用默认配色（莱茵橙），而不是回退到雾蓝。
+        presetId: storedPreset == null ? AppAccent.rhine.id : AppAccent.preset(storedPreset).id,
         customColor: prefs.getInt(_customKey) ?? AppearanceSettings.defaultCustom,
         loaded: true,
       );

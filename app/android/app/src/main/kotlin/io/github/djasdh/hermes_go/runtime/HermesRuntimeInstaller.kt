@@ -81,8 +81,15 @@ class HermesRuntimeInstaller(
                 val raw = DigestInputStream(source, digest)
                 val counted = CountingInputStream(raw)
                 XZInputStream(counted).use { xz ->
-                    TarArchiveInputStream(xz).use { tar ->
-                        extract(tar, stagedRootfs, manifest.archiveBytes, counted, progress)
+                    val tar = TarArchiveInputStream(xz)
+                    extract(tar, stagedRootfs, manifest.archiveBytes, counted, progress)
+                    // TarArchiveInputStream stops after the tar EOF blocks without asking
+                    // the XZ layer to consume its index/footer. Drain the decompressed
+                    // stream to EOF so the compressed byte count and digest cover the
+                    // complete archive.
+                    val drain = ByteArray(64 * 1024)
+                    while (xz.read(drain) != -1) {
+                        // Drained bytes are not part of the tar payload.
                     }
                 }
                 if (counted.bytesRead != manifest.archiveBytes) {

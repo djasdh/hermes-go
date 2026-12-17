@@ -74,6 +74,61 @@ class HermesRuntimeInstallerTest {
     }
 
     @Test
+    fun consumesFullCompressedArchiveBeforeCheckingSizeAndDigest() {
+        val temp = Files.createTempDirectory("hermes-installer-large").toFile()
+        val archive = File(temp, "hermes-rootfs-test.tar.xz")
+        // The XZ input buffer reads compressed data in chunks. A large
+        // incompressible payload forces the tar reader to stop before the XZ
+        // index/footer unless the installer explicitly drains the stream.
+        writeArchive(archive, payloadBytes = 512 * 1024)
+        val sha = MessageDigest.getInstance("SHA-256").digest(archive.readBytes())
+            .joinToString("") { "%02x".format(it) }
+        val manifest = """
+            {
+              "runtime": "hermes-headless",
+              "hostVersion": "0.2.0",
+              "runtimeVersion": "large-archive",
+              "abi": "arm64-v8a",
+              "archive": "${archive.name}",
+              "archiveBytes": ${archive.length()},
+              "archiveSha256": "$sha",
+              "uncompressedBytes": ${archive.length()},
+              "hermesVersion": "1.0.4",
+              "hermesCommit": "hermes-test",
+              "sharedCommit": "shared-test",
+              "nodeVersion": "24.22.1",
+              "nodeMinimumMajor": 24,
+              "pythonVersion": "3.14.11",
+              "bridgeVersion": "0.2.0",
+              "capabilities": ["gateway-client"]
+            }
+        """.trimIndent().toByteArray()
+        val paths = HermesRuntimePaths(
+            base = File(temp, "base"),
+            rootfs = File(temp, "base/runtime/rootfs"),
+            home = File(temp, "base/home"),
+            support = File(temp, "base/support"),
+            tmp = File(temp, "tmp"),
+            logs = File(temp, "base/logs"),
+        )
+        paths.ensure()
+        val installer = HermesRuntimeInstaller(
+            openAsset = { name ->
+                when (name) {
+                    HermesRuntimeManifest.ASSET -> ByteArrayInputStream(manifest)
+                    "runtime/${archive.name}" -> ByteArrayInputStream(archive.readBytes())
+                    else -> throw IllegalArgumentException(name)
+                }
+            },
+            paths = paths,
+        )
+
+        assertTrue(installer.installIfNeeded())
+        assertEquals("large-archive", paths.activeVersion)
+        assertTrue(File(paths.selectedRootfs, "opt/hermes-go/large.bin").isFile)
+    }
+
+    @Test
     fun rejectsArchiveWithWrongDigestWithoutActivatingIt() {
         val temp = Files.createTempDirectory("hermes-installer-digest").toFile()
         val archive = File(temp, "hermes-rootfs-test.tar.xz")
@@ -190,22 +245,26 @@ class HermesRuntimeInstallerTest {
         assertFalse(paths.versionRootfs("bad-manifest").exists())
     }
 
-    private fun writeArchive(archive: File) {
+    private fun writeArchive(archive: File, payloadBytes: Int = 0) {
         FileOutputStream(archive).use { file ->
             XZOutputStream(file, LZMA2Options()).use { xz ->
                 TarArchiveOutputStream(xz).use { tar ->
                     tar.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
-                    add(tar, "opt/hermes-go/bridge/bridge.cjs", "bridge", 0x1A4)
-                    add(tar, "opt/hermes-go/bin/node", "node", 0x1ED)
-                    add(tar, "opt/hermes-go/bin/hermes", "hermes", 0x1ED)
-                    add(tar, "opt/hermes-go/python/bin/python3.14", "python", 0x1ED)
+                    add(tar, "opt/hermes-go/bridge/bridge.cjs", "bridge".toByteArray(), 0x1A4)
+                    add(tar, "opt/hermes-go/bin/node", "node".toByteArray(), 0x1ED)
+                    add(tar, "opt/hermes-go/bin/hermes", "hermes".toByteArray(), 0x1ED)
+                    add(tar, "opt/hermes-go/python/bin/python3.14", "python".toByteArray(), 0x1ED)
+                    if (payloadBytes > 0) {
+                        val payload = ByteArray(payloadBytes)
+                        java.util.Random(0x5EED).nextBytes(payload)
+                        add(tar, "opt/hermes-go/large.bin", payload, 0x1A4)
+                    }
                 }
             }
         }
     }
 
-    private fun add(tar: TarArchiveOutputStream, name: String, content: String, mode: Int) {
-        val bytes = content.toByteArray()
+    private fun add(tar: TarArchiveOutputStream, name: String, bytes: ByteArray, mode: Int) {
         val entry = TarArchiveEntry(name).apply {
             size = bytes.size.toLong()
             this.mode = mode
