@@ -138,18 +138,10 @@ function conflictError(): Error {
 function isOfficialSuccessReceipt(result: unknown, submissionId: string, sessionId: string): boolean {
   if (!isRecord(result)) return false
 
-  const sessionMatches = result.session_id === undefined || result.session_id === sessionId
-
-  if (!sessionMatches) return false
-
-  if (result.voice_stopped === true) {
-    const ackId = result.submission_id ?? result.admission_id
-    return ackId === undefined || ackId === submissionId
-  }
-
-  const ackId = result.submission_id ?? result.admission_id
-
-  return ackId === submissionId
+  // admission_id 标识服务端准入，不证明这次提交的身份。只认官方投影核对过的 submission_id。
+  if (result.session_id !== sessionId || result.submission_id !== submissionId) return false
+  if (result.voice_stopped === true) return true
+  return typeof result.admission_id === 'string' && result.admission_id.length > 0
     && typeof result.status === 'string'
     && SUCCESS_STATUSES.has(result.status)
 }
@@ -333,7 +325,7 @@ export class DesktopJournal {
     send: (params: Record<string, unknown>) => Promise<unknown>,
   ): Promise<unknown> {
     const store = this.store()
-    const key = this.entryKey(meta.profile, meta.sessionId, params, meta.submissionId)
+    const key = this.entryKey(meta.profile, meta.sessionId, sanitizeParams(params), meta.submissionId)
     const journal = store.read()
     let storedKey = key
     let storedEntry: unknown = this.buildEntry(params, meta)

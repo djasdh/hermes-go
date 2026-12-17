@@ -90,7 +90,7 @@ function clarifyEvent(promptId = 'c1', generation = 3, choices = ['A', 'B'], seq
   }
 }
 
-test('canonical 审批事件输出 Kotlin promptEvent 形状并从 request 回执，settled 后过期', async () => {
+test('canonical 审批投影移动端展示字段并从 request 回执，settled 后过期', async () => {
   const h = harness()
   h.interactions.event('default', approvalEvent())
   assert.equal(h.published.length, 1)
@@ -98,6 +98,10 @@ test('canonical 审批事件输出 Kotlin promptEvent 形状并从 request 回�
   assert.deepEqual(prompt, {
     kind: 'approval',
     approvalKind: 'approval',
+    needsReview: false,
+    freeForm: false,
+    multiSelect: false,
+    questions: [],
     prompt_id: 'p1',
     requestId: null,
     execution_generation: 3,
@@ -497,7 +501,7 @@ test('官方 store 归一化：无效问题项被过滤，空白选项退化为�
   const prompt = h.lastPrompts()[0]
   assert.equal(prompt.requestId, 'srv-normalize')
   assert.deepEqual(prompt.choices, ['lint', 'tests'])
-  // 官方 normalizeQuestions 保留 trimmed qid 作为回答键（投影仍保留原始 source）。
+  assert.deepEqual((prompt.questions as Fields[]).map(question => question.qid), ['q1', 'q2'])
   assert.equal(await h.interactions.answer({
     profile: 'default',
     session_id: 's1',

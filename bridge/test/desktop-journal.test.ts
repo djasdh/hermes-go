@@ -180,12 +180,12 @@ test('DesktopJournal 在发出前持久化，仅匹配官方成功回执后移�
       sawPendingBeforeSend = (await journal.pending('profile-a', 'session-a')).length === 1
       fileExistedBeforeSend = fs.readdirSync(dir).some(name => name.endsWith('.json'))
       assert.deepEqual(sent, params)
-      return { session_id: 'session-a', submission_id: 'sub-a', status: 'started' }
+      return { session_id: 'session-a', submission_id: 'sub-a', admission_id: 'accepted', status: 'started' }
     })
 
     assert.equal(sawPendingBeforeSend, true)
     assert.equal(fileExistedBeforeSend, true)
-    assert.deepEqual(result, { session_id: 'session-a', submission_id: 'sub-a', status: 'started' })
+    assert.deepEqual(result, { session_id: 'session-a', submission_id: 'sub-a', admission_id: 'accepted', status: 'started' })
 
     const pending = await journal.pending('profile-a', 'session-a')
     assert.deepEqual(pending, [])
@@ -241,10 +241,10 @@ test('DesktopJournal 错误与不匹配回执保持待恢复，不自动重发�
 
     const accepted = await journal.submit(params, async () => {
       calls += 1
-      return { session_id: 'session-a', admission_id: 'sub-retry', status: 'unknown' }
+      return { session_id: 'session-a', submission_id: 'sub-retry', admission_id: 'accepted', status: 'unknown' }
     })
     assert.equal(calls, 4)
-    assert.deepEqual(accepted, { session_id: 'session-a', admission_id: 'sub-retry', status: 'unknown' })
+    assert.deepEqual(accepted, { session_id: 'session-a', submission_id: 'sub-retry', admission_id: 'accepted', status: 'unknown' })
     assert.deepEqual(await journal.pending('profile-a', 'session-a'), [])
 
     await assert.rejects(
@@ -281,11 +281,11 @@ test('DesktopJournal 并发防重复，同 ID 不同内容拒绝且不发送', a
       journal.submit({ ...params, text: 'tampered' }, send),
       /conflict/i,
     )
-    release({ session_id: 'session-a', submission_id: 'sub-concurrent', status: 'queued' })
+    release({ session_id: 'session-a', submission_id: 'sub-concurrent', admission_id: 'accepted', status: 'queued' })
     const [resultA, resultB] = await Promise.all([first, same])
 
     assert.equal(calls, 1)
-    assert.deepEqual(resultA, { session_id: 'session-a', submission_id: 'sub-concurrent', status: 'queued' })
+    assert.deepEqual(resultA, { session_id: 'session-a', submission_id: 'sub-concurrent', admission_id: 'accepted', status: 'queued' })
     assert.deepEqual(resultB, resultA)
     assert.deepEqual(await journal.pending('profile-a', 'session-a'), [])
   })

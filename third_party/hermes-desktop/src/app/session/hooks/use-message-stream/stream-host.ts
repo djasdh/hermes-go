@@ -56,6 +56,16 @@ function scopedSessionId(sessionId: string | null | undefined, scope = streamSto
   return `${scope}${STREAM_SCOPE_SEP}${sessionId ?? ''}`
 }
 
+export function releaseStreamStores(scope: string, sessionId: string) {
+  const key = scopedSessionId(sessionId, scope)
+  toolProgressStore.clearSessionToolProgress(key)
+  providerWaitStore.clearSessionProviderWait(key)
+  toolDraftingStore.setSessionDraftingTool(key, '')
+  subagentsStore.clearSessionSubagents(key)
+  compactionStore.setSessionCompacting(key, false)
+  compactionStore.takeCompressDeferred(key)
+}
+
 /** 读取指定 state 作用域下该会话的官方 store 投影；字段均为可序列化展示状态。 */
 export function readStreamStores(scope: string, sessionId: string) {
   const key = scopedSessionId(sessionId, scope)
@@ -103,60 +113,8 @@ export function errorCardText(_thread: unknown, _surface: unknown) {
   return { title: 'Error', body: '' }
 }
 
-export function isSessionNotOwnedError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? '')
-  return /\bSESSION_NOT_OWNED\b/.test(message)
-}
-
-export function isDiskFullErrorMessage(message: unknown): boolean {
-  return /disk full|no space left|ENOSPC/i.test(String(message ?? ''))
-}
-
-export function isProviderSetupErrorCode(code: unknown): boolean {
-  return code === 'provider_not_configured'
-}
-
-export function isProviderSetupErrorMessage(message: unknown): boolean {
-  return /provider.*(?:not configured|missing)|not configured.*provider/i.test(String(message ?? ''))
-}
-
-export function isLiveTailReplyId(id: string): boolean {
-  return typeof id === 'string' && (id.startsWith('assistant-stream-') || id.startsWith('inflight-assistant-'))
-}
-
-export function formatRefValue(value: string): string {
-  return value
-}
-
-export function splitLeadingAttachmentRefs(text: string) {
-  return { refs: [] as string[], text }
-}
-
-export function unquoteReferenceValue(raw: string): string {
-  if (raw.length < 2) return raw
-  const head = raw[0]
-  const tail = raw[raw.length - 1]
-  return (head === '`' && tail === '`') || (head === '"' && tail === '"') || (head === "'" && tail === "'")
-    ? raw.slice(1, -1)
-    : raw
-}
-
-export function unwrapReferenceValue(raw: string): string {
-  const value = unquoteReferenceValue(raw)
-  return value === raw ? value.replace(/[,.;!?]+$/, '') : value
-}
-
-export function extractImageRefs(text: string) {
-  return { cleanedText: text, refs: [] as string[] }
-}
-
-export function splitFencedCode(text: string) {
-  return [{ code: false, text }]
-}
-
-export function liftMediaHints(text: string) {
-  return { text, refs: [] as string[] }
-}
+export { isSessionNotOwnedError, isDiskFullErrorMessage, isLiveTailReplyId,
+  formatRefValue, splitFencedCode } from '../../../../lib/stream-helpers.ts'
 
 export function desktopFsCacheKey(...args: unknown[]) {
   return args.join(':')

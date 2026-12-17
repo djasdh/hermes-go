@@ -5,6 +5,7 @@
 import { useMessageStream } from '../../third_party/hermes-desktop/src/app/session/hooks/use-message-stream/index.ts'
 import {
   readStreamStores,
+  releaseStreamStores,
   runWithHookContext,
 } from '../../third_party/hermes-desktop/src/app/session/hooks/use-message-stream/stream-host.ts'
 
@@ -24,6 +25,14 @@ interface Runtime {
 }
 
 const runtimes = new WeakMap<object, Runtime>()
+
+export function releaseStream(state: State): void {
+  const runtime = runtimes.get(state)
+  if (!runtime) return
+  releaseStreamStores(runtime.scope, runtime.sessionId)
+  runtime.states.clear()
+  runtimes.delete(state)
+}
 let nextStreamScope = 0
 
 function queryClientStub() {

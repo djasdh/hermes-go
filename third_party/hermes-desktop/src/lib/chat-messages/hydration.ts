@@ -6,12 +6,12 @@ import {
   splitLeadingAttachmentRefs,
   unquoteReferenceValue,
   unwrapReferenceValue
-} from '../../app/session/hooks/use-message-stream/stream-host.ts'
-import { extractImageRefs } from '../../app/session/hooks/use-message-stream/stream-host.ts'
+} from '../../components/assistant-ui/reference-kinds.ts'
+import { extractImageRefs } from '../embedded-images.ts'
 import { parseErrorSurface } from '../error-surface.ts'
 import { dedupeGeneratedImageEchoesInParts } from '../generated-images.ts'
 import { splitFencedCode } from '../../app/session/hooks/use-message-stream/stream-host.ts'
-import { liftMediaHints } from '../../app/session/hooks/use-message-stream/stream-host.ts'
+import { liftMediaHints } from '../media-attachments.ts'
 import { isTodoToolName } from '../todos.ts'
 import type { MessageReaction, SessionMessage } from '../../app/session/hooks/use-message-stream/stream-host.ts'
 

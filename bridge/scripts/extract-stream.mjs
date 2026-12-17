@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(here, '../..')
@@ -18,6 +19,10 @@ const shimRel = 'app/session/hooks/use-message-stream/stream-host.ts'
 const headlessRel = 'app/session/hooks/use-message-stream/headless-gateway.ts'
 
 const FILES = {
+  'components/assistant-ui/reference-kinds.ts': '44344e9323adc158532f38d468a5aa4023774ea5c70f39ebc1b5c6036b0e4d20',
+  'lib/embedded-images.ts': '66b2d804e821c807170b74a0f6a7d9a400c7e6ca10a818b39e4304e240eb511d',
+  'lib/media-attachments.ts': 'b47919a40083a306a1c287026e1e44b9c15c8dff5814d02cbfd0577ad097a8ba',
+  'lib/provider-setup-errors.ts': '4062967a9b4182cb9a0e0c11b7b58a92da2b28247334ee25e7820021d5796682',
   'lib/chat-messages/parts.ts': 'd8fe849ceca2b3b36b92a026d99d6d9e87eeba6f507628e581472d6504c774b7',
   'lib/chat-messages/tool-parts.ts': '72d4c0dee59c6bbf0b50b1fb68e5a3d0743b7567c5a56b785cb6cc43e5b71140',
   'lib/chat-messages/text-coerce.ts': '2950e8b2d523d8335b396d88c9dca3e5d773af97d1e9787cb348a1b10f416b89',
@@ -157,4 +162,27 @@ for (const [rel, expected] of Object.entries(FILES)) {
   mkdirSync(path.dirname(out), { recursive: true })
   writeFileSync(out, transform(rel, raw.toString('utf8')))
 }
-console.log(`已提取 ${Object.keys(FILES).length} 个官方模块至 third_party/hermes-desktop/src/`)
+// 与 UI 同文件的纯函数仅复制完整声明，避免引入 React、国际化和浏览器初始化。
+const helpers = ["// @ts-nocheck", "import { jsonRpcErrorReason } from '../../../hermes-shared/src/json-rpc-channel.ts'"]
+function select(file, sha, names) {
+  const source = readFileSync(path.join(upstreamRoot, file), 'utf8')
+  if (createHash('sha256').update(source).digest('hex') !== sha) throw new Error(`摘要不符：${file}`)
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest)
+  helpers.push(`// MIT · apps/desktop/src/${file} · SHA-256 ${sha}`)
+  for (const name of names) {
+    const decl = tree.statements.find(node => name === (ts.isVariableStatement(node)
+      ? node.declarationList.declarations[0].name.getText(tree) : node.name?.getText(tree)))
+    if (!decl) throw new Error(`找不到 ${name}`)
+    helpers.push(decl.getText(tree))
+  }
+}
+select('lib/markdown-preprocess.ts', '24a7fb7668574453a79793a293ab6886565f578c95de6609e2c9314ceb93a0fd',
+  ['FENCE_OPEN_LINE_RE', 'FENCE_CLOSE_LINE_RE', 'MarkdownSegment', 'splitFencedCode'])
+select('components/assistant-ui/directive-text.tsx', '153a3d8ea8f977ddf973a243a725554906b1753f73d5680e61b4dde9e7fdac84',
+  ['needsQuoting', 'formatRefValue'])
+select('store/notifications.ts', '74d7f4bd7f8bf47635b966484b15e17d44652225de666cb7760cb02d2e68e057', ['isDiskFullErrorMessage'])
+select('lib/spoken-reply.ts', 'b460353aaf8289fe63a2decdc89b078d9e44ecf41575a6c173a61da03245ef30', ['isLiveTailReplyId'])
+select('app/session/hooks/use-prompt-actions/utils.ts', 'fecf4ceae19b9c5a9754976415cbae18b89ad1f25494e89212ff6cb6f8ce3b00',
+  ['isSessionNotOwnedError'])
+writeFileSync(outputPath('lib/stream-helpers.ts'), helpers.join('\n\n') + '\n')
+console.log(`已提取 ${Object.keys(FILES).length} 个官方模块及流式辅助函数至 third_party/hermes-desktop/src/`)

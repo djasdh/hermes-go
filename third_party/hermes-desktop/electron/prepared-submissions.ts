@@ -1,14 +1,11 @@
 // @ts-nocheck
+// MIT · apps/desktop/electron/prepared-submissions.ts · SHA-256 a819ffa4be4d706b44a97155dd37ea5be82d0989166e7c02267f6063e6ea8e66
+
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-
-import { app, ipcMain } from './electron-host.ts'
-
 import { writeSecretFileAtomic } from './hardening.ts'
 
-// Match localStorage's origin isolation; destination keys additionally carry
-// connection/profile/session authority. No renderer-provided filesystem paths.
 export function preparedJournal(userData: string, origin: string) {
   const file = path.join(userData, `prepared-submissions-${createHash('sha256').update(origin).digest('hex')}.json`)
 
@@ -67,28 +64,4 @@ export function preparedJournal(userData: string, origin: string) {
       return { applied: true, current: entry }
     }
   }
-}
-
-export function registerPreparedSubmissions() {
-  const store = (event: Electron.IpcMainInvokeEvent) =>
-    preparedJournal(app.getPath('userData'), new URL(event.senderFrame!.url).origin)
-
-  ipcMain.handle('hermes:prepared-submissions:read', event => JSON.stringify(store(event).read()))
-  ipcMain.handle('hermes:prepared-submissions:update', (event, key: string, entry: string | null) => {
-    if (typeof key !== 'string' || (entry !== null && typeof entry !== 'string')) {
-      throw new Error('Invalid prepared submission')
-    }
-
-    store(event).update(key, entry === null ? null : JSON.parse(entry))
-  })
-  ipcMain.handle('hermes:prepared-submissions:compare-and-set', (event, key: string, expected: string | null, entry: string | null) => {
-    if (typeof key !== 'string' || [expected, entry].some(value => value !== null && typeof value !== 'string')) {
-      throw new Error('Invalid prepared submission comparison')
-    }
-
-    const parse = (value: string | null) => value === null ? null : JSON.parse(value)
-    const { applied, current } = store(event).compareAndSet(key, parse(expected), parse(entry))
-
-    return { applied, current: current === null ? null : JSON.stringify(current) }
-  })
 }

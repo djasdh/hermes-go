@@ -17,6 +17,7 @@ const result = await build({
   outfile,
   bundle: true,
   platform: 'node',
+  tsconfig: path.join(root, 'tsconfig.json'),
   format: 'cjs',
   target: 'node24',
   sourcemap: false,

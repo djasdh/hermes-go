@@ -1,7 +1,7 @@
 // @ts-nocheck
 // 无界面宿主适配层：为自动提取的官方交互 store 模块提供最小原子与副作用占位。
 // 不实现或替代任何交互业务；跨连接状态由 DesktopInteractions 实例自身持有。
-import { atom } from '../../../../bridge/node_modules/nanostores/index.js'
+import { atom } from 'nanostores'
 
 export const $activeSessionId = atom(null)
 export const $gateway = atom(null)

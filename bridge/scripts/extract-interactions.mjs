@@ -20,7 +20,6 @@ const FILES = [
     target: 'clarify.ts',
     sha256: '9e534188d08972a970bd3d74d2a1a44bd813065f0bd8a5eec9d511e3e71e38a9',
     imports: [
-      ["from 'nanostores'", "from '../../../../bridge/node_modules/nanostores/index.js'"],
       ["from '@/i18n'", "from './interactions-host.ts'"],
       ["from './gateway'", "from './interactions-host.ts'"],
       ["from './notifications'", "from './interactions-host.ts'"],
@@ -35,7 +34,6 @@ const FILES = [
     target: 'prompts.ts',
     sha256: '9ce2b38eb0e913ced8723a2c7076bf1379da897451036530ceb8cd328e39b08d',
     imports: [
-      ["from 'nanostores'", "from '../../../../bridge/node_modules/nanostores/index.js'"],
       ["from './clarify'", "from './clarify.ts'"],
       ["from './runtime-gone'", "from './interactions-host.ts'"],
       ["from './server-requests'", "from './server-requests.ts'"],
@@ -56,7 +54,7 @@ const FILES = [
 const HOST_SHIM = `// @ts-nocheck
 // 无界面宿主适配层：为自动提取的官方交互 store 模块提供最小原子与副作用占位。
 // 不实现或替代任何交互业务；跨连接状态由 DesktopInteractions 实例自身持有。
-import { atom } from '../../../../bridge/node_modules/nanostores/index.js'
+import { atom } from 'nanostores'
 
 export const $activeSessionId = atom(null)
 export const $gateway = atom(null)

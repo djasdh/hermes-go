@@ -1,0 +1,22 @@
+{
+  "app/chat/transcript-backfill.ts": "6e7c1322a088c0f4558236d35c5b4d1b1994e14bb369e6d148be466ebbe413c6",
+  "app/session/hooks/use-prompt-actions/submit.ts": "5caeaa0a9474c34461b0065334c943530a807c95297cb79d81af7dc6d10a6984",
+  "app/session/hooks/use-prompt-actions/utils.ts": "fecf4ceae19b9c5a9754976415cbae18b89ad1f25494e89212ff6cb6f8ce3b00",
+  "app/session/hooks/use-session-actions/committed-reply.ts": "10b2bdf7e70e7412e1c742a5ea6a07de7263f562790aceb6e13e594881da86d2",
+  "app/session/hooks/use-session-actions/live-turn-remainder.ts": "7af7fc8794eda10f674c1a0253184850c9e6d8c0c52883575e26a753571a3881",
+  "app/session/hooks/use-session-actions/message-equivalence.ts": "49d9bc65c926e8ea079f529c8728dc50bf48b71748f24c8eb9c1bc48530a9c7f",
+  "app/session/hooks/use-session-actions/optimistic-user-dedup.ts": "cc4115ff6c87d98f1869b040e3d2800048e4fc2dcf219648af7680dce03c762a",
+  "app/session/hooks/use-session-actions/persisted-live-turn.ts": "21d3708b87c1812e885b4e19381fd20b9a67110718be44af67369b2a0046bc2c",
+  "app/session/hooks/use-session-actions/plugin-card-overlay.ts": "bf0b5b4b22a106c8f4e65c75af797aa43e0136d3bb69830a956f8915ce663a87",
+  "app/session/hooks/use-session-actions/resume-barrier-reread.ts": "b9f0240e9ee0532a380b480fb35b809842588e1d0dbcc344c59457bd00dec689",
+  "app/session/hooks/use-session-actions/resume-reconcile.ts": "de53fcb0c6f743836b098cd2a11acfe08759868ea19f9ca709badede67bdf0f9",
+  "app/session/hooks/use-session-actions/utils.ts": "d6a8af8c5c55237bb467fc57a04f521aede0f3144b06d72892059f588354ff2a",
+  "components/assistant-ui/reference-kinds.ts": "44344e9323adc158532f38d468a5aa4023774ea5c70f39ebc1b5c6036b0e4d20",
+  "lib/chat-messages/index.ts": "046b35ea7b6d291424bd873de1efa4bb36bfa570a5dc8156d258af14ab62fae6",
+  "lib/embedded-images.ts": "66b2d804e821c807170b74a0f6a7d9a400c7e6ca10a818b39e4304e240eb511d",
+  "lib/inflight-turn-journal.ts": "0058fc4730e2ce14e4448026e7566b8d6f34411900e612ee8da69084c5be549f",
+  "lib/spoken-reply.ts": "b460353aaf8289fe63a2decdc89b078d9e44ecf41575a6c173a61da03245ef30",
+  "store/admitted-submissions.ts": "b580c84c5f376425ffb1b8e9f786c0b0f53b105f499df67bb44bf5451f6a1f3c",
+  "store/composer-queue.ts": "f11de580e51fc669d421e7c7d90fb2aec61fa21487f0d80e80852026f1050a96",
+  "store/pending-submissions.ts": "8d65d655bcf771291c4c3a4a2054d0fb0d8f24075986ed93fd0cdc8410879184"
+}

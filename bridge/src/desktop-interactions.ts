@@ -395,6 +395,10 @@ function projectPrompt(pending: Pending): Fields {
     requestId: pending.requestId,
     execution_generation: pending.generation,
     choices: [...pending.choices],
+    needsReview: pending.needsReview,
+    freeForm: pending.freeForm,
+    multiSelect: pending.multiSelect,
+    questions: pending.questions.map(question => ({ ...question, choices: [...question.choices] })),
     session_id: pending.sessionId,
   }
 }

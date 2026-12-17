@@ -7,7 +7,7 @@ import { type ChatMessage, textPart } from '../../../../../lib/chat-messages/ind
 import { coerceGatewayText } from '../../../../../lib/chat-runtime.ts'
 import { type ErrorSurface, parseErrorSurface } from '../../../../../lib/error-surface.ts'
 import { errorCardText } from '../stream-host.ts'
-import { isProviderSetupErrorCode, isProviderSetupErrorMessage } from '../stream-host.ts'
+import { isProviderSetupErrorCode, isProviderSetupErrorMessage } from '../../../../../lib/provider-setup-errors.ts'
 import { markReviewArrival } from '../stream-host.ts'
 import {
   type AgentNoticePayload,

@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { atom, computed } from '../../../../bridge/node_modules/nanostores/index.js'
+import { atom, computed } from 'nanostores'
 
 import { translateNow } from './interactions-host.ts'
 

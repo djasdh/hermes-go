@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { atom, computed, type ReadableAtom } from '../../../../bridge/node_modules/nanostores/index.js'
+import { atom, computed, type ReadableAtom } from 'nanostores'
 
 import { $clarifyRequest, $clarifyRequests } from './clarify.ts'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './interactions-host.ts'
