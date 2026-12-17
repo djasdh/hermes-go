@@ -2,6 +2,7 @@
 // 本地连接走官方 native-http 一次性 ticket（`hermes gateway tickets --serve`），
 // 远端 webapp 使用官方 `X-Hermes-Session-Token` 令牌请求头；凭据只进请求头。
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import {
   createSessionsApi,
   LATEST_SESSION_MESSAGES_LIMIT,
@@ -12,7 +13,7 @@ import {
   type SessionsHostRequest,
 } from '../../third_party/hermes-desktop/src/api/sessions.ts'
 import {
-  clearTranscriptTailPaging,
+  clearTranscriptTail,
   pageHonorsLatestOrder,
   recordTranscriptBackfillPage,
   recordTranscriptTail,
@@ -53,6 +54,7 @@ export class HistoryError extends Error {
 }
 
 export interface HistoryMessagesResult {
+  session_id?: string
   messages: SessionMessage[]
   pagination?: SessionMessagesResponse['pagination']
   tail: TranscriptTailState | undefined
@@ -213,6 +215,12 @@ export class DesktopHistory {
   #channel: TicketChannel | null = null
   #channelStarting: Promise<TicketChannel> | null = null
   #closed = false
+  readonly #connectionId = randomUUID()
+  readonly #tails = new Map<string, { id: string; profile?: string }>()
+
+  #owner(profile?: string) {
+    return { connectionId: this.#connectionId, profile }
+  }
 
   constructor(options: DesktopHistoryOptions) {
     if (!isRecord(options)) {
@@ -284,15 +292,14 @@ export class DesktopHistory {
       throw new HistoryError('INVALID_RESPONSE', 'History response is missing messages')
     }
 
-    const scope = profile
-    recordTranscriptTail(sessionId, page, scope)
-    if (typeof page.session_id === 'string' && page.session_id && page.session_id !== sessionId) {
-      recordTranscriptTail(page.session_id, page, scope)
+    const owner = this.#owner(profile)
+    for (const id of new Set([sessionId, page.session_id])) {
+      if (typeof id !== 'string' || !id) continue
+      recordTranscriptTail(id, page, profile, owner)
+      this.#tails.set(JSON.stringify([profile, id]), { id, profile })
     }
-    const tail = scope !== undefined
-      ? transcriptTailState(sessionId, scope)
-      : transcriptTailState(sessionId)
-    return { messages: page.messages, pagination: page.pagination, tail: publicTail(tail) }
+    const tail = transcriptTailState(sessionId, owner)
+    return { session_id: page.session_id, messages: page.messages, pagination: page.pagination, tail: publicTail(tail) }
   }
 
   async #olderMessages(
@@ -300,12 +307,8 @@ export class DesktopHistory {
     profile: string | undefined,
     limit: number,
   ): Promise<HistoryMessagesResult> {
-    let tailBefore = profile !== undefined
-      ? transcriptTailState(sessionId, profile)
-      : transcriptTailState(sessionId)
-    if (!tailBefore && profile !== undefined) {
-      tailBefore = transcriptTailState(sessionId)
-    }
+    const owner = this.#owner(profile)
+    const tailBefore = transcriptTailState(sessionId, owner)
     if (!tailBefore) {
       throw new HistoryError('NO_TAIL', 'No cached tail for session; load the newest page first')
     }
@@ -332,10 +335,11 @@ export class DesktopHistory {
       throw new HistoryError('INVALID_RESPONSE', 'History response is missing messages')
     }
 
-    recordTranscriptBackfillPage(sessionId, page, storedScope, { usedCursor })
-    const tail = storedScope !== undefined
-      ? transcriptTailState(sessionId, storedScope)
-      : transcriptTailState(sessionId)
+    if (transcriptTailState(sessionId, owner) !== tailBefore) {
+      throw new HistoryError('NO_TAIL', '历史游标已更新，请重新读取')
+    }
+    recordTranscriptBackfillPage(sessionId, page, owner, { usedCursor })
+    const tail = transcriptTailState(sessionId, owner)
     return { messages: page.messages, pagination: page.pagination, tail: publicTail(tail) }
   }
 
@@ -759,6 +763,7 @@ export class DesktopHistory {
     }
     this.#channel = null
     this.#channelStarting = null
-    clearTranscriptTailPaging()
+    for (const { id, profile } of this.#tails.values()) clearTranscriptTail(id, this.#owner(profile))
+    this.#tails.clear()
   }
 }

@@ -52,7 +52,7 @@ EventChannel   hermes/runtime/events
 ```
 
 - `getStatus` / `start` / `stop` / `getLogs`
-- `bridgeCall`：转发 `connect`、`gateway.request`、`gateway.respond` 等
+- `bridgeCall`：转发 `connect`、`desktop.request`、`desktop.state`、`desktop.history`、`desktop.answer` 等；详见 [Bridge v2](../../bridge/README.md)。
 
 状态事件：
 
@@ -63,7 +63,7 @@ EventChannel   hermes/runtime/events
 
 ## 当前阶段边界
 
-- P0-2 只实现宿主侧进程托管和通道，不包含 rootfs 打包脚本。
+- Bridge v2 的客户端会话状态、交互、提交日志、队列和历史由 PRoot 内的 Node 持有。Flutter 与 Android 通知消费相同的 `desktop.changed`。连接、打包版本和能力清单以 `bridge/runtime.json` 为准；归档版本包含 Bridge 内容摘要。
 - 需要先把 `bridge/dist/bridge.cjs` 和 Node/Hermes 放入 rootfs 的 guest 路径，
   `HermesRuntimePaths.installed` 才会为 true。
 - 设备验证需要 ARM64 真机、PRoot 原生库和已解压的 rootfs；桌面端仍用
@@ -132,7 +132,9 @@ HermesRuntimeController.start
 交叉安装；`pillow` 由 `overrides.txt` 固定为 13.0.0，避免 Hermes 的
 `browser-harness` 与主项目 Pillow 版本冲突。
 
-## P0-3 构建验证（2026-12-16）
+## 旧版阶段记录（以下协议、产物摘要及设备验证仅对应当时版本）
+
+### P0-3 构建验证（2026-12-16）
 
 本机实际构建结果：
 

@@ -54,8 +54,6 @@ const RESUME_FIELDS = [
   'inline_images',
 ] as const
 
-const DEFAULT_RELEASE_END_REASON = 'tui_close'
-
 function aliasKey(profile: string, id: string): string {
   return JSON.stringify([profile, id])
 }
@@ -76,7 +74,6 @@ function requireSessionId(params: Fields): string {
 }
 
 function releaseEndReason(params: Fields): string | null {
-  if (!Object.prototype.hasOwnProperty.call(params, 'end_reason')) return DEFAULT_RELEASE_END_REASON
   const value = params.end_reason
   if (value === null || value === undefined) return null
   if (typeof value === 'string' && value.length > 0) return value
@@ -536,6 +533,7 @@ export class DesktopLeases {
     const params: Fields = {
       session_id: runtimeId as string,
       subscription_id: subscriptionId as string,
+      ...(entry.resumeParams.profile !== undefined ? { profile: entry.profile } : {}),
     }
     if (endReason !== null) params.end_reason = endReason
 

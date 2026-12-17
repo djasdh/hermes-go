@@ -15,6 +15,8 @@ export interface DesktopStateOptions {
   apply: (state: Record<string, any>, event: Record<string, any>) => Record<string, any>
   publish: (change: Record<string, unknown>) => void
   referenced: (profile: string, id: string) => boolean
+  committed?: (profile: string, id: string, previous: State, next: State) => void
+  evicted?: (profile: string, id: string, state: State) => void
 }
 
 export interface DesktopStateRead {
@@ -225,6 +227,7 @@ export class DesktopState {
   }
 
   private evict(bucket: ProfileBucket, runtimeId: string, state: State): void {
+    this.options.evicted?.(bucket.profile, runtimeId, state)
     const entry = bucket.entries.get(runtimeId)
     if (entry) {
       if (entry.timer !== null) clearTimeout(entry.timer)
@@ -301,9 +304,11 @@ export class DesktopState {
   }
 
   private commitState(bucket: ProfileBucket, entry: Entry, state: State): void {
+    const previous = entry.state
     entry.state = normalizeState(state)
     bucket.cache.set(entry.runtimeId, entry.state as any)
     this.syncStored(bucket, entry)
+    this.options.committed?.(bucket.profile, entry.runtimeId, previous, entry.state)
   }
 
   private buildChange(entry: Entry): Change | null {
@@ -313,12 +318,12 @@ export class DesktopState {
 
     for (const key of Object.keys(next)) {
       if (key === 'messages') continue
-      if (!previous || !Object.is(previous[key], next[key])) patch[key] = next[key]
+      if (!previous || !Object.is(previous[key], next[key])) patch[key] = next[key] ?? null
     }
     if (previous) {
       for (const key of Object.keys(previous)) {
         if (key === 'messages') continue
-        if (!hasOwn(next, key)) patch[key] = undefined
+        if (!hasOwn(next, key)) patch[key] = null
       }
     }
 
@@ -427,6 +432,11 @@ export class DesktopState {
     const { read } = snapshotValues(raw, info)
     const next: State = { ...base }
     next.storedSessionId = stored
+    if (typeof raw.execution_generation === 'number') next.executionGeneration = raw.execution_generation
+    if (typeof (raw.title ?? info.title) === 'string') next.title = raw.title ?? info.title
+    for (const key of ['queue', 'queueHeld', 'turnAdmissionId', 'streamId', 'sawAssistantPayload', 'historyTail']) {
+      if (raw[key] !== undefined) next[key] = raw[key]
+    }
 
     if (Array.isArray(raw.chatMessages)) {
       next.messages = raw.chatMessages.slice()
@@ -488,11 +498,12 @@ export class DesktopState {
     if (hasOwn(next, 'awaitingResponse') || busy) next.awaitingResponse = awaiting
     if (hasOwn(next, 'turnLive') || busy) next.turnLive = busy
     if (hasOwn(next, 'adoptedRunningTurn') || busy) {
-      next.adoptedRunningTurn = busy ? Boolean(next.adoptedRunningTurn) || true : false
+      next.adoptedRunningTurn = busy
     }
-    const turnStartedAt = read('turn_started_at', 'turnStartedAt')
+    const turnStartedAt = read('turn_started_at')
     if (busy) {
-      const started = typeof turnStartedAt === 'number' && turnStartedAt > 0
+      const started = typeof raw.turnStartedAt === 'number' && raw.turnStartedAt > 0
+        ? raw.turnStartedAt : typeof turnStartedAt === 'number' && turnStartedAt > 0
         ? turnStartedAt * 1000
         : typeof next.turnStartedAt === 'number' ? next.turnStartedAt : Date.now()
       if (hasOwn(next, 'turnStartedAt') || busy || started !== undefined) next.turnStartedAt = started
@@ -556,6 +567,19 @@ export class DesktopState {
     this.flush(bucket, entry, true)
   }
 
+  /** 宿主内部读取；不打断增量合并窗口。 */
+  peek(profile: string, id: string): State | undefined {
+    const bucket = this.buckets.get(profile)
+    return bucket && this.findEntry(bucket, id)?.state
+  }
+
+  /** 恢复的比较基线必须是 RPC 发出时，而非上一次收到快照时。 */
+  beginResume(profile: string, id: string): void {
+    const bucket = this.buckets.get(profile)
+    const entry = bucket && this.findEntry(bucket, id)
+    if (entry) entry.baseline = resumeFields(entry.state)
+  }
+
   /** 返回完整状态快照与版本水位；存在待合并流式变化时先同步发布。 */
   read(profileInput: string, id: string): DesktopStateRead | null {
     if (this.closed || typeof id !== 'string' || !id) return null
@@ -582,6 +606,7 @@ export class DesktopState {
     this.closed = true
     for (const bucket of this.buckets.values()) {
       for (const entry of bucket.entries.values()) {
+        this.options.evicted?.(bucket.profile, entry.runtimeId, entry.state)
         if (entry.timer !== null) clearTimeout(entry.timer)
         entry.timer = null
         entry.pending = false

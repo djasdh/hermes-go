@@ -4,7 +4,7 @@
 
 协议基线为 `third_party/hermes-shared/NOTICE.md` 锁定的 `NousResearch/hermes-agent@446e305f`（MIT）。Bridge 继续直接使用 `@hermes/shared` 的 `GatewayClient`。通知对象的基线是同一提交的 `apps/desktop/electron/notification-types.ts`，属于 Desktop 的应用层，不能当成 Gateway RPC 参数。
 
-`HermesRuntimeController` 把解码后的 `gateway.event` 和 `gateway.server_request` 交给 Android 主线程上的 `HermesNotifications`。它与 `HermesRuntimeService` 同寿命，独立于 Flutter 页面的创建与销毁。`HermesCoordinator` 组合会话活动、待处理请求和 `PhoneControl` 的版本化快照。系统通知 4712 展示当前活动，优先级依次为待处理问题、活动回合、最近完成的回合；4711 是运行时前台服务。通知的停止任务和停止运行时有不同的作用域。
+`HermesRuntimeController` 把 `connection.state` 和 `desktop.changed` 交给 Android 主线程上的 `HermesNotifications`。它与 `HermesRuntimeService` 同寿命，独立于 Flutter 页面的创建与销毁。`HermesCoordinator` 按连接 epoch、Profile 和会话合并 Node 的版本化状态，漏帧用 `desktop.state` 补齐，再组合 `PhoneControl` 的快照。系统通知 4712 展示当前活动，优先级依次为待处理问题、活动回合、最近完成的回合；4711 是运行时前台服务。通知的停止任务和停止运行时有不同的作用域。
 
 ## 数据契约
 
@@ -34,8 +34,7 @@ Desktop `src/store/native-notifications.ts` 的 `kind` 在授权、反问、完�
 
 | 来源 | 请求 | 回复 |
 |---|---|---|
-| `gateway.event` | `approval.request` / `clarify.request` | `gateway.request` 调用 `approval.respond` / `clarify.respond`，参数为 `session_id`、`execution_generation`、`prompt_id` 和 `choice` / `answer` |
-| `gateway.server_request` | `approval` / `clarify` | `gateway.respond` 使用传输层 `requestId` 和 `result.choice` / `result.answers[qid]` |
+| `state.prompts` | `approval` / `clarify` | `desktop.answer` 携带 `epoch`、`profile`、`session_id`、`execution_generation`、`prompt_id`、`requestId`、`kind` 和 `answer`。Node 按来源选择 canonical RPC 或传输层响应。 |
 | 手机控制 | `PhoneControl` 的 `tasks` | 本地重新核对 `sessionId`、任务编号和所有者后调用暂停、恢复、停止或接管 |
 
 单选使用原始选项值；批量问题使用原始 `qid`，多选答案是 JSON 字符串数组。`once/session/always/deny` 取自请求，按 `allow_session`、`allow_permanent`、`smart_denied` 和编辑范围收窄。通知最多显示三个操作。长期授权、完整编辑内容、目录和网络访问范围、复杂反问在聊天页处理。手机授权沿用既有应用、视觉和任务范围，不能借用 Agent 会话授权跳过手机确认。

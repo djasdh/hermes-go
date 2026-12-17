@@ -1,5 +1,7 @@
 import { GatewayClient } from './official.ts'
-import { DesktopCore } from './desktop-core.ts'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { DesktopRuntime } from './desktop-runtime.ts'
 import type {
   AnyGatewayEvent,
   GatewayClientOptions,
@@ -22,7 +24,7 @@ import {
   type BridgeRequestId,
 } from './protocol.ts'
 
-const DEFAULT_VERSION = '0.1.0'
+import runtime from '../runtime.json' with { type: 'json' }
 const DEFAULT_CONNECT_TIMEOUT_MS = 30_000
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 const MAX_LOG_TAIL = 200
@@ -48,6 +50,7 @@ export interface ConnectParams {
 }
 
 export interface ConnectResult {
+  epoch: string
   connected: true
   state: 'connected'
   canonical: boolean
@@ -59,6 +62,8 @@ export interface HermesBridgeOptions {
   write: (message: BridgeOutboundMessage) => void
   log?: (line: string) => void
   version?: string
+  dataDirectory?: string
+  traceGateway?: (event: Record<string, unknown>) => void
   clientName?: string
   connectTimeoutMs?: number
   requestTimeoutMs?: number
@@ -183,7 +188,10 @@ export class HermesBridge {
 
   private state: BridgeConnectionState = 'idle'
   private client: GatewayClient | null = null
-  private desktop: DesktopCore | null = null
+  private desktop: DesktopRuntime | null = null
+  private readonly directory: string
+  private readonly traceGateway?: HermesBridgeOptions['traceGateway']
+  private grantUrl?: string
   private connectParams: ConnectParams | null = null
   private attachMeta: { profileId?: string; instanceId?: string } = {}
   private pendingServerRequests = new Map<string, ServerRequest>()
@@ -193,8 +201,10 @@ export class HermesBridge {
 
   constructor(options: HermesBridgeOptions) {
     this.write = options.write
+    this.directory = options.dataDirectory ?? join(homedir(), '.hermes-go', 'desktop')
+    this.traceGateway = options.traceGateway
     this.log = options.log ?? (() => {})
-    this.version = options.version ?? DEFAULT_VERSION
+    this.version = options.version ?? runtime.hostVersion
     this.clientName = options.clientName ?? 'hermes-go'
     this.defaultConnectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS
     this.defaultRequestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
@@ -252,17 +262,24 @@ export class HermesBridge {
 
     switch (method) {
       case 'ping':
-        return { pong: true, protocolVersion: 1, state: this.state, version: this.version }
+        return { pong: true, protocolVersion: runtime.protocolVersion, state: this.state, version: this.version }
       case 'status':
         return this.status()
       case 'connect':
         return this.connect(params)
       case 'disconnect':
         return this.disconnect()
-      case 'gateway.request':
       case 'desktop.request':
-        return this.gatewayRequest(params, method === 'desktop.request', afterReply)
-      case 'gateway.respond':
+        return this.desktopRequest(params, afterReply)
+      case 'desktop.state':
+      case 'desktop.history':
+      case 'desktop.pending':
+      case 'desktop.answer':
+      case 'desktop.subscribe':
+      case 'desktop.unsubscribe':
+        if (!this.desktop) throw new BridgeError('NOT_CONNECTED', 'Desktop 连接未就绪')
+        return this.desktop.control(method, params)
+      case 'desktop.respond':
         return this.gatewayRespond(params)
       case 'logs':
         return this.logs(params)
@@ -284,7 +301,10 @@ export class HermesBridge {
   }
 
   private setState(state: BridgeConnectionState, detail: Record<string, unknown> = {}): void {
-    if (state !== 'connected') {
+    if (state === 'reconnecting') {
+      this.desktop?.suspend()
+      this.pendingServerRequests.clear()
+    } else if (state !== 'connected') {
       this.desktop?.close()
       this.desktop = null
     }
@@ -297,6 +317,7 @@ export class HermesBridge {
     return {
       state: this.state,
       connected: this.state === 'connected',
+      epoch: this.desktop?.connectionEpoch ?? null,
       canonical: this.client?.isCanonical ?? false,
       profileId: this.attachMeta.profileId ?? null,
       instanceId: this.attachMeta.instanceId ?? null,
@@ -360,6 +381,8 @@ export class HermesBridge {
             timeoutMs: Math.max(1000, timeoutMs),
             profile: params.profile,
           })
+          if (this.client !== client) throw new BridgeError('DISCONNECTED', '连接已切换')
+          this.grantUrl = grant.url
           this.attachMeta = { profileId: grant.profile_id, instanceId: grant.instance_id }
           return grant
         } catch (error) {
@@ -461,17 +484,32 @@ export class HermesBridge {
     const payloadRecord = isRecord(payload) ? payload : {}
 
     if (type === 'gateway.ready') {
-      if (client.isCanonical && !this.desktop) {
-        this.desktop = new DesktopCore(client, data => this.emitEvent('gateway.event', data))
+      if (this.state === 'connected') return
+      const params = this.connectParams
+      if (!params || !client.isCanonical || !this.grantUrl) {
+        this.settleConnectWaiter(new BridgeError('CONNECT_FAILED', '需要 canonical Gateway'))
+        return
+      }
+      this.desktop ??= new DesktopRuntime(this.directory, (name, data) => this.emitEvent(name, data),
+        data => this.gatewayRespond(data), this.traceGateway)
+      let epoch: string
+      try {
+        epoch = this.desktop.attach(client, { ...params, ...this.attachMeta, url: this.grantUrl })
+      } catch (error) {
+        const failure = new BridgeError('CONNECT_FAILED', 'Desktop 初始化失败')
+        this.settleConnectWaiter(failure)
+        this.setState('error', { message: failure.message })
+        return
       }
       const info = {
+        epoch,
         canonical: client.isCanonical,
         profileId: this.attachMeta.profileId,
         instanceId: this.attachMeta.instanceId,
       }
-      this.emitEvent('gateway.event', event)
       this.setState('connected', info)
       this.settleConnectWaiter({
+        epoch,
         connected: true,
         state: 'connected',
         canonical: client.isCanonical,
@@ -482,7 +520,6 @@ export class HermesBridge {
     }
 
     if (this.desktop && isRecord(event)) this.desktop.event(event)
-    else this.emitEvent('gateway.event', event)
 
     if (type === 'gateway.reconnecting') {
       this.setState('reconnecting', {
@@ -509,12 +546,15 @@ export class HermesBridge {
 
   private handleServerRequest(request: ServerRequest): void {
     this.pendingServerRequests.set(request.id, request)
-    this.emitEvent('gateway.server_request', {
+    const frame = {
+      epoch: this.desktop?.connectionEpoch,
       requestId: request.id,
       method: request.method,
       params: request.params ?? {},
       replayed: request.replayed === true,
-    })
+    }
+    this.desktop?.server(frame)
+    this.emitEvent('desktop.server_request', frame)
   }
 
   private handleClientExit(code: number | null): void {
@@ -537,6 +577,7 @@ export class HermesBridge {
     const client = this.client
     this.client = null
     this.connectParams = null
+    this.grantUrl = undefined
     this.attachMeta = {}
     this.pendingServerRequests.clear()
     this.settleConnectWaiter(new BridgeError('DISCONNECTED', 'Disconnected before gateway.ready'))
@@ -555,15 +596,15 @@ export class HermesBridge {
 
   // ------------------------------------------------------------------ gateway
 
-  private async gatewayRequest(raw: Record<string, unknown>, desktop: boolean, afterReply: Array<() => void>): Promise<unknown> {
+  private async desktopRequest(raw: Record<string, unknown>, afterReply: Array<() => void>): Promise<unknown> {
     const method = raw.method
     if (typeof method !== 'string' || method.trim().length === 0) {
-      throw new BridgeError('INVALID_PARAMS', 'gateway.request requires a non-empty method')
+      throw new BridgeError('INVALID_PARAMS', 'desktop.request 需要方法名')
     }
 
     const params = raw.params === undefined ? {} : raw.params
     if (!isRecord(params)) {
-      throw new BridgeError('INVALID_PARAMS', 'gateway.request params must be a JSON object')
+      throw new BridgeError('INVALID_PARAMS', 'desktop.request 的参数必须为对象')
     }
 
     const timeoutMs = optionalPositiveNumber(raw.timeoutMs, 'timeoutMs')
@@ -574,9 +615,8 @@ export class HermesBridge {
     }
 
     try {
-      if (this.desktop) return await this.desktop.request(method, params, timeoutMs, desktop, afterReply)
-      if (desktop) throw new BridgeError('NOT_CONNECTED', 'Desktop 请求需要已就绪的 canonical 连接')
-      return await client.request(method, params, timeoutMs)
+      if (!this.desktop) throw new BridgeError('NOT_CONNECTED', 'Desktop 请求需要已就绪的 canonical 连接')
+      return await this.desktop.request(method, params, timeoutMs, afterReply, raw)
     } catch (error) {
       if (error instanceof BridgeError) throw error
       const payload = toBridgeErrorPayload(error)
@@ -585,9 +625,12 @@ export class HermesBridge {
   }
 
   private async gatewayRespond(raw: Record<string, unknown>): Promise<{ delivered: true }> {
+    if (raw.epoch !== undefined && raw.epoch !== this.desktop?.connectionEpoch) {
+      throw new BridgeError('STALE_CONNECTION', '连接已切换')
+    }
     const requestId = raw.requestId
     if (typeof requestId !== 'string' || requestId.length === 0) {
-      throw new BridgeError('INVALID_PARAMS', 'gateway.respond requires a string requestId')
+      throw new BridgeError('INVALID_PARAMS', 'desktop.respond 需要 requestId')
     }
 
     const pending = this.pendingServerRequests.get(requestId)

@@ -17,10 +17,10 @@ test('ping, status and pre-connect validation errors', async () => {
   assert.equal(status.connected, false)
   assert.equal(status.canonical, false)
 
-  const notConnected = await harness.callError('gateway.request', { method: 'test.echo' })
+  const notConnected = await harness.callError('desktop.request', { method: 'test.echo' })
   assert.equal(notConnected.code, 'NOT_CONNECTED')
 
-  const unknownServerRequest = await harness.callError('gateway.respond', {
+  const unknownServerRequest = await harness.callError('desktop.respond', {
     requestId: 'missing',
     result: {},
   })
@@ -90,13 +90,13 @@ test('connect direct: canonical RPC, events, server requests and disconnect', as
 
     assert.ok(gateway.requests.some((request) => request.method === 'runtime.describe'))
 
-    const echo = await harness.call('gateway.request', {
+    const echo = await harness.call('desktop.request', {
       method: 'test.echo',
       params: { value: 42 },
     })
     assert.deepEqual(echo, { value: 42 })
 
-    const created = (await harness.call('gateway.request', {
+    const created = (await harness.call('desktop.request', {
       method: 'session.create',
       params: { cwd: '/workspace' },
     })) as Record<string, unknown>
@@ -114,7 +114,7 @@ test('connect direct: canonical RPC, events, server requests and disconnect', as
     const markEvent = harness.mark()
     gateway.emitEvent({ type: 'message.delta', session_id: 'sess-test', payload: { text: 'hello' } })
     const event = await harness.waitForEvent(
-      'gateway.event',
+      'trace.gateway',
       (data) =>
         (data as { type?: string }).type === 'message.delta' &&
         (data as { payload?: { text?: string } }).payload?.text === 'hello',
@@ -129,7 +129,7 @@ test('connect direct: canonical RPC, events, server requests and disconnect', as
       command: 'rm -rf build',
     })
     const approvalEvent = await harness.waitForEvent(
-      'gateway.server_request',
+      'desktop.server_request',
       (data) => (data as { requestId?: string }).requestId === approval.id,
       { from: markApproval, label: 'approval.request server request' },
     )
@@ -140,7 +140,7 @@ test('connect direct: canonical RPC, events, server requests and disconnect', as
     )
     assert.equal((approvalEvent.data as { replayed: boolean }).replayed, false)
 
-    const delivered = await harness.call('gateway.respond', {
+    const delivered = await harness.call('desktop.respond', {
       requestId: approval.id,
       result: { approved: true },
     })
@@ -148,7 +148,7 @@ test('connect direct: canonical RPC, events, server requests and disconnect', as
     const approvalResponse = await approval.response
     assert.deepEqual(approvalResponse.result, { approved: true })
 
-    const duplicate = await harness.callError('gateway.respond', {
+    const duplicate = await harness.callError('desktop.respond', {
       requestId: approval.id,
       result: {},
     })
@@ -161,11 +161,11 @@ test('connect direct: canonical RPC, events, server requests and disconnect', as
       question: 'which environment?',
     })
     await harness.waitForEvent(
-      'gateway.server_request',
+      'desktop.server_request',
       (data) => (data as { requestId?: string }).requestId === clarify.id,
       { from: markClarify, label: 'clarify.request server request' },
     )
-    await harness.call('gateway.respond', {
+    await harness.call('desktop.respond', {
       requestId: clarify.id,
       error: { code: -32011, message: 'user cancelled' },
     })
@@ -174,7 +174,7 @@ test('connect direct: canonical RPC, events, server requests and disconnect', as
     assert.equal(clarifyResponse.error?.message, 'user cancelled')
 
     // Gateway JSON-RPC error is surfaced with stable code and rpc details.
-    const rpcError = await harness.callError('gateway.request', { method: 'test.fail' })
+    const rpcError = await harness.callError('desktop.request', { method: 'test.fail' })
     assert.equal(rpcError.code, 'GATEWAY_RPC_ERROR')
     assert.equal((rpcError.data as { rpcCode?: number }).rpcCode, -32050)
 
@@ -186,7 +186,7 @@ test('connect direct: canonical RPC, events, server requests and disconnect', as
     assert.equal(afterDisconnect.state, 'disconnected')
     assert.equal(afterDisconnect.connected, false)
 
-    const notConnected = await harness.callError('gateway.request', { method: 'test.echo' })
+    const notConnected = await harness.callError('desktop.request', { method: 'test.echo' })
     assert.equal(notConnected.code, 'NOT_CONNECTED')
   } finally {
     await harness.bridge.shutdown()
@@ -235,7 +235,7 @@ test('reconnect: official GatewayClient recovers transport and bridge re-subscri
     assert.ok(attachCalls.length >= 2, 'attach provider should be called again after drop')
     assert.deepEqual(attachCalls[1], { start: false, recover: true })
 
-    const echo = await harness.call('gateway.request', {
+    const echo = await harness.call('desktop.request', {
       method: 'test.echo',
       params: { after: 'reconnect' },
     })
@@ -248,7 +248,7 @@ test('reconnect: official GatewayClient recovers transport and bridge re-subscri
       payload: { text: 'back' },
     })
     await harness.waitForEvent(
-      'gateway.event',
+      'trace.gateway',
       (data) =>
         (data as { type?: string }).type === 'message.delta' &&
         (data as { payload?: { text?: string } }).payload?.text === 'back',

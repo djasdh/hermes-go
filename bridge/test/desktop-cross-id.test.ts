@@ -39,7 +39,7 @@ test('stored ID 恢复：快照后到达的 runtime ID 增量在结果之后发�
   gateway.reply = ({ method }) => (method === 'session.resume' ? snapshot() : undefined)
 
   const start = harness.mark()
-  const result = await harness.call('gateway.request', {
+  const result = await harness.call('desktop.request', {
     method: 'session.resume', params: { session_id: 'stored-x' },
   }) as Record<string, unknown>
   assert.equal(result.session_id, 'runtime-x')
@@ -48,12 +48,12 @@ test('stored ID 恢复：快照后到达的 runtime ID 增量在结果之后发�
   gateway.emitEvent({ session_id: 'runtime-x', type: 'message.delta',
     authority_epoch: 1, execution_generation: 2, seq: 6, replay_epoch: 'r',
     payload: { text: 'after snapshot' } })
-  await harness.call('gateway.request', { method: 'test.echo' })
+  await harness.call('desktop.request', { method: 'test.echo' })
 
   const messages = harness.messages.slice(start)
   const resultIndex = messages.findIndex(m => m.type === 'result'
     && (m.result as Record<string, unknown> | null)?.session_id === 'runtime-x')
-  const deltaIndex = messages.findIndex(m => m.type === 'event' && m.event === 'gateway.event'
+  const deltaIndex = messages.findIndex(m => m.type === 'event' && m.event === 'trace.gateway'
     && (m.data as { type?: string })?.type === 'message.delta'
     && (m.data as { payload?: { text?: string } }).payload?.text === 'after snapshot')
   assert.ok(resultIndex >= 0 && deltaIndex > resultIndex, '增量须在快照结果之后')

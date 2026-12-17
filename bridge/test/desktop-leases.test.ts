@@ -98,7 +98,7 @@ test('多消费者共享同一 viewer：幂等注册、缓存快照、最后一�
   assert.deepEqual(detached, { session_id: 'rt-1', subscription_id: 'sub-1', detached: true })
   assert.deepEqual(calls.at(-1), {
     method: 'session.detach',
-    params: { session_id: 'rt-1', subscription_id: 'sub-1', end_reason: 'tui_close' },
+    params: { session_id: 'rt-1', subscription_id: 'sub-1', profile: 'work' },
   })
   assert.equal(leases.has('work', 'stored-1'), false)
   assert.equal(leases.has('work', 'rt-1'), false)
@@ -144,7 +144,7 @@ test('Profile 与 DesktopLeases 实例隔离同 sid 的不同后端', async () =
   assert.equal(secondInstance.has('alpha', 'same'), true)
   assert.deepEqual(alpha.calls.filter((call) => call.method === 'session.detach'), [{
     method: 'session.detach',
-    params: { session_id: 'rt-alpha', subscription_id: 'sub-alpha', end_reason: 'tui_close' },
+    params: { session_id: 'rt-alpha', subscription_id: 'sub-alpha', profile: 'alpha' },
   }])
 
   await secondInstance.release('chat', { session_id: 'same', profile: 'alpha' })
@@ -177,7 +177,7 @@ test('adopt 接管外部 create/resume 快照：重复注册幂等并映射 stor
   assert.equal(calls.length, 1)
   assert.deepEqual(calls[0], {
     method: 'session.detach',
-    params: { session_id: 'rt-created', subscription_id: 'sub-created', end_reason: 'tui_close' },
+    params: { session_id: 'rt-created', subscription_id: 'sub-created', profile: 'work' },
   })
   assert.equal(leases.has('work', 'stored-created'), false)
 })
@@ -248,7 +248,7 @@ test('suspend 保留意图清除失效订阅，reconnect 用 stored ID 恢复并
   await leases.release('chat', { session_id: 'stored-1', profile: 'p' })
   assert.deepEqual(calls.at(-1), {
     method: 'session.detach',
-    params: { session_id: 'rt-2', subscription_id: 'sub-2', end_reason: 'tui_close' },
+    params: { session_id: 'rt-2', subscription_id: 'sub-2', profile: 'p' },
   })
 })
 
@@ -323,7 +323,7 @@ test('release 与重连竞态：等待重连快照后 detach 新订阅，不泄�
   assert.deepEqual(detached, { session_id: 'rt-2', subscription_id: 'sub-2', detached: true })
   assert.deepEqual(calls.at(-1), {
     method: 'session.detach',
-    params: { session_id: 'rt-2', subscription_id: 'sub-2', end_reason: 'mobile_close' },
+    params: { session_id: 'rt-2', subscription_id: 'sub-2', profile: 'p', end_reason: 'mobile_close' },
   })
   assert.equal(leases.has('p', 'stored-1'), false)
   assert.equal(leases.has('p', 'rt-2'), false)
@@ -372,7 +372,7 @@ test('release 与初始 acquire 竞态：恢复完成后立即 detach，不留�
   assert.deepEqual(detached, { session_id: 'rt-1', subscription_id: 'sub-1', detached: true })
   assert.deepEqual(calls.at(-1), {
     method: 'session.detach',
-    params: { session_id: 'rt-1', subscription_id: 'sub-1' },
+    params: { session_id: 'rt-1', subscription_id: 'sub-1', profile: 'p' },
   })
   assert.equal(leases.has('p', 'stored-1'), false)
   assert.equal(calls.filter((call) => call.method === 'session.resume').length, 1)
@@ -407,7 +407,7 @@ test('同一订阅 ID 被 gap/reconnect 复用时只刷新快照，不误 detach
   await leases.release('chat', { session_id: 'stored-1', profile: 'p' })
   assert.deepEqual(calls.filter((call) => call.method === 'session.detach'), [{
     method: 'session.detach',
-    params: { session_id: 'rt-1', subscription_id: 'sub-reused', end_reason: 'tui_close' },
+    params: { session_id: 'rt-1', subscription_id: 'sub-reused', profile: 'p' },
   }])
 })
 
@@ -526,7 +526,7 @@ test('旧 detach 的迟到结果不能清除 adopt 的新租约', async () => {
   assert.equal(calls.filter((call) => call.method === 'session.detach').length, 1)
 })
 
-test('释放 end_reason：默认 tui_close、可覆盖、显式 null 省略', async () => {
+test('释放 end_reason：仅明确指定结束原因时传入', async () => {
   const { calls, request } = makeRequest((method, params) => defaultReply(method, params))
   const leases = new DesktopLeases(request)
 

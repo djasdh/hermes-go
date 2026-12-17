@@ -17,7 +17,7 @@ async function setup(t: TestContext) {
   await harness.call('connect', { mode: 'direct', url: gateway.url })
   const request = (method: string, params: Record<string, unknown>) =>
     harness.call('desktop.request', { method, params })
-  const flush = () => harness.call('gateway.request', { method: 'test.echo' })
+  const flush = () => harness.call('desktop.request', { method: 'test.echo' })
   return { gateway, harness, request, flush }
 }
 
@@ -102,7 +102,7 @@ test('同 sid 多 Profile 来源不唯一时不猜测归属，legacy 事件仍�
   await flush()
 
   const published = harness.messages.slice(mark).some(message => message.type === 'event'
-    && message.event === 'gateway.event' && (message.data as { type?: string })?.type === 'approval.request')
+    && message.event === 'trace.gateway' && (message.data as { type?: string })?.type === 'approval.request')
   assert.equal(published, true, '未知来源的 legacy gateway.event 仍须原样发布')
 
   // 两个候选均无法唯一确定：不得拿最后一项 beta，也不得用 default 猜测分发。
@@ -134,7 +134,7 @@ test('缓冲帧按缓存时归属释放，不受释放时全局映射变化影�
   })
 
   const afterAlpha: Array<() => void> = []
-  const alpha = core.request('session.resume', { session_id: 's', profile: 'alpha' }, undefined, true, afterAlpha)
+  const alpha = core.request('session.resume', { session_id: 's', profile: 'alpha' }, undefined, afterAlpha)
   await tick()
   assert.equal(resolvers.length, 1)
 
@@ -143,7 +143,7 @@ test('缓冲帧按缓存时归属释放，不受释放时全局映射变化影�
     payload: { prompt_id: 'p', choices: ['once'] } })
 
   const afterBeta: Array<() => void> = []
-  const beta = core.request('session.resume', { session_id: 's', profile: 'beta' }, undefined, true, afterBeta)
+  const beta = core.request('session.resume', { session_id: 's', profile: 'beta' }, undefined, afterBeta)
   await tick()
   assert.equal(resolvers.length, 2)
 

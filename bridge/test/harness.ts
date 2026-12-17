@@ -1,4 +1,7 @@
 import { HermesBridge, type HermesBridgeOptions } from '../src/bridge.ts'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { BridgeErrorPayload, BridgeOutboundMessage } from '../src/protocol.ts'
 
 export interface WaitOptions {
@@ -20,7 +23,11 @@ export class BridgeHarness {
   private sequence = 0
 
   constructor(options: Partial<HermesBridgeOptions> = {}) {
+    const dataDirectory = mkdtempSync(join(tmpdir(), 'desktop-test-'))
+    process.once('exit', () => rmSync(dataDirectory, { recursive: true, force: true }))
     this.bridge = new HermesBridge({
+      dataDirectory,
+      traceGateway: data => this.record({ type: 'event', event: 'trace.gateway', data }),
       write: (message) => this.record(message),
       log: () => {},
       ...options,

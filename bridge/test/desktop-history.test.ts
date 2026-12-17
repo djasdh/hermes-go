@@ -230,6 +230,10 @@ test('direct 模式：远端令牌只进 X-Hermes-Session-Token 头，支持游�
     profile: 'work',
   })
 
+  const other = new DesktopHistory({ mode: 'direct', url: `ws://127.0.0.1:${server.port}/api/ws` })
+  await assert.rejects(other.messages({ session_id: 's1', profile: 'work', older: true }), { code: 'NO_TAIL' })
+  await assert.rejects(history.messages({ session_id: 's1', profile: 'other', older: true }), { code: 'NO_TAIL' })
+  other.close()
   const older = await history.messages({ session_id: 's1', profile: 'work', limit: 2, older: true })
   assert.deepEqual(older.messages.map(row => row.id), [9, 10])
   assert.equal(older.pagination?.has_more, false)
