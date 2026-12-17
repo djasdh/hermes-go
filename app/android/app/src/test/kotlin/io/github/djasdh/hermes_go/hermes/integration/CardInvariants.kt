@@ -136,44 +136,31 @@ internal object CardInvariants {
             "desktop.answer" -> {
                 val allowed = setOf(
                     "session_id", "execution_generation", "prompt_id", "requestId",
-                    "kind", "answer", "profile", "epoch", "answers", "reason",
-                )
-                assertTrue(prefix + "desktop.answer 出现未知参数: ${params.keys - allowed}", params.keys.all { it in allowed })
-                for (required in listOf(
-                    "session_id", "execution_generation", "prompt_id", "requestId",
                     "kind", "answer", "profile", "epoch",
-                )) {
-                    assertTrue(prefix + "desktop.answer 缺少 $required", params.containsKey(required))
-                }
+                )
+                assertEquals(prefix + "desktop.answer 参数键", allowed, params.keys)
                 assertNonBlankString(params["session_id"], prefix + "session_id")
                 assertNonBlankString(params["prompt_id"], prefix + "prompt_id")
                 assertNonBlankString(params["profile"], prefix + "profile")
-                assertTrue(prefix + "epoch 不能为空", params["epoch"] != null)
+                assertNonBlankString(params["epoch"], prefix + "epoch")
                 params["execution_generation"]?.let {
                     assertTrue(prefix + "execution_generation 必须是整数", it is Number)
                 }
                 params["requestId"]?.let { assertNonBlankString(it, prefix + "requestId") }
                 assertTrue(prefix + "kind 必须是 approval/clarify", params["kind"] in setOf("approval", "clarify"))
                 assertTrue(prefix + "answer 必须是字符串", params["answer"] is String)
-                params["answers"]?.let { raw ->
-                    val answers = asMap(raw)
-                    assertNotNull(prefix + "answers 必须是对象", answers)
-                    assertTrue(prefix + "answers 不能为空", answers!!.isNotEmpty())
-                    assertTrue(prefix + "answers 值必须是字符串", answers.values.all { it is String })
-                    assertTrue(prefix + "answers qid 必须非空", answers.keys.all { it.isNotBlank() })
-                }
-                params["reason"]?.let { assertTrue(prefix + "reason 必须是字符串", it is String) }
             }
             "desktop.request" -> {
-                assertEquals(prefix + "desktop.request 参数键", setOf("method", "params"), params.keys)
+                assertEquals(prefix + "desktop.request 参数键", setOf("method", "params", "epoch"), params.keys)
                 assertEquals(prefix + "desktop.request method", "session.interrupt", params["method"])
+                assertNonBlankString(params["epoch"], prefix + "epoch")
                 val inner = asMap(params["params"])
                 assertNotNull(prefix + "desktop.request 需要 params", inner)
                 val allowed = setOf("session_id", "execution_generation", "profile")
                 assertTrue(prefix + "interrupt 参数出现未知键", inner!!.keys.all { it in allowed })
                 assertNonBlankString(inner["session_id"], prefix + "session_id")
                 assertTrue(prefix + "interrupt generation 必须是整数", inner["execution_generation"] is Number)
-                inner["profile"]?.let { assertNonBlankString(it, prefix + "profile") }
+                assertNonBlankString(inner["profile"], prefix + "profile")
             }
         }
     }

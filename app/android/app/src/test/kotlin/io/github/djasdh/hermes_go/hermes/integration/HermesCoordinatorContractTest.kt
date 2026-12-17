@@ -1,6 +1,5 @@
 package io.github.djasdh.hermes_go.hermes.integration
 
-import io.github.djasdh.hermes_go.hermes.AnswerInvocation
 import io.github.djasdh.hermes_go.hermes.HermesCoordinator
 import io.github.djasdh.hermes_go.hermes.StateChange
 import org.junit.Assert.assertEquals
@@ -11,18 +10,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HermesCoordinatorContractTest {
+    private companion object {
+        const val EPOCH = "11111111-1111-4111-8111-111111111111"
+        const val EPOCH_B = "22222222-2222-4222-8222-222222222222"
+    }
+
+    private val epoch = EPOCH
+    private val epochB = EPOCH_B
+
     private fun assistantMessage(
         text: String? = null,
         pending: Boolean? = null,
         hidden: Boolean? = null,
+        error: String? = null,
+        interrupted: Boolean? = null,
+        continued: Boolean? = null,
         parts: List<Map<String, Any?>>? = null,
         role: String = "assistant",
     ): Map<String, Any?> = buildMap {
-        put("id", "m-${text.hashCode()}")
+        put("id", "m-${text.hashCode()}-${role.hashCode()}")
         put("role", role)
         put("parts", parts ?: listOfNotNull(text?.let { mapOf("type" to "text", "text" to it) }))
         if (pending != null) put("pending", pending)
         if (hidden != null) put("hidden", hidden)
+        if (error != null) put("error", error)
+        if (interrupted != null) put("interrupted", interrupted)
+        if (continued != null) put("continued", continued)
     }
 
     private fun approvalPrompt(
@@ -31,6 +44,10 @@ class HermesCoordinatorContractTest {
         generation: Long? = 7L,
         choices: List<String> = listOf("once", "deny"),
         approvalKind: Any? = if (requestId == null) "approval" else null,
+        needsReview: Boolean = choices.any { it != "once" && it != "deny" },
+        freeForm: Boolean = false,
+        multiSelect: Boolean = false,
+        questions: List<Map<String, Any?>> = emptyList(),
         session: String = "sess-1",
         extra: Map<String, Any?> = emptyMap(),
     ): Map<String, Any?> = linkedMapOf(
@@ -39,8 +56,12 @@ class HermesCoordinatorContractTest {
         "prompt_id" to promptId,
         "requestId" to requestId,
         "execution_generation" to generation,
-        "choices" to choices,
         "session_id" to session,
+        "choices" to choices,
+        "needsReview" to needsReview,
+        "freeForm" to freeForm,
+        "multiSelect" to multiSelect,
+        "questions" to questions,
         "command" to "echo SYNTHETIC-SECRET-COMMAND",
         "description" to "私密描述 SYNTHETIC-SECRET-DESCRIPTION",
     ) + extra
@@ -51,29 +72,41 @@ class HermesCoordinatorContractTest {
         generation: Long? = 8L,
         choices: List<String> = listOf("staging", "production"),
         question: String = "部署到哪个环境？",
-        multiSelect: Boolean = false,
         questions: List<Map<String, Any?>>? = null,
+        freeForm: Boolean = choices.isEmpty(),
+        multiSelect: Boolean = false,
+        needsReview: Boolean = (questions?.size ?: 1) > 1 || multiSelect,
         session: String = "sess-1",
         extra: Map<String, Any?> = emptyMap(),
-    ): Map<String, Any?> = linkedMapOf(
-        "kind" to "clarify",
-        "approvalKind" to null,
-        "prompt_id" to promptId,
-        "requestId" to requestId,
-        "execution_generation" to generation,
-        "choices" to choices,
-        "session_id" to session,
-        "question" to question,
-        "multi_select" to multiSelect,
-    ).apply {
-        if (questions != null) put("questions", questions)
-        putAll(extra)
+    ): Map<String, Any?> {
+        val questionMaps = questions ?: listOf(
+            linkedMapOf(
+                "qid" to promptId,
+                "question" to question,
+                "choices" to choices,
+                "freeForm" to freeForm,
+                "multiSelect" to multiSelect,
+            ),
+        )
+        return linkedMapOf(
+            "kind" to "clarify",
+            "approvalKind" to null,
+            "prompt_id" to promptId,
+            "requestId" to requestId,
+            "execution_generation" to generation,
+            "session_id" to session,
+            "choices" to choices,
+            "needsReview" to needsReview,
+            "freeForm" to freeForm,
+            "multiSelect" to multiSelect,
+            "questions" to questionMaps,
+        ) + extra
     }
 
     private fun changed(
         session: String = "sess-1",
         profile: String = "default",
-        epoch: Any? = "epoch-1",
+        epoch: Any? = EPOCH,
         version: Long,
         baseVersion: Long,
         patch: Map<String, Any?> = emptyMap(),
@@ -97,7 +130,7 @@ class HermesCoordinatorContractTest {
         state: Map<String, Any?> = emptyMap(),
         session: String = "sess-1",
         profile: String = "default",
-        epoch: Any = "epoch-1",
+        epoch: Any = EPOCH,
         version: Long = 1,
     ): Map<String, Any?> {
         val patch = LinkedHashMap<String, Any?>()
@@ -120,7 +153,7 @@ class HermesCoordinatorContractTest {
         state: Map<String, Any?>,
         session: String = "sess-1",
         profile: String = "default",
-        epoch: Any = "epoch-1",
+        epoch: Any = EPOCH,
         version: Long = 1,
     ): Map<String, Any?> = mapOf(
         "epoch" to epoch,
@@ -131,15 +164,21 @@ class HermesCoordinatorContractTest {
         "state" to state,
     )
 
+    private fun newCoordinator(epoch: String = EPOCH): HermesCoordinator =
+        HermesCoordinator().also { assertTrue(it.bindConnectionEpoch(epoch)) }
+
     private inner class Flow(
         val coordinator: HermesCoordinator,
         val session: String = "sess-1",
         val profile: String = "default",
-        val epoch: Any = "epoch-1",
+        val epoch: String = EPOCH,
     ) {
         var version = 0L
 
         fun start(state: Map<String, Any?> = emptyMap()): StateChange {
+            if (coordinator.connectionEpoch != epoch) {
+                assertTrue(coordinator.bindConnectionEpoch(epoch))
+            }
             version = 1L
             return coordinator.applyChanged(
                 initialState(state, session, profile, epoch, version),
@@ -179,7 +218,7 @@ class HermesCoordinatorContractTest {
 
     @Test
     fun versionedStateDismissalLastsOneTurnAndStaleSnapshotCannotReviveOldTurn() {
-        val c = HermesCoordinator()
+        val c = newCoordinator()
         val flow = Flow(c)
         val prompt = approvalPrompt("prompt-approval-simple")
         flow.start(mapOf("busy" to true, "executionGeneration" to 7L, "prompts" to listOf(prompt)))
@@ -211,13 +250,24 @@ class HermesCoordinatorContractTest {
         val interrupt = c.respond("interrupt")!!
         CardInvariants.validateCallShape(interrupt, "new turn interrupt")
         assertEquals("desktop.request", interrupt.first)
-        assertEquals(8L, interruptParams(interrupt)["execution_generation"])
+        assertEquals(
+            mapOf(
+                "method" to "session.interrupt",
+                "params" to mapOf(
+                    "session_id" to "sess-1",
+                    "execution_generation" to 8L,
+                    "profile" to "default",
+                ),
+                "epoch" to epoch,
+            ),
+            interrupt.second,
+        )
         assertNull(c.respond("approve:prompt-approval-simple"))
     }
 
     @Test
     fun baseVersionZeroReinitializesStateEvenWhenVersionRestarts() {
-        val c = HermesCoordinator()
+        val c = newCoordinator()
         val flow = Flow(c)
         flow.start(mapOf("busy" to true, "executionGeneration" to 7L))
         flow.emit(
@@ -227,7 +277,7 @@ class HermesCoordinatorContractTest {
         )
         assertEquals("第一段", cardOf(c)["body"])
 
-        // 同一 epoch 的初始化帧重置状态，允许 version 从 1 重新开始。
+        // 同一连接 epoch 的初始化帧重置状态，允许 version 从 1 重新开始。
         val reset = c.applyChanged(
             changed(version = 1, baseVersion = 0, patch = mapOf("busy" to false, "executionGeneration" to 9L),
                 messageStart = 0, messageTail = listOf(assistantMessage("重置完成", pending = false))),
@@ -245,8 +295,8 @@ class HermesCoordinatorContractTest {
 
     @Test
     fun desktopTurnProjectsCardAndLiveUpdateAcrossMessagesAndToolProgress() {
-        val c = HermesCoordinator()
-        val flow = Flow(c, epoch = "epoch-a")
+        val c = newCoordinator()
+        val flow = Flow(c)
         assertNull(c.card)
         assertNull(c.respond("interrupt"))
 
@@ -275,6 +325,7 @@ class HermesCoordinatorContractTest {
                     "execution_generation" to 7L,
                     "profile" to "default",
                 ),
+                "epoch" to epoch,
             ),
             interrupt.second,
         )
@@ -338,37 +389,59 @@ class HermesCoordinatorContractTest {
     }
 
     @Test
-    fun failureAndInterruptedStatesProduceSafeTerminalKinds() {
-        val c = HermesCoordinator()
+    fun failureAndInterruptedComeFromLastMessageNotNullStateStatusOrPreviousTurn() {
+        val c = newCoordinator()
         val flow = Flow(c)
         flow.start(mapOf("busy" to true, "executionGeneration" to 7L))
         flow.emit(
-            mapOf("busy" to false, "error" to "模型失败"),
+            mapOf("busy" to false, "status" to "completed", "error" to "state-level-error"),
             messageStart = 0,
-            messageTail = listOf(assistantMessage("部分回复", pending = false)),
+            messageTail = listOf(assistantMessage("部分回复", pending = false, error = "模型失败")),
         )
         var card = cardOf(c)
         assertEquals("Hermes Go · 失败", card["title"])
         assertEquals("turnError", card["kind"])
         assertEquals("部分回复", card["body"])
-        assertFalse(card.toString().contains("模型失败"))
+        assertFalse(CardInvariants.stableString(card).contains("模型失败"))
+        assertFalse(CardInvariants.stableString(card).contains("state-level-error"))
 
-        val c2 = HermesCoordinator()
+        val c2 = newCoordinator()
         val flow2 = Flow(c2)
         flow2.start(mapOf("busy" to true, "executionGeneration" to 8L))
         flow2.emit(
-            mapOf("busy" to false, "interrupted" to true),
+            mapOf("busy" to false),
             messageStart = 0,
-            messageTail = listOf(assistantMessage("被停止前", pending = false)),
+            messageTail = listOf(assistantMessage("被停止前", pending = false, interrupted = true)),
         )
         card = cardOf(c2)
         assertEquals("Hermes Go · 已中断", card["title"])
+        assertNull(card["kind"])
+
+        // 上一轮的完成/错误结果不能被新一轮（最后一条是用户消息）捞回来。
+        val c3 = newCoordinator()
+        val flow3 = Flow(c3)
+        flow3.start(mapOf("busy" to true, "executionGeneration" to 1L))
+        flow3.emit(
+            messageStart = 0,
+            messageTail = listOf(assistantMessage("上一轮完成", pending = false, error = "旧错误")),
+        )
+        flow3.emit(
+            mapOf("busy" to true, "executionGeneration" to 2L),
+            messageStart = 0,
+            messageTail = listOf(
+                assistantMessage("上一轮完成", pending = false, error = "旧错误"),
+                assistantMessage("新的用户问题", role = "user"),
+            ),
+        )
+        card = cardOf(c3)
+        assertEquals("Hermes Go · 思考中", card["title"])
+        assertEquals("正在处理任务", card["body"])
         assertNull(card["kind"])
     }
 
     @Test
     fun longUnicodeBodyIsCappedWithoutSplittingSurrogatePairs() {
-        val c = HermesCoordinator()
+        val c = newCoordinator()
         val flow = Flow(c)
         flow.start(mapOf("busy" to true, "executionGeneration" to 7L))
         val text = "中文🚀e\u0301" + "长文本".repeat(70) + "🔥尾部"
@@ -388,17 +461,20 @@ class HermesCoordinatorContractTest {
 
     @Test
     fun approvalPromptOnlyExposesSafeChoicesAndBuildsDesktopAnswer() {
-        val c = HermesCoordinator()
+        val c = newCoordinator()
         val flow = Flow(c)
         flow.start(
             mapOf(
                 "busy" to true,
                 "executionGeneration" to 7L,
                 "prompts" to listOf(
-                    approvalPrompt("prompt-approval-simple", extra = mapOf(
-                        "command" to "echo SYNTHETIC-SECRET-COMMAND",
-                        "description" to "私密描述 SYNTHETIC-SECRET-DESCRIPTION",
-                    )),
+                    approvalPrompt(
+                        "prompt-approval-simple",
+                        extra = mapOf(
+                            "command" to "echo SYNTHETIC-SECRET-COMMAND",
+                            "description" to "私密描述 SYNTHETIC-SECRET-DESCRIPTION",
+                        ),
+                    ),
                 ),
             ),
         )
@@ -421,7 +497,6 @@ class HermesCoordinatorContractTest {
         assertEquals(true, live["promote"])
         assertFalse(live.containsKey("percent"))
 
-        // 隐私：审批命令、描述与内部标识不得泄漏到标题/正文/顶层字段。
         val serialized = CardInvariants.stableString(card)
         assertFalse(serialized.contains("SYNTHETIC-SECRET-COMMAND"))
         assertFalse(serialized.contains("SYNTHETIC-SECRET-DESCRIPTION"))
@@ -442,13 +517,12 @@ class HermesCoordinatorContractTest {
                 "kind" to "approval",
                 "answer" to "once",
                 "profile" to "default",
-                "epoch" to "epoch-1",
+                "epoch" to epoch,
             ),
             once.second,
         )
         val deny = c.respond("reject:prompt-approval-simple", "文本参数应被忽略")
         assertEquals("deny", answerParams(deny!!)["answer"])
-        assertFalse(answerParams(deny).containsKey("reason"))
         assertNull(c.respond("open"))
         assertNull(c.respond("session"))
         assertNull(c.respond("always"))
@@ -461,7 +535,7 @@ class HermesCoordinatorContractTest {
         )
 
         // 通知只展示请求实际提供的短决策：长期/会话授权与永远授权按钮绝不出现。
-        val c2 = HermesCoordinator()
+        val c2 = newCoordinator()
         val flow2 = Flow(c2)
         flow2.start(
             mapOf(
@@ -471,6 +545,7 @@ class HermesCoordinatorContractTest {
                     approvalPrompt(
                         "prompt-approval-1",
                         choices = listOf("once", "deny", "session", "always"),
+                        needsReview = true,
                     ),
                 ),
             ),
@@ -487,6 +562,7 @@ class HermesCoordinatorContractTest {
         assertNull(c2.respond("session"))
         assertNull(c2.respond("always"))
         val restrictedOnce = c2.respond("approve:prompt-approval-1")
+        assertNotNull(restrictedOnce)
         assertEquals("once", answerParams(restrictedOnce!!)["answer"])
         val restrictedDeny = c2.respond("reject:prompt-approval-1")
         assertEquals("deny", answerParams(restrictedDeny!!)["answer"])
@@ -494,14 +570,13 @@ class HermesCoordinatorContractTest {
 
     @Test
     fun promptChangesFollowNodeStateAndSettlementRejectsOldPrompt() {
-        val c = HermesCoordinator()
+        val c = newCoordinator()
         val flow = Flow(c)
         val first = approvalPrompt("prompt-1")
         val second = approvalPrompt("prompt-2", requestId = "srv-2", generation = null, session = "sess-1")
         flow.start(mapOf("busy" to true, "executionGeneration" to 7L, "prompts" to listOf(first)))
         assertEquals("approval", cardOf(c)["kind"])
 
-        // 状态未改 prompts 时保留当前卡片。
         flow.emit(mapOf("toolProgress" to emptyMap<String, Any?>()))
         assertEquals("approval", cardOf(c)["kind"])
 
@@ -509,17 +584,6 @@ class HermesCoordinatorContractTest {
         val replaced = cardOf(c)
         assertEquals(listOf("approve:prompt-2", "reject:prompt-2", "open"), CardInvariants.actionIds(replaced))
         assertNull(c.respond("approve:prompt-1"))
-        val answerOld = c.answerCall(
-            mapOf(
-                "session_id" to "sess-1",
-                "execution_generation" to 7L,
-                "prompt_id" to "prompt-1",
-                "requestId" to null,
-                "kind" to "approval",
-                "answer" to "once",
-            ),
-        )
-        assertNull(answerOld)
 
         flow.emit(mapOf("prompts" to emptyList<Any?>()))
         val after = cardOf(c)
@@ -530,8 +594,8 @@ class HermesCoordinatorContractTest {
     }
 
     @Test
-    fun chatCanAnswerSecondPromptWhileNotificationOwnsFirst() {
-        val c = HermesCoordinator()
+    fun notificationOwnsFirstPromptWhileAnotherIsQueued() {
+        val c = newCoordinator()
         val flow = Flow(c)
         val first = approvalPrompt("prompt-approval-simple-1", requestId = "srv-approval-simple-1", generation = null)
         val second = approvalPrompt(
@@ -549,39 +613,26 @@ class HermesCoordinatorContractTest {
                 "prompts" to listOf(first, second),
             ),
         )
-        assertEquals(2, c.pendingQueue("sess-1").size)
-        assertEquals(first["prompt_id"], c.prompt?.promptId)
-        val invocation = c.answerCall(
-            mapOf(
-                "session_id" to "sess-1",
-                "execution_generation" to null,
-                "prompt_id" to "prompt-approval-access-1",
-                "requestId" to "srv-approval-access-1",
-                "kind" to "approval",
-                "answer" to "deny",
-                "reason" to " 目录不匹配 ",
-            ),
-        )
-        assertNotNull(invocation)
-        assertEquals("desktop.answer", invocation!!.call.first)
-        CardInvariants.validateCallShape(invocation.call, "answer second")
-        assertEquals("srv-approval-access-1", invocation.call.second["requestId"])
-        assertEquals("deny", invocation.call.second["answer"])
-        assertEquals("目录不匹配", invocation.call.second["reason"])
-        assertEquals("default", invocation.call.second["profile"])
-        assertEquals("epoch-1", invocation.call.second["epoch"])
-        // 通知仍指向第一张卡；解答第二张不会在本地偷偷改队列。
-        assertEquals(first["prompt_id"], c.prompt?.promptId)
-        assertNotNull(c.find("srv-approval-access-1", "sess-1", null, "prompt-approval-access-1"))
+        assertEquals("prompt-approval-simple-1", c.prompt?.promptId)
+        assertNull(c.respond("approve:prompt-approval-access-1"))
+        val firstAnswer = c.respond("approve:prompt-approval-simple-1")
+        assertNotNull(firstAnswer)
+        CardInvariants.validateCallShape(firstAnswer!!, "first answer")
+        assertEquals("srv-approval-simple-1", firstAnswer.second["requestId"])
+        // 通知仍指向第一张卡；Kotlin 不会偷偷切换或结算队列。
+        assertEquals("prompt-approval-simple-1", c.prompt?.promptId)
 
-        flow.emit(mapOf("prompts" to listOf(first)))
-        assertEquals(first["prompt_id"], c.prompt?.promptId)
-        assertNull(c.find("srv-approval-access-1", "sess-1", null, "prompt-approval-access-1"))
+        flow.emit(mapOf("prompts" to listOf(second)))
+        assertEquals("prompt-approval-access-1", c.prompt?.promptId)
+        assertEquals(listOf("reject:prompt-approval-access-1", "open"), CardInvariants.actionIds(cardOf(c)))
+        val secondAnswer = c.respond("reject:prompt-approval-access-1")
+        assertNotNull(secondAnswer)
+        assertEquals("deny", answerParams(secondAnswer!!)["answer"])
     }
 
     @Test
     fun serverApprovalAndAccessPromptsBuildDesktopAnswerReceipts() {
-        val c = HermesCoordinator()
+        val c = newCoordinator()
         val flow = Flow(c)
         flow.start(
             mapOf(
@@ -621,7 +672,7 @@ class HermesCoordinatorContractTest {
                 "kind" to "approval",
                 "answer" to "once",
                 "profile" to "default",
-                "epoch" to "epoch-1",
+                "epoch" to epoch,
             ),
             once.second,
         )
@@ -629,7 +680,7 @@ class HermesCoordinatorContractTest {
         assertEquals("deny", answerParams(deny!!)["answer"])
         assertNull(c.respond("open"))
 
-        val c2 = HermesCoordinator()
+        val c2 = newCoordinator()
         Flow(c2).start(
             mapOf(
                 "busy" to true,
@@ -654,49 +705,26 @@ class HermesCoordinatorContractTest {
         assertNull(c2.respond("always"))
         assertEquals("deny", answerParams(c2.respond("reject:prompt-approval-access-1")!!)["answer"])
 
-        // access/network 缺少必需字段必须拒绝，不能显示可执行卡片。
-        val c3 = HermesCoordinator()
+        // 缺少 Node 明确判定字段的投影整体忽略，不尝试从旧 request 形状推导。
+        val c3 = newCoordinator()
         c3.applyChanged(
             initialState(
                 mapOf(
                     "busy" to false,
                     "prompts" to listOf(
-                        approvalPrompt(
-                            "prompt-bad-access",
-                            requestId = "srv-bad-access",
-                            generation = null,
-                            approvalKind = "access",
-                        ),
+                        approvalPrompt("prompt-bad-access", requestId = "srv-bad-access", generation = null) - "needsReview",
+                        approvalPrompt("prompt-bad", choices = listOf("once", "root")) + mapOf("choices" to "bad"),
                     ),
                 ),
             ),
         )
         assertNull(c3.card)
-        assertTrue(c3.pendingQueue("sess-1").isEmpty())
-
-        // 未知选项或不合法 kind 整体忽略。
-        val c4 = HermesCoordinator()
-        c4.applyChanged(
-            initialState(
-                mapOf(
-                    "busy" to false,
-                    "prompts" to listOf(
-                        approvalPrompt(
-                            "prompt-bad",
-                            requestId = null,
-                            choices = listOf("once", "root"),
-                        ),
-                    ),
-                ),
-            ),
-        )
-        assertNull(c4.card)
-        assertTrue(c4.pendingQueue("sess-1").isEmpty())
+        assertNull(c3.prompt)
     }
 
     @Test
-    fun clarifyPromptsAndServerRequestsEnforceChoicesAndFreeFormRules() {
-        val c = HermesCoordinator()
+    fun clarifyPromptsEnforceLockScreenChoicesAndSendComplexBatchesToApp() {
+        val c = newCoordinator()
         val flow = Flow(c)
         flow.start(
             mapOf(
@@ -739,7 +767,7 @@ class HermesCoordinatorContractTest {
                 "kind" to "clarify",
                 "answer" to "staging",
                 "profile" to "default",
-                "epoch" to "epoch-1",
+                "epoch" to epoch,
             ),
             chose.second,
         )
@@ -749,13 +777,13 @@ class HermesCoordinatorContractTest {
         assertNull(c.respond("reply", "不在选项内"))
         assertNull(c.respond("open"))
 
-        val cFree = HermesCoordinator()
+        val cFree = newCoordinator()
         Flow(cFree).start(
             mapOf(
                 "busy" to true,
                 "executionGeneration" to 8L,
                 "prompts" to listOf(
-                    clarifyPrompt("prompt-clarify-2", choices = emptyList(), extra = mapOf("question" to "目标目录？")),
+                    clarifyPrompt("prompt-clarify-2", choices = emptyList(), question = "目标目录？"),
                 ),
             ),
         )
@@ -769,21 +797,10 @@ class HermesCoordinatorContractTest {
         val reply = cFree.respond("reply", "目标目录 🚀 中文")
         assertNotNull(reply)
         CardInvariants.validateCallShape(reply!!, "clarify reply")
-        assertEquals(
-            mapOf(
-                "session_id" to "sess-1",
-                "execution_generation" to 8L,
-                "prompt_id" to "prompt-clarify-2",
-                "requestId" to null,
-                "kind" to "clarify",
-                "answer" to "目标目录 🚀 中文",
-                "profile" to "default",
-                "epoch" to "epoch-1",
-            ),
-            reply.second,
-        )
+        assertEquals("目标目录 🚀 中文", reply.second["answer"])
+        assertEquals(epoch, reply.second["epoch"])
 
-        val cServer = HermesCoordinator()
+        val cServer = newCoordinator()
         Flow(cServer).start(
             mapOf(
                 "busy" to true,
@@ -799,7 +816,8 @@ class HermesCoordinatorContractTest {
                                 "qid" to "q1",
                                 "question" to "部署到哪个环境？",
                                 "choices" to listOf("staging", "production", "本地开发环境（仅用于验证）"),
-                                "multi_select" to false,
+                                "freeForm" to false,
+                                "multiSelect" to false,
                             ),
                         ),
                     ),
@@ -817,7 +835,7 @@ class HermesCoordinatorContractTest {
         assertEquals(null, serverChoice.second["execution_generation"])
         assertNull(cServer.respond("reply", "任意文本"))
 
-        val cServerFree = HermesCoordinator()
+        val cServerFree = newCoordinator()
         Flow(cServerFree).start(
             mapOf(
                 "busy" to true,
@@ -829,7 +847,13 @@ class HermesCoordinatorContractTest {
                         generation = null,
                         choices = emptyList(),
                         questions = listOf(
-                            mapOf("qid" to "q1", "question" to "请补充目标目录名称", "choices" to emptyList<String>()),
+                            mapOf(
+                                "qid" to "q1",
+                                "question" to "请补充目标目录名称",
+                                "choices" to emptyList<String>(),
+                                "freeForm" to true,
+                                "multiSelect" to false,
+                            ),
                         ),
                     ),
                 ),
@@ -844,8 +868,8 @@ class HermesCoordinatorContractTest {
         assertEquals("自定义答案 ✅", serverReply.second["answer"])
         assertNull(cServerFree.respond("reply", " "))
 
-        // 多问题/多选题必须进入应用内处理，通知只提供 open；未知/secret 请求不生成卡片。
-        val cMulti = HermesCoordinator()
+        // 多问题/多选/显式 needsReview 都只提供打开应用。
+        val cMulti = newCoordinator()
         Flow(cMulti).start(
             mapOf(
                 "busy" to true,
@@ -856,8 +880,20 @@ class HermesCoordinatorContractTest {
                         requestId = "srv-clarify-multi-1",
                         generation = null,
                         questions = listOf(
-                            mapOf("qid" to "q1", "question" to "选择数据库", "choices" to listOf("SQLite", "PostgreSQL")),
-                            mapOf("qid" to "q2", "question" to "是否启用迁移？", "choices" to listOf("是", "否")),
+                            mapOf(
+                                "qid" to "q1",
+                                "question" to "选择数据库",
+                                "choices" to listOf("SQLite", "PostgreSQL"),
+                                "freeForm" to false,
+                                "multiSelect" to false,
+                            ),
+                            mapOf(
+                                "qid" to "q2",
+                                "question" to "是否启用迁移？",
+                                "choices" to listOf("是", "否"),
+                                "freeForm" to false,
+                                "multiSelect" to false,
+                            ),
                         ),
                     ),
                 ),
@@ -871,7 +907,20 @@ class HermesCoordinatorContractTest {
         assertNull(cMulti.respond("reply", "x"))
         assertNull(cMulti.respond("open"))
 
-        val cReplayed = HermesCoordinator()
+        val cReviewed = newCoordinator()
+        Flow(cReviewed).start(
+            mapOf(
+                "busy" to true,
+                "executionGeneration" to 8L,
+                "prompts" to listOf(clarifyPrompt("prompt-reviewed", needsReview = true)),
+            ),
+        )
+        card = cardOf(cReviewed)
+        assertEquals(listOf("open"), CardInvariants.actionIds(card))
+        assertNull(cReviewed.respond("choice:0"))
+        assertNull(cReviewed.respond("reply", "A"))
+
+        val cReplayed = newCoordinator()
         Flow(cReplayed).start(
             mapOf(
                 "busy" to true,
@@ -882,9 +931,14 @@ class HermesCoordinatorContractTest {
                         requestId = "srv-clarify-replayed-1",
                         generation = null,
                         choices = listOf("A", "B"),
-                        question = "忽略",
                         questions = listOf(
-                            mapOf("qid" to "q1", "question" to "已锁定的问题", "choices" to listOf("A", "B")),
+                            mapOf(
+                                "qid" to "q1",
+                                "question" to "已锁定的问题",
+                                "choices" to listOf("A", "B"),
+                                "freeForm" to false,
+                                "multiSelect" to false,
+                            ),
                         ),
                         extra = mapOf("answers" to mapOf("q1" to "A")),
                     ),
@@ -895,25 +949,25 @@ class HermesCoordinatorContractTest {
         assertEquals(listOf("choice:0", "choice:1"), CardInvariants.actionIds(card))
         assertEquals("A", answerParams(cReplayed.respond("choice:0")!!)["answer"])
 
-        val cIgnored = HermesCoordinator()
+        val cIgnored = newCoordinator()
         cIgnored.applyChanged(
             initialState(
                 mapOf(
                     "busy" to false,
                     "prompts" to listOf(
                         mapOf("kind" to "approval", "prompt_id" to "secret", "request_id" to "srv-secret"),
-                        mapOf("kind" to "unknown", "prompt_id" to "u", "session_id" to "sess-1"),
+                        clarifyPrompt("prompt-no-review") - "needsReview",
                     ),
                 ),
             ),
         )
         assertNull(cIgnored.card)
-        assertTrue(cIgnored.pendingQueue("sess-1").isEmpty())
+        assertNull(cIgnored.prompt)
     }
 
     @Test
     fun phoneStatusProjectsSanitizedExtensionAndRejectsStaleOrForeignTasks() {
-        val c = HermesCoordinator()
+        val c = newCoordinator()
         val flow = Flow(c)
         flow.start(mapOf("busy" to true, "executionGeneration" to 7L))
         c.phone(HermesFixtures.phoneSnapshot("main_screen_running"))
@@ -967,7 +1021,7 @@ class HermesCoordinatorContractTest {
         assertEquals(false, terminal["promote"])
         assertTrue(CardInvariants.actionIds(card).isEmpty())
 
-        // reset 清空会话与手机版本水位；之后同样的状态版本可以重新应用。
+        // reset 清空会话、连接 epoch 与手机版本水位；之后重新连接并应用同一版本。
         c.reset()
         assertNull(c.card)
         Flow(c).start(mapOf("busy" to true, "executionGeneration" to 7L))
@@ -977,7 +1031,7 @@ class HermesCoordinatorContractTest {
 
     @Test
     fun phoneBackgroundPausedAndMalformedStatusSamples() {
-        val c = HermesCoordinator()
+        val c = newCoordinator()
         Flow(c, session = "sess-2").start(mapOf("busy" to true, "executionGeneration" to 3L))
         c.phone(HermesFixtures.phoneSnapshot("paused_background_task"))
         var card = cardOf(c)
@@ -994,20 +1048,20 @@ class HermesCoordinatorContractTest {
         assertEquals(true, phone["backgroundSlot"])
         assertEquals(true, phone["paused"])
 
-        val cRetiring = HermesCoordinator()
+        val cRetiring = newCoordinator()
         Flow(cRetiring).start(mapOf("busy" to true, "executionGeneration" to 3L))
         cRetiring.phone(HermesFixtures.phoneSnapshot("retiring_and_stopped_ignored"))
         card = cardOf(cRetiring)
         assertNull(phoneData(card))
         assertNull(card["kind"])
 
-        val cLegacy = HermesCoordinator()
+        val cLegacy = newCoordinator()
         Flow(cLegacy).start(mapOf("busy" to true, "executionGeneration" to 3L))
         cLegacy.phone(HermesFixtures.phoneSnapshot("legacy_protocol_ignored"))
         card = cardOf(cLegacy)
         assertNull(phoneData(card))
 
-        val cLong = HermesCoordinator()
+        val cLong = newCoordinator()
         Flow(cLong).start(mapOf("busy" to true, "executionGeneration" to 3L))
         cLong.phone(HermesFixtures.phoneSnapshot("long_and_control_app_label"))
         card = cardOf(cLong)
@@ -1019,7 +1073,7 @@ class HermesCoordinatorContractTest {
         phone = phoneData(card)!!
         assertEquals(50L, (phone["taskId"] as Number).toLong())
 
-        val cTwo = HermesCoordinator()
+        val cTwo = newCoordinator()
         Flow(cTwo).start(mapOf("busy" to true, "executionGeneration" to 3L))
         cTwo.phone(HermesFixtures.phoneSnapshot("two_active_tasks_same_session_highest_id"))
         card = cardOf(cTwo)
@@ -1032,7 +1086,7 @@ class HermesCoordinatorContractTest {
 
     @Test
     fun missedFramesRequestSnapshotAndVersionFencesRejectStaleDuplicates() {
-        val c = HermesCoordinator()
+        val c = newCoordinator()
         val flow = Flow(c)
         flow.start(mapOf("busy" to true, "executionGeneration" to 7L, "title" to "初始"))
         flow.emit(
@@ -1073,54 +1127,96 @@ class HermesCoordinatorContractTest {
         // 迟到的旧版本完整快照不能回退新状态。
         assertFalse(c.applyState(snapshot(resumed - "messages", version = 7)))
         assertEquals("恢复后的正文", cardOf(c)["body"])
+    }
 
-        // 新 epoch 必须通过 baseVersion=0 初始化；旧 epoch 的迟到帧直接忽略。
-        val c2 = HermesCoordinator()
-        Flow(c2, epoch = "epoch-a").start(
-            mapOf("busy" to true, "executionGeneration" to 7L, "messages" to listOf(assistantMessage("旧", pending = true))),
-        )
-        assertEquals("旧", cardOf(c2)["body"])
-        c2.applyChanged(
-            changed(epoch = "epoch-b", version = 1, baseVersion = 0,
-                patch = mapOf("busy" to true, "executionGeneration" to 1L),
-                messageStart = 0, messageTail = listOf(assistantMessage("新", pending = true))),
-        )
-        assertEquals("新", cardOf(c2)["body"])
+    @Test
+    fun connectionEpochComesFromConnectedUuidAndRejectsLateInitAndFullSnapshots() {
+        val c = HermesCoordinator()
+        assertFalse(c.bindConnectionEpoch("not-a-uuid"))
+        assertNull(c.connectionEpoch)
+        assertTrue(c.bindConnectionEpoch(epoch))
+        assertEquals(epoch, c.connectionEpoch)
+
+        val initial = initialState(mapOf("busy" to true, "executionGeneration" to 7L), epoch = epoch)
+        assertEquals(StateChange.Applied("sess-1", "default"), c.applyChanged(initial))
+        assertTrue(c.shownKey != null)
+
+        // 非当前连接 epoch 的初始化与全量快照都拒绝。
         assertEquals(
             StateChange.Ignored,
-            c2.applyChanged(
-                changed(epoch = "epoch-a", version = 99, baseVersion = 1,
-                    patch = mapOf("busy" to false),
-                    messageStart = 0, messageTail = listOf(assistantMessage("鬼帧", pending = false))),
+            c.applyChanged(
+                changed(epoch = epochB, version = 1, baseVersion = 0, patch = mapOf("busy" to false)),
             ),
         )
-        assertEquals("新", cardOf(c2)["body"])
+        assertFalse(
+            c.applyState(snapshot(mapOf("busy" to false), epoch = epochB, version = 2)),
+        )
+        assertEquals("sess-1", c.sessionId)
+
+        // 新连接 epoch 清空旧会话；旧 epoch 的迟到初始化/全量仍被拒绝。
+        assertTrue(c.bindConnectionEpoch(epochB))
+        assertNull(c.card)
+        assertNull(c.sessionId)
+        assertEquals(
+            StateChange.Ignored,
+            c.applyChanged(initialState(mapOf("busy" to true), epoch = epoch, version = 1)),
+        )
+        assertFalse(c.applyState(snapshot(mapOf("busy" to true), epoch = epoch, version = 2)))
+        assertNull(c.card)
+
+        // 当前连接 epoch 的新初始化正常应用。
+        assertEquals(
+            StateChange.Applied("sess-1", "default"),
+            c.applyChanged(initialState(mapOf("busy" to true, "executionGeneration" to 8L), epoch = epochB, version = 1)),
+        )
+        assertNotNull(c.card)
+        assertEquals(epochB, c.respond("interrupt")!!.second["epoch"])
     }
 
     @Test
     fun snapshotCanInitializeWithoutPriorChangedFrameAndPreservesProfiles() {
-        val c = HermesCoordinator()
+        val c = newCoordinator()
         val workPrompt = approvalPrompt("p-work", session = "shared", generation = 2L)
-        val personalPrompt = approvalPrompt("p-personal", session = "shared", generation = 3L)
         assertTrue(
             c.applyState(
                 snapshot(
                     mapOf("busy" to true, "executionGeneration" to 2L, "prompts" to listOf(workPrompt)),
                     session = "shared",
                     profile = "work",
-                    epoch = "e-work",
+                    epoch = epoch,
                     version = 4,
                 ),
             ),
         )
+        assertEquals("p-work", c.prompt?.promptId)
+        val workAnswer = c.respond("approve:p-work")!!
+        CardInvariants.validateCallShape(workAnswer, "work answer")
+        assertEquals("work", workAnswer.second["profile"])
+        assertEquals(epoch, workAnswer.second["epoch"])
+
+        // 同会话另一 Profile 的非活动快照不抢当前通知，激活后成为最新卡片。
+        assertTrue(
+            c.applyState(
+                snapshot(
+                    mapOf("busy" to false, "executionGeneration" to 3L, "messages" to emptyList<Any?>()),
+                    session = "shared",
+                    profile = "personal",
+                    epoch = epoch,
+                    version = 1,
+                ),
+            ),
+        )
+        assertEquals("p-work", c.prompt?.promptId)
+
+        val personalPrompt = approvalPrompt("p-personal", session = "shared", generation = 3L)
         assertTrue(
             c.applyState(
                 snapshot(
                     mapOf("busy" to true, "executionGeneration" to 3L, "prompts" to listOf(personalPrompt)),
                     session = "shared",
                     profile = "personal",
-                    epoch = "e-personal",
-                    version = 5,
+                    epoch = epoch,
+                    version = 2,
                 ),
             ),
         )
@@ -1128,63 +1224,45 @@ class HermesCoordinatorContractTest {
         val personal = c.respond("approve:p-personal")!!
         CardInvariants.validateCallShape(personal, "personal answer")
         assertEquals("personal", personal.second["profile"])
-        assertEquals("e-personal", personal.second["epoch"])
-
-        val workArgs = mapOf(
-            "profile" to "work",
-            "session_id" to "shared",
-            "execution_generation" to 2L,
-            "prompt_id" to "p-work",
-            "requestId" to null,
-            "kind" to "approval",
-            "answer" to "once",
-        )
-        val work = c.answerCall(workArgs)!!
-        CardInvariants.validateCallShape(work.call, "work answer")
-        assertEquals("work", work.call.second["profile"])
-        assertEquals("e-work", work.call.second["epoch"])
-        assertNull(c.answerCall(workArgs + mapOf("profile" to "unknown")))
-        assertNull(c.answerCall(workArgs + mapOf("profile" to 42)))
+        assertEquals(epoch, personal.second["epoch"])
     }
 
     @Test
-    fun malformedFramesAndStalePromptProjectionsDoNotProduceCards() {
-        val c = HermesCoordinator()
-        c.bridge("desktop.changed", emptyMap())
-        c.bridge("desktop.changed", mapOf("epoch" to "e", "profile" to "default", "session_id" to "sess-1"))
-        c.bridge("desktop.changed", changed(version = 1, baseVersion = 0, patch = mapOf("busy" to true))
-            + mapOf("version" to "bad"))
-        c.bridge("desktop.changed", changed(version = 1, baseVersion = 0).toMutableMap().apply {
-            put("patch", "not-map")
-        })
-        c.bridge("desktop.changed", changed(version = 1, baseVersion = 0, patch = mapOf("busy" to true))
-            + mapOf("messageStart" to 0L))
-        c.bridge("desktop.changed", changed(version = 1, baseVersion = 0, patch = mapOf("busy" to true),
-            messageStart = -1, messageTail = listOf(assistantMessage("x"))))
-        c.bridge("desktop.changed", changed(session = "   ", version = 1, baseVersion = 0))
-        c.bridge("desktop.changed", changed(session = "x".repeat(600), version = 1, baseVersion = 0))
-        c.bridge("desktop.changed", changed(profile = "", version = 1, baseVersion = 0))
-        c.bridge("desktop.changed", changed(epoch = null, version = 1, baseVersion = 0))
-        c.bridge("unknown.name", mapOf("session_id" to "sess-1"))
+    fun malformedFramesAndPromptProjectionsDoNotProduceCards() {
+        val c = newCoordinator()
+        val invalid = listOf(
+            emptyMap(),
+            mapOf("epoch" to epoch, "profile" to "default", "session_id" to "sess-1"),
+            changed(version = 1, baseVersion = 0, patch = mapOf("busy" to true)) + mapOf("version" to "bad"),
+            changed(version = 1, baseVersion = 0).toMutableMap().apply { put("patch", "not-map") },
+            changed(version = 1, baseVersion = 0, patch = mapOf("busy" to true)) + mapOf("messageStart" to 0L),
+            changed(version = 1, baseVersion = 0, patch = mapOf("busy" to true),
+                messageStart = -1, messageTail = listOf(assistantMessage("x"))),
+            changed(session = "   ", version = 1, baseVersion = 0),
+            changed(session = "x".repeat(600), version = 1, baseVersion = 0),
+            changed(profile = "", version = 1, baseVersion = 0),
+            changed(epoch = null, version = 1, baseVersion = 0),
+            changed(epoch = "epoch-1", version = 1, baseVersion = 0),
+        )
+        for (frame in invalid) assertEquals(StateChange.Ignored, c.applyChanged(frame))
         assertNull(c.card)
 
-        // 畸形 prompt 投影忽略；非法 generation 不得生成可执行卡片。
-        val g = HermesCoordinator()
-        g.applyChanged(
-            initialState(
-                mapOf(
-                    "busy" to true,
-                    "executionGeneration" to 7L,
-                    "prompts" to listOf(
-                        approvalPrompt("prompt-stale", generation = -1L),
-                        clarifyPrompt("prompt-stale-2", generation = 6L) + mapOf("kind" to "clarify", "question" to " "),
-                    ),
+        // 畸形 prompt 投影忽略；非法 generation/缺少 Node 显式字段不得生成可执行卡片。
+        val g = newCoordinator()
+        Flow(g).start(
+            mapOf(
+                "busy" to true,
+                "executionGeneration" to 7L,
+                "prompts" to listOf(
+                    approvalPrompt("prompt-stale", generation = -1L),
+                    clarifyPrompt("prompt-stale-2", generation = 6L, question = " "),
+                    approvalPrompt("prompt-old-shape") - "freeForm",
                 ),
             ),
         )
         val card = cardOf(g)
         assertNull(card["kind"])
+        assertNull(g.prompt)
         assertNull(g.respond("once"))
-        assertTrue(g.pendingQueue("sess-1").isEmpty())
     }
 }

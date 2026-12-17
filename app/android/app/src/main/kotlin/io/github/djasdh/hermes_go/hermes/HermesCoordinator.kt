@@ -17,18 +17,11 @@ internal sealed interface StateChange {
     data class NeedState(val sessionId: String, val profile: String) : StateChange
 }
 
-internal data class AnswerInvocation(
-    val prompt: HermesInteraction,
-    val sessionId: String,
-    val profile: String,
-    val call: BridgeCall,
-)
-
 /**
  * 主线程串行消费 Node Bridge 的版本化会话状态。
  *
- * 状态中的消息、工具进度和待处理交互都由 Node 生成；Kotlin 只做版本合并、
- * 通知卡片投影和安全动作校验，不再自行恢复会话或维护交互队列。
+ * 状态中的消息、工具进度和待处理交互都由 Node 生成；Kotlin 只做连接 epoch
+ * 与版本校验、通知卡片投影和锁屏动作校验，不再自行恢复会话或维护交互队列。
  */
 internal class HermesCoordinator(private val clock: () -> Long = System::currentTimeMillis) {
     private class Session(
@@ -47,6 +40,7 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
     private val phones = PhoneExtension()
     private val extensions = HermesExtensions()
     private var order = 0L
+    private var currentEpoch: String? = null
 
     private val shown: Session?
         get() = sessions.values
@@ -58,31 +52,22 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
     val turn: Any? get() = shown?.turn
     val prompt: HermesInteraction? get() = shown?.state?.prompt
     val phoneView: PhoneView? get() = shown?.takeIf { it.state.active }?.let { phones.forSession(it.id) }
-    val activeSessions: List<String> get() = sessions.values.filter { it.state.active }.map { it.id }
-
-    fun pending(id: String): HermesInteraction? = sessionForId(id)?.state?.prompt
-    fun pendingQueue(id: String): List<HermesInteraction> = sessionForId(id)?.state?.interactions.orEmpty()
-    fun rawPrompts(id: String, profile: String? = null): List<Map<String, Any?>> {
-        val session = if (profile != null) sessions[profile to id]
-        else shown?.takeIf { it.id == id } ?: sessionForId(id)
-        return session?.state?.rawPrompts?.map { LinkedHashMap(it) }.orEmpty()
-    }
-    fun forget(id: String) { sessions.keys.filter { it.second == id }.forEach(sessions::remove) }
-    fun source(request: HermesInteraction): Fields {
-        val session = sessions.values.firstOrNull {
-            it.id == request.sessionId && it.state.interactions.any { prompt -> prompt === request }
-        } ?: return emptyMap()
-        return session.state.rawPrompts.firstOrNull { raw ->
-            raw["session_id"] == request.sessionId &&
-                raw["prompt_id"] == request.promptId &&
-                raw["kind"] == request.kind &&
-                (raw["requestId"] as? String) == request.requestId
-        } ?: emptyMap()
-    }
+    val connectionEpoch: String? get() = currentEpoch
 
     fun reset() {
         sessions.clear()
         phones.reset()
+        currentEpoch = null
+    }
+
+    /** connection.state.connected 带来的 UUID epoch；新连接清空旧会话并拒绝旧 epoch 帧。 */
+    fun bindConnectionEpoch(raw: Any?): Boolean {
+        val next = parseEpoch(raw) ?: return false
+        if (currentEpoch != null && currentEpoch != next) {
+            sessions.clear()
+        }
+        currentEpoch = next
+        return true
     }
 
     fun dismiss(token: Any) {
@@ -91,18 +76,11 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
 
     fun phone(status: Fields) = phones.accept(status)
 
-    /** 兼容旧测试入口：只接受新的桌面状态帧，不再解释 Gateway 事件。 */
-    fun bridge(name: String, data: Fields) {
-        when (name) {
-            "desktop.changed" -> applyChanged(data)
-            "desktop.state" -> applyState(data)
-        }
-    }
-
     fun applyChanged(data: Fields): StateChange {
         val id = validText(data["session_id"]) ?: return StateChange.Ignored
         val profile = validText(data["profile"]) ?: return StateChange.Ignored
-        val epoch = epochValue(data["epoch"]) ?: return StateChange.Ignored
+        val epoch = parseEpoch(data["epoch"]) ?: return StateChange.Ignored
+        if (currentEpoch == null || epoch != currentEpoch) return StateChange.Ignored
         val version = HermesSessionState.nonNegativeLong(data["version"]) ?: return StateChange.Ignored
         val baseVersion = HermesSessionState.nonNegativeLong(data["baseVersion"]) ?: return StateChange.Ignored
         val patch = stringMap(data["patch"]) ?: return StateChange.Ignored
@@ -126,17 +104,7 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
             initialize(session, epoch, stored.value, version, patch, messageStart, messageTail)
             return StateChange.Applied(id, profile)
         }
-
-        val sameEpoch = sameEpoch(existing.state.epoch, epoch)
-        if (!sameEpoch) {
-            if (baseVersion == 0L) {
-                initialize(existing, epoch, stored.value, version, patch, messageStart, messageTail)
-                return StateChange.Applied(id, profile)
-            }
-            // 新 epoch 必须通过 baseVersion=0 初始化；其余差异帧视作旧 epoch 鬼帧丢弃。
-            return StateChange.Ignored
-        }
-
+        if (existing.state.epoch != epoch) return StateChange.Ignored
         if (baseVersion == 0L) {
             initialize(existing, epoch, stored.value, version, patch, messageStart, messageTail)
             return StateChange.Applied(id, profile)
@@ -146,39 +114,36 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
 
         val beforeActive = existing.state.active
         val beforeGeneration = existing.state.generation
-        val beforeEpoch = existing.state.epoch
         existing.state.storedSessionId = stored.value
-        existing.state.epoch = epoch
         existing.state.applyPatch(patch, messageStart, messageTail)
         existing.state.version = version
-        afterUpdate(existing, beforeActive, beforeGeneration, beforeEpoch)
+        afterUpdate(existing, beforeActive, beforeGeneration)
         return StateChange.Applied(id, profile)
     }
 
-    /** 应用 desktop.state 返回的完整状态；迟到快照按版本水位丢弃。 */
+    /** 应用 desktop.state 返回的完整状态；迟到或旧 epoch 快照直接拒绝。 */
     fun applyState(data: Fields): Boolean {
         val id = validText(data["session_id"]) ?: return false
         val profile = validText(data["profile"]) ?: return false
-        val epoch = epochValue(data["epoch"]) ?: return false
+        val epoch = parseEpoch(data["epoch"]) ?: return false
+        if (currentEpoch == null || epoch != currentEpoch) return false
         val version = HermesSessionState.nonNegativeLong(data["version"]) ?: return false
         val rawState = stringMap(data["state"]) ?: return false
         val key = profile to id
         val existing = sessions[key]
         val stored = parseStored(data, existing?.state?.storedSessionId)
         if (!stored.valid) return false
-        if (existing != null && sameEpoch(existing.state.epoch, epoch) && version <= existing.state.version) {
-            return false
-        }
+        if (existing != null && version <= existing.state.version) return false
+        if (existing != null && existing.state.epoch != epoch) return false
 
         val session = existing ?: createSession(profile, id)
         val beforeActive = session.state.active
         val beforeGeneration = session.state.generation
-        val beforeEpoch = session.state.epoch
         session.state.epoch = epoch
         session.state.storedSessionId = stored.value
         session.state.replace(rawState)
         session.state.version = version
-        afterUpdate(session, beforeActive, beforeGeneration, beforeEpoch)
+        afterUpdate(session, beforeActive, beforeGeneration)
         return true
     }
 
@@ -206,14 +171,9 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
         return session
     }
 
-    private fun sessionForId(id: String): Session? =
-        shown?.takeIf { it.id == id }
-            ?: sessions.values.filter { it.id == id }.maxByOrNull { it.order }
-            ?: sessions.values.lastOrNull { it.id == id }
-
     private fun initialize(
         session: Session,
-        epoch: Any,
+        epoch: String,
         stored: String?,
         version: Long,
         patch: Fields,
@@ -222,27 +182,24 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
     ) {
         val beforeActive = session.state.active
         val beforeGeneration = session.state.generation
-        val beforeEpoch = session.state.epoch
         session.state.reset()
         session.state.epoch = epoch
         session.state.storedSessionId = stored
         session.state.applyPatch(patch, messageStart, messageTail)
         session.state.version = version
-        afterUpdate(session, beforeActive, beforeGeneration, beforeEpoch)
+        afterUpdate(session, beforeActive, beforeGeneration)
     }
 
     private fun afterUpdate(
         session: Session,
         beforeActive: Boolean,
         beforeGeneration: Long?,
-        beforeEpoch: Any?,
     ) {
         val active = session.state.active
         val generationChanged = beforeGeneration != null &&
             session.state.generation != null &&
             beforeGeneration != session.state.generation
-        val epochChanged = beforeEpoch != null && !sameEpoch(beforeEpoch, session.state.epoch)
-        val newTurn = active && (!beforeActive || generationChanged || epochChanged)
+        val newTurn = active && (!beforeActive || generationChanged)
         if (newTurn) {
             session.turn = Any()
             session.dismissed = false
@@ -255,73 +212,6 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
             session.visible = true
             session.order = ++order
         }
-    }
-
-    fun find(requestId: String?, sessionId: String?, generation: Long?, promptId: String?): HermesInteraction? {
-        val id = sessionId ?: return null
-        return sessions.values
-            .filter { it.id == id }
-            .sortedByDescending { it.order }
-            .flatMap { it.state.interactions }
-            .firstOrNull { prompt ->
-                prompt.requestId == requestId && prompt.promptId == promptId &&
-                    (requestId != null || prompt.generation == generation)
-            }
-    }
-
-    fun answerCall(args: Fields): AnswerInvocation? {
-        val sessionId = args["session_id"] as? String ?: return null
-        val profileArg = when {
-            !args.containsKey("profile") || args["profile"] == null -> null
-            args["profile"] is String -> args["profile"] as String
-            else -> return null
-        }
-        val rawRequestId = args["requestId"]
-        if (rawRequestId != null && rawRequestId !is String) return null
-        val requestId = rawRequestId as? String
-        val promptId = args["prompt_id"] as? String ?: return null
-        val generation = when (val raw = args["execution_generation"]) {
-            null -> null
-            else -> HermesSessionState.integralLong(raw) ?: return null
-        }
-        val kind = args["kind"] as? String ?: return null
-        val answer = args["answer"] as? String ?: return null
-        val answers = when (val raw = args["answers"]) {
-            null -> null
-            else -> {
-                val map = raw as? Map<*, *> ?: return null
-                val out = LinkedHashMap<String, String>()
-                for ((key, value) in map) {
-                    if (key !is String || value !is String) return null
-                    out[key] = value
-                }
-                out
-            }
-        }
-        val reason = when (val raw = args["reason"]) {
-            null -> null
-            is String -> raw
-            else -> return null
-        }
-        val candidates = sessions.values
-            .filter { it.id == sessionId && (profileArg == null || it.profile == profileArg) }
-            .sortedByDescending { it.order }
-        for (session in candidates) {
-            for (prompt in session.state.interactions) {
-                if (prompt.requestId != requestId || prompt.promptId != promptId) continue
-                if (requestId == null && prompt.generation != generation) continue
-                if (prompt.kind != kind) return null
-                val epoch = session.state.epoch ?: return null
-                val params = prompt.answerParams(answer, answers, reason, session.profile, epoch) ?: return null
-                return AnswerInvocation(
-                    prompt = prompt,
-                    sessionId = session.id,
-                    profile = session.profile,
-                    call = "desktop.answer" to params,
-                )
-            }
-        }
-        return null
     }
 
     /** 只允许从当前本地动作表取值，快捷选项用索引与动作名隔离。 */
@@ -342,11 +232,12 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
                 else -> id
             }
             val epoch = session.state.epoch ?: return null
-            val params = request.answerParams(answer, profile = session.profile, epoch = epoch) ?: return null
+            val params = request.answerParams(answer, session.profile, epoch) ?: return null
             return "desktop.answer" to params
         }
         if (id != "interrupt") return null
         val generation = session.state.generation ?: return null
+        val epoch = session.state.epoch ?: return null
         return "desktop.request" to linkedMapOf(
             "method" to "session.interrupt",
             "params" to linkedMapOf(
@@ -354,6 +245,7 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
                 "execution_generation" to generation,
                 "profile" to session.profile,
             ),
+            "epoch" to epoch,
         )
     }
 
@@ -369,7 +261,7 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
                 button("open", "查看详情")
             }
             request != null -> {
-                if (!request.needsReview) {
+                if (!request.needsReview && !request.multiSelect && request.questions.size <= 1) {
                     request.choices.take(2).forEachIndexed { index, choice ->
                         if (choice.length <= 40 && choice.none { it.isISOControl() }) {
                             button("choice:$index", choice)
@@ -440,9 +332,10 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
         const val MAX_SESSIONS = 32
         val phases = mapOf(
             "thinking" to "思考中", "streaming" to "回复中", "tool" to "执行中",
-            "paused" to "已暂停", "completed" to "已完成", "failed" to "失败", "interrupted" to "已中断",
+            "completed" to "已完成", "failed" to "失败", "interrupted" to "已中断",
         )
         val phoneLabels = mapOf("pause" to "暂停", "resume" to "恢复", "stop" to "停止操作", "takeover" to "接管")
+        val UUID_PATTERN = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
         fun validText(raw: Any?): String? {
             val text = raw as? String ?: return null
@@ -450,15 +343,9 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
             return text
         }
 
-        fun epochValue(raw: Any?): Any? = when (raw) {
-            is String -> raw.takeIf { it.isNotEmpty() && it.length <= MAX_ID_CHARS && it.indexOf('\u0000') < 0 }
-            else -> HermesSessionState.integralLong(raw)?.takeIf { it >= 0L }
-        }
-
-        fun sameEpoch(a: Any?, b: Any?): Boolean {
-            val left = epochValue(a) ?: return false
-            val right = epochValue(b) ?: return false
-            return left == right
+        fun parseEpoch(raw: Any?): String? {
+            val text = raw as? String ?: return null
+            return text.takeIf { UUID_PATTERN.matches(it) }
         }
 
         fun stringMap(raw: Any?): Fields? {

@@ -6,20 +6,20 @@ import kotlin.math.floor
 /**
  * Node Bridge 发布的单个会话业务状态。
  *
- * 客户端只做版本化状态合并与展示投影：消息正文和工具进度由 Node 算好，
+ * 客户端只做版本化状态合并与展示投影：消息正文、终态与工具进度都由 Node 算好，
  * 这里不再解析流式增量事件，也不维护审批/澄清队列与计时器。
  */
 internal class HermesSessionState(
     val profile: String,
     val id: String,
 ) {
-    var epoch: Any? = null
+    var epoch: String? = null
     var storedSessionId: String? = null
     var version: Long = -1L
 
     private val values = LinkedHashMap<String, Any?>()
     private var messages: List<Any?> = emptyList()
-    private var promptRaw: List<Map<String, Any?>> = emptyList()
+    private var promptInput: List<Map<String, Any?>> = emptyList()
 
     var interactions: List<HermesInteraction> = emptyList()
         private set
@@ -37,26 +37,14 @@ internal class HermesSessionState(
         private set
     var streaming: Boolean = false
         private set
+    var failed: Boolean = false
+        private set
+    var interrupted: Boolean = false
+        private set
 
-    val rawPrompts: List<Map<String, Any?>> get() = promptRaw
     val active: Boolean get() = busy || interactions.isNotEmpty()
     val prompt: HermesInteraction? get() = interactions.firstOrNull()
     val title: String? get() = values["title"] as? String
-
-    val failed: Boolean
-        get() {
-            val error = values["error"] as? String
-            if (!error.isNullOrBlank()) return true
-            val status = (values["status"] ?: values["phase"] ?: values["turnStatus"]) as? String
-            return status in setOf("error", "failed", "failure")
-        }
-
-    val interrupted: Boolean
-        get() {
-            if (values["interrupted"] == true) return true
-            val status = (values["status"] ?: values["turnStatus"]) as? String
-            return status in setOf("interrupted", "cancelled", "canceled", "aborted")
-        }
 
     fun reset() {
         epoch = null
@@ -64,7 +52,7 @@ internal class HermesSessionState(
         version = -1L
         values.clear()
         messages = emptyList()
-        promptRaw = emptyList()
+        promptInput = emptyList()
         interactions = emptyList()
         busy = false
         generation = null
@@ -73,6 +61,8 @@ internal class HermesSessionState(
         toolPercent = null
         latestAssistantText = ""
         streaming = false
+        failed = false
+        interrupted = false
     }
 
     /** 用 desktop.state 的完整状态替换本地缓存；旧顶层字段全部丢弃。 */
@@ -147,26 +137,31 @@ internal class HermesSessionState(
             if (interaction.sessionId != id) continue
             parsed.add(interaction to copied)
         }
-        val nextRaw = parsed.map { it.second }
-        if (nextRaw == promptRaw) return
-        promptRaw = nextRaw
+        val nextInput = parsed.map { it.second }
+        if (nextInput == promptInput) return
+        promptInput = nextInput
         interactions = parsed.map { it.first }
     }
 
     private fun refreshMessages() {
-        var body = ""
-        var isStreaming = false
-        for (item in messages.asReversed()) {
-            val row = item as? Map<*, *> ?: continue
-            if (row["role"] != "assistant" || row["hidden"] == true) continue
-            val text = partsText(row["parts"])
-            if (text.isEmpty()) continue
-            body = text
-            isStreaming = row["pending"] == true
-            break
+        val last = messages.lastOrNull() as? Map<*, *>
+        if (last == null) {
+            latestAssistantText = ""
+            streaming = false
+            failed = false
+            interrupted = false
+            return
         }
-        latestAssistantText = capText(body.trim(), BODY_MAX)
-        streaming = isStreaming
+        failed = when (val error = last["error"]) {
+            is String -> error.isNotBlank()
+            is Boolean -> error
+            else -> false
+        }
+        interrupted = last["interrupted"] == true && last["continued"] != true
+        val visibleAssistant = last["role"] == "assistant" && last["hidden"] != true
+        val body = if (visibleAssistant) partsText(last["parts"]).trim() else ""
+        latestAssistantText = capText(body, BODY_MAX)
+        streaming = visibleAssistant && last["pending"] == true && body.isNotEmpty()
     }
 
     private fun partsText(raw: Any?): String {

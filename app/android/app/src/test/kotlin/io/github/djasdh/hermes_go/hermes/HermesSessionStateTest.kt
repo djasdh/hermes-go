@@ -14,6 +14,9 @@ class HermesSessionStateTest {
         role: String = "assistant",
         pending: Boolean? = null,
         hidden: Boolean? = null,
+        error: String? = null,
+        interrupted: Boolean? = null,
+        continued: Boolean? = null,
         parts: List<Map<String, Any?>>? = null,
     ): Map<String, Any?> = buildMap {
         put("id", id)
@@ -21,6 +24,9 @@ class HermesSessionStateTest {
         put("parts", parts ?: listOfNotNull(text?.let { mapOf("type" to "text", "text" to it) }))
         if (pending != null) put("pending", pending)
         if (hidden != null) put("hidden", hidden)
+        if (error != null) put("error", error)
+        if (interrupted != null) put("interrupted", interrupted)
+        if (continued != null) put("continued", continued)
     }
 
     private fun approvalPrompt(
@@ -28,16 +34,51 @@ class HermesSessionStateTest {
         requestId: String? = null,
         generation: Long? = 3L,
         choices: List<String> = listOf("once", "deny"),
-    ): Map<String, Any?> = mapOf(
+        session: String = "chat",
+        extra: Map<String, Any?> = emptyMap(),
+    ): Map<String, Any?> = linkedMapOf(
         "kind" to "approval",
         "approvalKind" to "approval",
         "prompt_id" to promptId,
         "requestId" to requestId,
         "execution_generation" to generation,
+        "session_id" to session,
         "choices" to choices,
-        "session_id" to "chat",
+        "needsReview" to false,
+        "freeForm" to false,
+        "multiSelect" to false,
+        "questions" to emptyList<Any?>(),
         "command" to "rm -rf secret",
         "description" to "secret description",
+    ) + extra
+
+    private fun clarifyPrompt(
+        promptId: String = "c1",
+        requestId: String? = null,
+        generation: Long? = 3L,
+        session: String = "chat",
+        questions: List<Map<String, Any?>> = listOf(
+            mapOf(
+                "qid" to "q1",
+                "question" to "环境？",
+                "choices" to listOf("A", "B"),
+                "freeForm" to false,
+                "multiSelect" to false,
+            ),
+        ),
+        choices: List<String> = listOf("A", "B"),
+    ): Map<String, Any?> = linkedMapOf(
+        "kind" to "clarify",
+        "approvalKind" to null,
+        "prompt_id" to promptId,
+        "requestId" to requestId,
+        "execution_generation" to generation,
+        "session_id" to session,
+        "choices" to choices,
+        "needsReview" to false,
+        "freeForm" to choices.isEmpty(),
+        "multiSelect" to false,
+        "questions" to questions,
     )
 
     @Test
@@ -72,7 +113,6 @@ class HermesSessionStateTest {
         assertNull(state.toolPercent)
         assertEquals("new fourth", state.latestAssistantText)
 
-        // start 不含：start=0 丢掉旧前缀；start 大于旧长度时保留全部旧消息。
         state.applyPatch(emptyMap(), messageStart = 0, messageTail = listOf(textMessage("x", "only")))
         assertEquals("only", state.latestAssistantText)
         state.applyPatch(emptyMap(), messageStart = 99, messageTail = listOf(textMessage("y", "appended")))
@@ -80,7 +120,7 @@ class HermesSessionStateTest {
     }
 
     @Test
-    fun bodyComesFromLatestVisibleAssistantPartsWithoutReasoningToolSecretsOrLocalConcat() {
+    fun bodyAndToolProgressUseOnlyTheLastOfficialMessage() {
         val state = HermesSessionState("default", "chat")
         state.replace(
             mapOf(
@@ -136,25 +176,63 @@ class HermesSessionStateTest {
     }
 
     @Test
-    fun promptProjectionIsParsedStrictlyAndPreservesRawNodeShape() {
+    fun errorAndInterruptedComeFromLastMessageAndNeverPreviousTurn() {
         val state = HermesSessionState("default", "chat")
-        val rawApproval = approvalPrompt()
-        val rawClarify = mapOf(
-            "kind" to "clarify",
-            "approvalKind" to null,
-            "prompt_id" to "c1",
-            "requestId" to "srv-1",
-            "execution_generation" to null,
-            "choices" to listOf("A", "B"),
-            "session_id" to "chat",
-            "questions" to listOf(
-                mapOf("qid" to "q1", "question" to "环境？", "choices" to listOf("A", "B"), "multi_select" to false),
+        state.replace(
+            mapOf(
+                "busy" to true,
+                "status" to "error",
+                "phase" to "failed",
+                "interrupted" to true,
+                "error" to "state-level-must-be-ignored",
+                "messages" to listOf(
+                    textMessage("old", "上一轮结果", error = "old error", interrupted = true),
+                    textMessage("user-2", "新问题", role = "user"),
+                ),
             ),
         )
+        // 最后一条不是 assistant：不能捞回上一轮正文，也不能继承上一轮 error/interrupted 或 state.status。
+        assertEquals("", state.latestAssistantText)
+        assertFalse(state.failed)
+        assertFalse(state.interrupted)
+        assertFalse(state.streaming)
+
+        state.replace(
+            mapOf(
+                "busy" to false,
+                "messages" to listOf(
+                    textMessage("old", "上一轮结果"),
+                    textMessage("current", "本轮部分", pending = false, error = "boom", interrupted = true),
+                ),
+            ),
+        )
+        assertEquals("本轮部分", state.latestAssistantText)
+        assertTrue(state.failed)
+        assertTrue(state.interrupted)
+        assertFalse(state.streaming)
+
+        state.replace(
+            mapOf(
+                "busy" to false,
+                "messages" to listOf(
+                    textMessage("continued", "继续后的回复", interrupted = true, continued = true),
+                ),
+            ),
+        )
+        assertFalse(state.interrupted)
+    }
+
+    @Test
+    fun promptProjectionIsParsedStrictlyAndPreservesIdentityWhenUnchanged() {
+        val state = HermesSessionState("default", "chat")
+        val rawApproval = approvalPrompt()
+        val rawClarify = clarifyPrompt()
         val malformed = listOf(
-            rawApproval - "kind",
+            rawApproval - "needsReview",
             rawApproval + mapOf("prompt_id" to 123),
             rawClarify + mapOf("requestId" to ""),
+            rawClarify + mapOf("questions" to emptyList<Any?>()),
+            approvalPrompt(promptId = "other-session", session = "other"),
         )
         state.replace(
             mapOf(
@@ -164,20 +242,16 @@ class HermesSessionStateTest {
         )
         assertEquals(2, state.interactions.size)
         assertEquals(listOf("p1", "c1"), state.interactions.map { it.promptId })
-        assertEquals(listOf(rawApproval, rawClarify), state.rawPrompts)
         assertEquals("approval", state.prompt?.kind)
         assertEquals(3L, state.prompt?.generation)
         val processed = state.prompt
-        val rawProcessed = state.rawPrompts
 
-        // 未改动的 prompts 保留同一交互对象，避免无关流式 patch 让通知动作票据抖动。
+        // 未改动的 prompts 保留同一交互对象，避免无关上行 patch 让通知动作票据抖动。
         state.applyPatch(mapOf("busy" to true))
         assertSame(processed, state.prompt)
-        assertEquals(rawProcessed, state.rawPrompts)
 
         state.applyPatch(mapOf("prompts" to emptyList<Any?>()))
         assertTrue(state.interactions.isEmpty())
-        assertTrue(state.rawPrompts.isEmpty())
     }
 
     @Test
@@ -189,9 +263,7 @@ class HermesSessionStateTest {
                 "executionGeneration" to 9,
                 "turnStartedAt" to 1234,
                 "title" to "工作",
-                "error" to "boom",
-                "interrupted" to true,
-                "messages" to listOf(textMessage("a", "partial")),
+                "messages" to listOf(textMessage("a", "partial", error = "boom", interrupted = true)),
                 "prompts" to listOf(approvalPrompt()),
             ),
         )
@@ -214,7 +286,7 @@ class HermesSessionStateTest {
         state.reset()
         assertFalse(state.busy)
         assertEquals("", state.latestAssistantText)
-        assertTrue(state.rawPrompts.isEmpty())
+        assertTrue(state.interactions.isEmpty())
         assertEquals(-1L, state.version)
     }
 

@@ -23,7 +23,6 @@ import java.util.concurrent.Executors
 internal class HermesNotifications(
     private val context: Context,
     private val call: (String, Fields, (Result<Any?>) -> Unit) -> Unit,
-    private val publish: (Fields) -> Unit,
 ) {
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val renderer = LiveNotification(context)
@@ -36,7 +35,6 @@ internal class HermesNotifications(
     private var last: Fields? = null
     private val inFlight = mutableSetOf<HermesInteraction>()
     private val resyncing = mutableSetOf<Pair<String, String>>()
-    private val publishedPrompts = mutableMapOf<String, List<Map<String, Any?>>>()
     private var binding: Binding? = null
     private var offline = false
     private var lifecycle = 0
@@ -68,7 +66,6 @@ internal class HermesNotifications(
         inFlight.clear()
         resyncing.clear()
         state.reset()
-        publishClearedPrompts()
         manager.cancel(ID)
     }
 
@@ -76,6 +73,19 @@ internal class HermesNotifications(
         when (name) {
             "connection.state" -> when (data["state"]) {
                 "connected" -> {
+                    val previous = state.connectionEpoch
+                    if (!state.bindConnectionEpoch(data["epoch"])) {
+                        disconnect()
+                        return
+                    }
+                    if (previous != null && previous != state.connectionEpoch) {
+                        lifecycle++
+                        binding = null
+                        last = null
+                        inFlight.clear()
+                        resyncing.clear()
+                        manager.cancel(ID)
+                    }
                     offline = false
                     schedule()
                 }
@@ -84,20 +94,9 @@ internal class HermesNotifications(
             "desktop.changed" -> {
                 if (offline) return
                 when (val change = state.applyChanged(data)) {
-                    is StateChange.Applied -> {
-                        syncPromptPublication(change.sessionId)
-                        schedule()
-                    }
+                    is StateChange.Applied -> schedule()
                     is StateChange.NeedState -> requestState(change.sessionId, change.profile)
                     StateChange.Ignored -> Unit
-                }
-            }
-            "desktop.state" -> {
-                if (offline) return
-                if (state.applyState(data)) {
-                    val id = data["session_id"] as? String
-                    if (id != null) syncPromptPublication(id)
-                    schedule()
                 }
             }
         }
@@ -111,7 +110,6 @@ internal class HermesNotifications(
         inFlight.clear()
         resyncing.clear()
         state.reset()
-        publishClearedPrompts()
         manager.cancel(ID)
     }
 
@@ -124,37 +122,9 @@ internal class HermesNotifications(
         call("desktop.state", mapOf("session_id" to sessionId, "profile" to profile)) { outcome ->
             if (lifecycle != token || offline) return@call
             resyncing.remove(key)
-            val snapshot = outcome.getOrNull().fields()
-            if (state.applyState(snapshot)) publishPromptsForSnapshot(sessionId)
+            state.applyState(outcome.getOrNull().fields())
             schedule()
         }
-    }
-
-    private fun publishPromptsForSnapshot(sessionId: String) {
-        syncPromptPublication(sessionId)
-    }
-
-    private fun syncPromptPublication(sessionId: String) {
-        val prompts = state.rawPrompts(sessionId)
-        if (publishedPrompts[sessionId] == prompts) return
-        if (prompts.isEmpty()) publishedPrompts.remove(sessionId) else publishedPrompts[sessionId] = prompts
-        publish(promptEvent(sessionId))
-    }
-
-    private fun publishClearedPrompts() {
-        val ids = publishedPrompts.keys.toList()
-        publishedPrompts.clear()
-        ids.forEach { publish(promptEvent(it)) }
-    }
-
-    fun promptEvent(id: String): Fields {
-        val prompts = state.rawPrompts(id)
-        return mapOf(
-            "type" to "interaction",
-            "session_id" to id,
-            "prompt" to prompts.firstOrNull(),
-            "prompts" to prompts,
-        )
     }
 
     private fun schedule() {
@@ -245,13 +215,6 @@ internal class HermesNotifications(
         val command = state.respond(id, text) ?: return
         binding = null
         send(ticket.prompt, command) {}
-    }
-
-    fun answer(args: Fields, done: (Boolean) -> Unit) {
-        if (offline) return done(false)
-        val invocation = state.answerCall(args) ?: return done(false)
-        if ((invocation.profile to invocation.sessionId) in resyncing) return done(false)
-        send(invocation.prompt, invocation.call, done)
     }
 
     private fun send(p: HermesInteraction?, command: BridgeCall, done: (Boolean) -> Unit) {

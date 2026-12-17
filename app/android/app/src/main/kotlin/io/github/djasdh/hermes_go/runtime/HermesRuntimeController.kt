@@ -66,7 +66,7 @@ class HermesRuntimeController private constructor(private val app: Context) {
     @Volatile private var process: HermesBridgeProcess? = null
     @Volatile private var phoneEndpoint: HermesPhoneEndpoint? = null
     internal val notifications by lazy {
-        HermesNotifications(app, { method, args, done -> call(method, HermesJson.fromMap(args), done) }, ::emit)
+        HermesNotifications(app, { method, args, done -> call(method, HermesJson.fromMap(args), done) })
     }
 
     private var focusSession: String? = null

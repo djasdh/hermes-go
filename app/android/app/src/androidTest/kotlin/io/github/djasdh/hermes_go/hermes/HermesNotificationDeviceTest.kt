@@ -26,12 +26,11 @@ import kotlin.random.Random
 /** 仅模拟 Bridge 对端；通知、系统 PendingIntent、广播及内联输入都走 Android 真实实现。 */
 @Suppress("DEPRECATION")
 class HermesNotificationDeviceTest : InstrumentationTestCase() {
+    private val epoch = "11111111-1111-4111-8111-111111111111"
     private val app get() = instrumentation.targetContext
     private val manager get() = app.getSystemService(NotificationManager::class.java)
     private val calls = LinkedBlockingQueue<BridgeCall>()
     private var version = 0L
-    private var deferredAnswer: ((Result<Any?>) -> Unit)? = null
-    private var deferAnswer = false
     private var stateSnapshot: Fields? = null
     private lateinit var host: HermesNotifications
 
@@ -40,24 +39,23 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
         assertTrue("需要模拟器授予通知权限", manager.areNotificationsEnabled())
         manager.createNotificationChannel(NotificationChannel("hermes_runtime", "Hermes 本机运行时", NotificationManager.IMPORTANCE_LOW))
         version = 0L
-        deferredAnswer = null
-        deferAnswer = false
         stateSnapshot = null
         calls.clear()
         instrumentation.runOnMainSync {
             host = HermesNotifications(app, { method, args, done ->
                 calls.add(method to args)
                 when (method) {
-                    "desktop.answer" -> if (deferAnswer) deferredAnswer = done else done(Result.success(true))
+                    "desktop.answer" -> done(Result.success(true))
                     "desktop.state" -> done(Result.success(stateSnapshot ?: mapOf(
-                        "epoch" to "epoch", "profile" to "default", "session_id" to "chat",
+                        "epoch" to epoch, "profile" to "default", "session_id" to "chat",
                         "stored_session_id" to null, "version" to version,
                         "state" to mapOf("busy" to false, "messages" to emptyList<Any?>()),
                     )))
                     else -> done(Result.success(mapOf("ok" to true)))
                 }
-            }, {})
+            })
             host.start()
+            host.bridge("connection.state", mapOf("state" to "connected", "epoch" to epoch))
         }
     }
 
@@ -75,7 +73,7 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
         patch: Fields = emptyMap(),
         session: String = "chat",
         profile: String = "default",
-        epoch: String = "epoch",
+        epoch: String = this.epoch,
         messageStart: Long? = null,
         messageTail: List<Any?>? = null,
     ): Fields {
@@ -101,7 +99,7 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
         patch: Fields = emptyMap(),
         session: String = "chat",
         profile: String = "default",
-        epoch: String = "epoch",
+        epoch: String = this.epoch,
         messageStart: Long? = null,
         messageTail: List<Any?>? = null,
     ) {
@@ -126,6 +124,7 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
         generation: Long? = 3L,
         choices: List<String> = listOf("once", "deny"),
         approvalKind: Any? = if (requestId == null) "approval" else null,
+        needsReview: Boolean = choices.any { it != "once" && it != "deny" },
         session: String = "chat",
         description: String = "访问示例目录",
     ): Map<String, Any?> = linkedMapOf(
@@ -136,6 +135,10 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
         "execution_generation" to generation,
         "choices" to choices,
         "session_id" to session,
+        "needsReview" to needsReview,
+        "freeForm" to false,
+        "multiSelect" to false,
+        "questions" to emptyList<Any?>(),
         "description" to description,
     )
 
@@ -146,19 +149,33 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
         question: String? = "查询哪个城市？",
         choices: List<String> = emptyList(),
         questions: List<Map<String, Any?>>? = null,
+        freeForm: Boolean = choices.isEmpty(),
+        needsReview: Boolean = (questions?.size ?: 1) > 1,
+        multiSelect: Boolean = false,
         session: String = "chat",
-    ): Map<String, Any?> = linkedMapOf<String, Any?>(
-        "kind" to "clarify",
-        "approvalKind" to null,
-        "prompt_id" to promptId,
-        "requestId" to requestId,
-        "execution_generation" to generation,
-        "choices" to choices,
-        "session_id" to session,
-        "question" to (question ?: ""),
-        "multi_select" to false,
-    ).apply {
-        if (questions != null) put("questions", questions)
+    ): Map<String, Any?> {
+        val questionMaps = questions ?: listOf(
+            linkedMapOf(
+                "qid" to promptId,
+                "question" to (question ?: ""),
+                "choices" to choices,
+                "freeForm" to freeForm,
+                "multiSelect" to multiSelect,
+            ),
+        )
+        return linkedMapOf(
+            "kind" to "clarify",
+            "approvalKind" to null,
+            "prompt_id" to promptId,
+            "requestId" to requestId,
+            "execution_generation" to generation,
+            "choices" to choices,
+            "session_id" to session,
+            "needsReview" to needsReview,
+            "freeForm" to freeForm,
+            "multiSelect" to multiSelect,
+            "questions" to questionMaps,
+        )
     }
 
     private fun posted(marker: String, field: String = Notification.EXTRA_TEXT): Notification {
@@ -219,7 +236,7 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
         assertEquals("p1", params["prompt_id"])
         assertEquals(3L, (params["execution_generation"] as Number).toLong())
         assertEquals("default", params["profile"])
-        assertEquals("epoch", params["epoch"])
+        assertEquals(epoch, params["epoch"])
 
         emitChanged(patch = mapOf("prompts" to listOf(clarifyPrompt("p2"))))
         val prompt = posted("查询哪个城市")
@@ -232,7 +249,7 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
         assertEquals("杭州", answer.second["answer"])
         assertEquals("p2", answer.second["prompt_id"])
         assertEquals("default", answer.second["profile"])
-        assertEquals("epoch", answer.second["epoch"])
+        assertEquals(epoch, answer.second["epoch"])
 
         emitChanged(
             patch = mapOf("busy" to false, "prompts" to emptyList<Any?>()),
@@ -268,10 +285,10 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
         assertEquals("deny", response.second["answer"])
         assertEquals("gateway-6", response.second["prompt_id"])
         assertEquals("default", response.second["profile"])
-        assertEquals("epoch", response.second["epoch"])
+        assertEquals(epoch, response.second["epoch"])
     }
 
-    fun testBatchReviewUsesOriginalQuestionIdsAndSingleReceipt() {
+    fun testComplexBatchReviewOnlyOffersOpenToApp() {
         emitChanged(
             patch = mapOf(
                 "busy" to true,
@@ -282,46 +299,38 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
                         requestId = "batch",
                         generation = null,
                         question = null,
+                        choices = emptyList(),
                         questions = listOf(
-                            mapOf("qid" to "a", "question" to "选择区域", "choices" to listOf("北京", "上海"), "multi_select" to true),
-                            mapOf("qid" to "b", "question" to "备注"),
+                            mapOf(
+                                "qid" to "a",
+                                "question" to "选择区域",
+                                "choices" to listOf("北京", "上海"),
+                                "freeForm" to false,
+                                "multiSelect" to true,
+                            ),
+                            mapOf(
+                                "qid" to "b",
+                                "question" to "备注",
+                                "choices" to emptyList<String>(),
+                                "freeForm" to true,
+                                "multiSelect" to false,
+                            ),
                         ),
+                        needsReview = true,
                     ),
                 ),
             ),
         )
         val review = posted("选择区域")
         assertEquals(listOf("查看问题"), review.actions.map { it.title.toString() })
-        val answers = mapOf("a" to "[\"上海\",\"北京\"]", "b" to "仅工作日")
-        var delivered = false
-        var duplicate = true
-        deferAnswer = true
-        instrumentation.runOnMainSync {
-            val args = host.promptEvent("chat")["prompt"].fields() + mapOf("answer" to answers["a"], "answers" to answers)
-            host.answer(args) { delivered = it }
-            host.answer(args) { duplicate = it }
-            val pending = requireNotNull(deferredAnswer)
-            deferredAnswer = null
-            deferAnswer = false
-            pending(Result.success(true))
-        }
-        assertTrue(delivered)
-        assertFalse(duplicate)
-        val response = checkNotNull(calls.poll())
-        assertEquals("desktop.answer", response.first)
-        assertEquals("batch", response.second["requestId"])
-        assertEquals(answers, response.second["answers"])
-        assertEquals(answers["a"], response.second["answer"])
-        assertEquals("default", response.second["profile"])
-        assertEquals("epoch", response.second["epoch"])
         assertTrue(calls.isEmpty())
     }
 
     fun testMissedFrameRequestsDesktopStateSnapshot() {
         emitChanged(patch = mapOf("busy" to true, "executionGeneration" to 3L))
         posted("正在处理任务")
-        val snapshot = mapOf(
-            "epoch" to "epoch",
+        stateSnapshot = mapOf(
+            "epoch" to epoch,
             "profile" to "default",
             "session_id" to "chat",
             "stored_session_id" to null,
@@ -332,20 +341,11 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
                 "messages" to listOf(assistant("快照恢复完成", pending = false)),
             ),
         )
-        stateSnapshot = snapshot
-        val base = version
-        version = 8
-        val gapEvent = frame(
-            changed(
-                patch = mapOf("busy" to false),
-                messageStart = null,
-                messageTail = null,
-            ).toMutableMap().apply {
-                put("version", 9L)
-                put("baseVersion", 4L)
-            },
-        )
-        version = base + 1
+        val gap = changed(patch = mapOf("busy" to false)).toMutableMap().apply {
+            put("version", 9L)
+            put("baseVersion", 4L)
+        }
+        val gapEvent = frame(gap)
         instrumentation.runOnMainSync { host.bridge(gapEvent.name, gapEvent.data.fields()) }
         val call = checkNotNull(calls.poll(5, TimeUnit.SECONDS))
         assertEquals("desktop.state", call.first)
@@ -353,12 +353,23 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
         posted("快照恢复完成")
     }
 
+    fun testConnectionEpochGatesLateInitializationAndFullSnapshot() {
+        emitChanged(patch = mapOf("busy" to true, "executionGeneration" to 3L))
+        posted("正在处理任务")
+        // 旧/其他连接 epoch 的初始化帧直接忽略。
+        version = 0L
+        val late = changed(patch = mapOf("busy" to false), epoch = "22222222-2222-4222-8222-222222222222")
+        val lateEvent = frame(late)
+        instrumentation.runOnMainSync { host.bridge(lateEvent.name, lateEvent.data.fields()) }
+        posted("正在处理任务")
+    }
+
     fun testPhoneStateAndReplayDoNotLeakAnotherSession() {
         val coordinator = HermesCoordinator()
-        coordinator.bridge(
-            "desktop.changed",
+        assertTrue(coordinator.bindConnectionEpoch(epoch))
+        coordinator.applyChanged(
             mapOf(
-                "epoch" to "epoch", "profile" to "default", "session_id" to "chat",
+                "epoch" to epoch, "profile" to "default", "session_id" to "chat",
                 "stored_session_id" to null, "version" to 1, "baseVersion" to 0,
                 "patch" to mapOf("busy" to true, "executionGeneration" to 7L),
             ),
@@ -427,7 +438,7 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
             messageStart: Long? = null,
             messageTail: List<Any?>? = null,
         ): Fields = linkedMapOf<String, Any?>(
-            "epoch" to "epoch",
+            "epoch" to epoch,
             "profile" to "default",
             "session_id" to "s",
             "stored_session_id" to null,
@@ -487,8 +498,8 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
                     ))
                 }
                 coordinator.reset()
-                coordinator.bridge(
-                    "desktop.changed",
+                assertTrue(coordinator.bindConnectionEpoch(epoch))
+                coordinator.applyChanged(
                     frameMap(
                         mapOf("busy" to true, "executionGeneration" to index.toLong()),
                         messageStart = 0L,
@@ -498,12 +509,8 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
                 val next = LinkedHashMap(frameMap(patch, messageStart, messageTail))
                 next["version"] = 2L
                 next["baseVersion"] = 1L
-                coordinator.bridge("desktop.changed", next)
-                val n = renderer.build(checkNotNull(coordinator.card ?: coordinator.let {
-                    coordinator.reset()
-                    coordinator.bridge("desktop.changed", frameMap(patch, messageStart, messageTail))
-                    checkNotNull(coordinator.card)
-                }), pending, { _, _ -> pending }, pending)
+                coordinator.applyChanged(next)
+                val n = renderer.build(checkNotNull(coordinator.card), pending, { _, _ -> pending }, pending)
                 val parcel = Parcel.obtain()
                 try {
                     n.writeToParcel(parcel, 0)
