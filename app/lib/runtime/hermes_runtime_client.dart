@@ -36,6 +36,7 @@ class HermesRuntimeStatus {
     this.canonical,
     this.profileId,
     this.instanceId,
+    this.epoch,
     this.error,
     this.errorCode,
     this.installProgress,
@@ -52,6 +53,9 @@ class HermesRuntimeStatus {
   final bool? canonical;
   final String? profileId;
   final String? instanceId;
+
+  /// Bridge connection epoch; late frames from another epoch are ignored.
+  final String? epoch;
   final String? error;
 
   /// Stable machine-readable failure code such as `RUNTIME_INSTALL_FAILED`.
@@ -81,6 +85,7 @@ class HermesRuntimeStatus {
       canonical: flag(map['canonical']),
       profileId: text(map['profileId']),
       instanceId: text(map['instanceId']),
+      epoch: text(map['epoch']),
       error: text(map['error']),
       errorCode: text(map['errorCode']),
       installProgress: number(map['installProgress']),
@@ -111,11 +116,12 @@ class HermesRuntimeClient {
   static const MethodChannel _methods = MethodChannel('hermes/runtime');
   static const EventChannel _events = EventChannel('hermes/runtime/events');
 
-  Future<bool> respondInteraction(Map<String, Object?> response) async =>
-      await _methods.invokeMethod<bool>('respondInteraction', response) ?? false;
-
-  Future<Map<Object?, Object?>> pendingInteraction(String sessionId) async =>
-      await _methods.invokeMapMethod<Object?, Object?>('pendingInteraction', sessionId) ?? const {};
+  /// Answers a Desktop interaction through the Node Bridge and returns whether
+  /// it was delivered.
+  Future<bool> desktopAnswer(Map<String, Object?> args) async {
+    final value = await bridgeCall('desktop.answer', args);
+    return value == true;
+  }
 
   Future<HermesRuntimeStatus> status() async {
     try {
@@ -182,7 +188,7 @@ class HermesRuntimeClient {
     }
   }
 
-  /// Calls a Node Bridge method (`connect`, `gateway.request`, `gateway.respond`, …).
+  /// Calls a Node Bridge method (`connect`, `desktop.request`, `desktop.respond`, `desktop.state`, `desktop.answer`, …).
   Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
     try {
       return await _methods.invokeMethod<Object?>('bridgeCall', {'method': method, 'params': ?params});
@@ -222,8 +228,11 @@ class HermesRuntimeClient {
     }
   }
 
-  Stream<Map<Object?, Object?>> get events => _events
+  // 同名 EventChannel 只有一个原生消息处理器，聊天页和运行时面板必须共享广播流。
+  static final Stream<Map<Object?, Object?>> _broadcast = _events
       .receiveBroadcastStream()
       .where((event) => event is Map)
       .map((event) => (event as Map).cast<Object?, Object?>());
+
+  Stream<Map<Object?, Object?>> get events => _broadcast;
 }

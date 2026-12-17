@@ -1,0 +1,11 @@
+// Flutter 工具是独立的 included build，不继承 app 的插件仓库。
+beforeSettings { settings ->
+    def cache = System.getenv('HERMES_KOTLIN_MAVEN')
+    if (cache && settings.settingsDir.name == 'gradle' && settings.settingsDir.parentFile.name == 'flutter_tools') {
+        settings.pluginManagement.repositories {
+            maven { url = new File(cache).toURI() }
+            mavenCentral()
+            gradlePluginPortal()
+        }
+    }
+}

@@ -80,12 +80,12 @@ try {
   if (connect.type === 'error') throw new Error(`connect failed: ${JSON.stringify(connect.error)}`)
   console.log(`connected canonical=${connect.result.canonical} profile=${connect.result.profileId ?? ''} instance=${connect.result.instanceId ?? ''}`)
 
-  send({ type: 'call', id: 'describe', method: 'gateway.request', params: { method: 'runtime.describe', params: {} } })
+  send({ type: 'call', id: 'describe', method: 'desktop.request', params: { method: 'runtime.describe', params: {} } })
   const describe = await waitFor((m) => m.id === 'describe', 'runtime.describe')
   if (describe.type === 'error') throw new Error(`runtime.describe failed: ${JSON.stringify(describe.error)}`)
   console.log(`runtime.describe sources=${(describe.result.session_create?.sources ?? []).join(',')} capabilities=${(describe.result.capabilities ?? []).length}`)
 
-  send({ type: 'call', id: 'list', method: 'gateway.request', params: { method: 'session.list', params: {} } })
+  send({ type: 'call', id: 'list', method: 'desktop.request', params: { method: 'session.list', params: {} } })
   const list = await waitFor((m) => m.id === 'list', 'session.list')
   if (list.type === 'error') throw new Error(`session.list failed: ${JSON.stringify(list.error)}`)
   console.log(`session.list sessions=${Array.isArray(list.result?.sessions) ? list.result.sessions.length : 'n/a'}`)

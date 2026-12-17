@@ -3,6 +3,7 @@
     "target": "ES2023",
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "paths": { "nanostores": ["./node_modules/nanostores/index.js"] },
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,

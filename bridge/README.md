@@ -1,275 +1,66 @@
-# Hermes Go Headless Runtime Host
+# Hermes Go 无界面 Desktop 宿主
 
-`HeadlessRuntimeHost` 通过 JSON Lines 标准输入输出为 Kotlin 和 Flutter 提供 Hermes 接口。
-宿主复用官方 `@hermes/shared` 的 `GatewayClient`、协议转换和重连逻辑，并在同一条连接上运行
-`DesktopCore`，复用 `apps/desktop` 中可在 Node.js 独立运行的模块。
-宿主可在桌面环境或 Android PRoot 中运行，无需 Electron、Chromium、React、浏览器全局对象或渲染层状态库。
+Android 在 PRoot 内运行 `node /opt/hermes-go/bridge/bridge.cjs`。Node 通过官方 `GatewayClient` 连接 Hermes Agent，维护会话、消息、队列、审批和恢复状态。Flutter 渲染聊天、收集输入；Kotlin 负责进程、后台服务、通知、锁屏动作和手机控制。二者订阅同一份 Desktop 状态。
 
-## 无界面 Desktop 核心
+## 构建与验证
 
-`desktop.request` 在同一条 canonical 连接上使用官方 `CanonicalDesktopProtocol`。参数外壳和 `gateway.request` 一致；后者保留原 RPC 形状，已有 Android 调用发出的创建与恢复快照也会同步到 Desktop 核心。以下示例中的 `s` 替换为恢复或创建返回的 `session_id`：
+```sh
+cd bridge
+npm ci
+npm run typecheck
+npm test
+node scripts/smoke-local.mjs --hermes-bin /path/to/hermes
+python3 scripts/smoke-turn.py --hermes-bin /path/to/hermes
+```
+
+Node 版本、协议、上游提交及宿主能力见 [runtime.json](runtime.json)。`npm test` 先打包 `dist/bridge.cjs`，再重放冻结样本，运行 WebSocket 和 JSON Lines 子进程测试。冒烟命令连接本机真实 Gateway，执行 `runtime.describe` 和 `session.list`。打包后按照 [Android Runtime 构建说明](../runtime/hermes/README.md) 生成 rootfs。纯 JS 变化也会改变 Runtime 版本。
+
+`smoke-turn.py` 使用隔离的临时 HOME 和本地 HTTP 合成模型，在真实 Hermes Agent 1.0.4 上验证提交、澄清工具、回执、持久历史和重连。CLI 必须遵循传入的 `HERMES_HOME`。脚本打印测试目录供检查；该 Gateway 空闲退出后可清理目录。
+
+`HeadlessRuntimeHost` 由 `src/headless-runtime.ts` 导出。构建时生成 `dist/bridge.meta.json`，记录宿主、官方模块、构建配置和产物的摘要。APK 构建会先运行 `tooling/prepare_runtime.py` 重新打包 Bridge，再根据构建记录判断是否可以复用 rootfs。
+
+## JSON Lines v2
+
+stdin、stdout 每行一个 UTF-8 JSON 对象；诊断输出走 stderr。启动首帧为 `bridge.ready`，包含 `protocolVersion`、`version`、`capabilities`、`pid`、`node`。请求 `id` 为字符串或数字，结果按 `id` 关联。依赖上一个结果时，等它返回再发送下一项。
 
 ```jsonl
-{"type":"call","id":"1","method":"desktop.request","params":{"method":"session.resume","params":{"session_id":"s"}}}
-{"type":"call","id":"2","method":"desktop.request","params":{"method":"session.title","params":{"session_id":"s","title":"新标题"}}}
+{"type":"call","id":"1","method":"connect","params":{"mode":"local","hermesBin":"hermes"}}
+{"type":"call","id":"2","method":"desktop.request","params":{"method":"session.resume","params":{"session_id":"s"}}}
+{"type":"call","id":"3","method":"desktop.request","params":{"method":"prompt.submit","params":{"session_id":"s","text":"你好"}}}
+{"type":"call","id":"4","method":"desktop.state","params":{"session_id":"s"}}
+{"type":"call","id":"5","method":"desktop.unsubscribe","params":{"session_id":"s","consumer":"flutter"}}
 ```
 
-等前一条结果返回再发下一条。`session.title` 由 Desktop 转成带版本和请求 ID 的 `session.mutate`；若指定 `profile`，所有后续调用都应携带同一个值。`prompt.submit` 的 `submission_id` 由 shared 转为 `input_id`，与 Gateway 分配的 `admission_id` 区分。已有明确 wire 参数的请求继续走 `gateway.request`。
-
-- `gateway.event`：消息、工具及生命周期共用官方执行归属检查和流式分片去重。重叠片段仅发布新文本并修正 UTF-16 起点。每个连接缓存至多 256 组 Profile/会话的流式状态。
-- `session.resume` / `session.activate`：有明确会话 ID 时，按连接、Profile、会话和调用模式归并兼容的恢复请求。恢复期间每个键最多暂存 1024 帧或 1 MiB；先写出结果再发布未被快照覆盖的帧。失败释放暂存帧，过期快照返回 `STALE_SNAPSHOT`。断线清空连接状态，需要重新恢复。
-- 快照 `prompts` 和实时 `approval.request`、`clarify.request` 对应 canonical 交互，用 `desktop.request` 的 `approval.respond` / `clarify.respond`；真正的 `gateway.server_request` 仍用 `gateway.respond` 及传输层 `requestId`。Desktop 投影的 `open_requests` 还包含合成交互，不能将这些 ID 当作传输层请求回复。
-- `npm test` 构建 `bridge.cjs` 并校验[官方样本](../third_party/hermes-desktop/NOTICE.md)，再测试 WebSocket 和 JSON Lines 子进程。打包 Android 运行时前需重建 Bridge，见 [runtime/hermes](../runtime/hermes/README.md)。
-
-### 复用范围审计
-
-对锁定提交 `446e305f` 执行 `node scripts/audit-desktop.mjs /path/to/hermes-agent/apps/desktop/src --graph`。输出含文件级运行时依赖、外部包、动态导入及浏览器/JSX 标记。省略 `--graph` 只列候选和统计：
-
-| 目录 | TS/TSX 模块 | 直接命中 | 仅传递命中 | 复用候选 |
-| --- | ---: | ---: | ---: | ---: |
-| `store` | 345 | 258 | 66 | 21 |
-| `lib` | 377 | 144 | 59 | 174 |
-
-分析排除测试、声明、类型导入；把 `node:` 和同版 `@hermes/shared` 视为可用。标记是保守的静态筛选，不能证明模块可独立执行。比如 `store/session.ts` 依赖 `nanostores`、窗口与浏览器存储；`single-flight-resume.ts` 间接引入 `api/client.ts`，通过显式连接参数移除该依赖。当前复用会话协议、恢复合并、执行归属与分片算法；完整历史缓存、持久化和 UI 仍由宿主或后续模块承担。
-
-## Layout
-
-```text
-bridge/
-├── src/
-│   ├── main.ts       stdin/stdout entry, stderr diagnostics, bridge.ready
-│   ├── bridge.ts     HeadlessRuntimeHost implementation (legacy export retained)
-│   ├── headless-runtime.ts canonical headless host entrypoint
-│   ├── desktop-core.ts     连接级事件路由、恢复屏障和快照同步
-│   ├── desktop-session.ts  官方 Desktop 协议适配和并发恢复合并
-│   ├── desktop-stream.ts   执行归属、回放水位和流式分片去重
-│   ├── gateway-attach.ts canonical attach seam
-│   ├── attach.ts     attach grants: LocalCliAttachProvider + DirectAttachProvider
-│   ├── runtime-manifest.ts runtime provenance and capabilities
-│   ├── official.ts   single import point for vendored @hermes/shared
-│   ├── websocket.ts  ws-backed DOM-compatible WebSocket (compression disabled)
-│   └── protocol.ts   wire types, BridgeError, error mapping
-├── test/             node:test suites with an in-process fake Hermes Gateway
-├── scripts/build.mjs esbuild bundle -> dist/bridge.cjs
-└── package.json
-```
-
-Built artifact: `dist/bridge.cjs` (single CJS file, runtime deps bundled).
-In the Android PRoot runtime it is intended to live at
-`/opt/hermes-go/bridge/bridge.cjs` and run as:
-
-```bash
-HERMES_HOME=/home/hermes/.hermes node /opt/hermes-go/bridge/bridge.cjs
-```
-
-The host exposes `runtime.describe` for diagnostics and runtime selection. Its
-response includes the Hermes source commit, vendored shared-client commit,
-Node version, and the capabilities declared in the host manifest.
-
-## Build & test
-
-```bash
-cd bridge
-npm install
-npm test          # builds dist/bridge.cjs, then runs node --test with tsx
-npm run build     # only bundles dist/bridge.cjs
-```
-
-Requires Node.js >= 24 (same major as the DSH Go PRoot runtime).
-
-`scripts/build.mjs` bundles the current `src/` into `dist/bridge.cjs` and writes
-`dist/bridge.meta.json` with the SHA-256 of `bridge/src` + `package.json` inputs
-and of the bundle itself. Both files are gitignored. `runtime/hermes/build_runtime.py`
-verifies this proof and refuses a stale or unverified bundle; the ARM64 APK
-preflight (`tooling/prepare_runtime.py`, called by `tooling/build-apk.sh` and the
-Gradle `prepareHeadlessRuntime` task) always rebuilds the bundle first, then
-regenerates `runtime/out` unless its build stamp proves it already matches the
-current bridge source, bundle, builder and lock files.
-
-`src/runtime-manifest.ts` (`HEADLESS_RUNTIME_MANIFEST`) is the single source of
-truth for `hostVersion`, upstream Hermes/shared commits, Node minimum major and
-capabilities; `bridge/package.json` must agree on version and `engines.node`.
-The runtime builder reads these directly in Python (without Node), so do not
-hand-copy them into the builder. `runtimeVersion` includes `-host<hostVersion>`
-so two host versions never share an installed runtime directory.
-
-## Protocol (JSON Lines on stdin/stdout)
-
-Rules:
-
-- One JSON object per line in each direction (UTF-8).
-- `stdout` carries **only** protocol messages; all logs go to `stderr`.
-- The first stdout line is always `bridge.ready`.
-- Calls are concurrent by `id`; wait for a call's `result`/`error` before
-  sending calls that depend on it (for example, wait for `connect` before
-  `gateway.request`).
-
-### Outbound (bridge → parent)
-
-```jsonc
-{"type":"event","event":"bridge.ready","data":{"protocolVersion":1,"runtime":"hermes-headless","pid":123,"node":"v24.x","version":"0.2.0"}}
-{"type":"result","id":"1","result":{...}}
-{"type":"error","id":"1","error":{"code":"...","message":"...","data":{...}}}
-{"type":"event","event":"connection.state","data":{"state":"connected","canonical":true,"profileId":"default","instanceId":"..."}}
-{"type":"event","event":"gateway.event","data":{ /* official GatewayEvent: {type, session_id, payload, ...} */ }}
-{"type":"event","event":"gateway.server_request","data":{"requestId":"srv-1","method":"approval.request","params":{...},"replayed":false}}
-```
-
-`connection.state` states: `idle`, `connecting`, `connected`, `reconnecting`,
-`disconnected`, `error`.
-
-### Inbound (parent → bridge)
-
-All inbound calls use `{"type":"call","id":<string|number>,"method":"...","params":{...}}`.
-
-| method | params | result |
-| --- | --- | --- |
-| `ping` | — | `{pong:true, protocolVersion:1, state, version, runtime}` |
-| `status` | — | `{state, connected, canonical, profileId, instanceId, pendingServerRequests, mode, runtime, runtimeVersion}` |
-| `runtime.describe` | — | 宿主清单及当前 Node 进程信息 |
-| `connect` | see below | `{connected:true, state:"connected", canonical, profileId?, instanceId?}` |
-| `disconnect` | — | `{state:"disconnected"}` |
-| `gateway.request` | `{method:string, params?:object, timeoutMs?:number}` | official GatewayClient result (canonical translation applied) |
-| `desktop.request` | `{method:string, params?:object, timeoutMs?:number}` | 通过官方 `CanonicalDesktopProtocol` 转换的结果 |
-| `gateway.respond` | `{requestId:string, result?:object}` or `{requestId:string, error:{code?:number, message:string}}` | `{delivered:true}` |
-| `logs` | `{limit?:number}` | `{lines:string[]}` (tail of GatewayClient diagnostics) |
-
-### `connect` params
-
-```jsonc
-// Local PRoot mode (default): runs `hermes gateway attach [--start|--recover] --json`
-{
-  "mode": "local",
-  "profile": "default",       // optional, passed as --profile
-  "hermesBin": "hermes",      // optional, defaults to $HERMES_BIN or "hermes"
-  "source": "gui",            // session.create policy label (default "gui")
-  "timeoutMs": 30000,
-  "startupTimeoutMs": 30000,
-  "requestTimeoutMs": 120000,
-  "clientName": "hermes-go",
-  "clientVersion": "0.1.0"
-}
-
-// Direct grant mode (tests, pre-authenticated URL, remote server)
-{
-  "mode": "direct",
-  "url": "ws://127.0.0.1:18642/api/ws",
-  "protocols": ["hermes-gateway-v1"],
-  "profileId": "default",
-  "instanceId": "hermes-go-bridge",
-  "timeoutMs": 5000
-}
-```
-
-For `direct` mode, omit `protocols` to offer the canonical
-`hermes-gateway-v1` subprotocol, or pass `[]` to dial **without** any
-subprotocol. Remote token gateways (`hermes webapp --host … --no-open` with
-`HERMES_DASHBOARD_SESSION_TOKEN`) accept the WebSocket without echoing a
-subprotocol; Node's `ws` rejects such a handshake with `Server sent
-no subprotocol` if one was offered, so remote connections use `protocols: []`
-and put the session token in the URL query (`…/api/ws?token=<token>`).
-
-`connect` resolves only after the official client reports `gateway.ready`
-(which on canonical gateways means the socket opened and `runtime.describe`
-succeeded). On reconnect, the official `GatewayClient` calls the attach
-provider again with `(start=false, recover=true)` so a fresh ticket is minted.
-
-### Error codes
-
-| code | meaning |
+| 方法 | 参数与返回 |
 | --- | --- |
-| `INVALID_JSON` / `INVALID_REQUEST` / `INVALID_PARAMS` | malformed bridge input |
-| `UNKNOWN_METHOD` | unknown bridge method |
-| `ALREADY_CONNECTING` / `ALREADY_CONNECTED` | lifecycle misuse; `disconnect` first |
-| `NOT_CONNECTED` | `gateway.request` before `connect` or after `disconnect` |
-| `CONNECT_FAILED` / `CONNECT_TIMEOUT` / `ATTACH_FAILED` / `ATTACH_TIMEOUT` | connect or `hermes gateway attach` failed |
-| `GATEWAY_RPC_ERROR` | Hermes gateway JSON-RPC error; `data.rpcCode` / `data.rpcData` carry details |
-| `UNKNOWN_SERVER_REQUEST` / `RESPONSE_NOT_DELIVERED` | `gateway.respond` for an unknown id, or transport unavailable |
-| `DISCONNECTED` / `BRIDGE_SHUTTING_DOWN` | connect aborted by `disconnect` / shutdown |
-| `INTERNAL_ERROR` | unexpected error |
+| `ping`、`status`、`logs` | 协议与进程版本、连接状态、诊断尾部（可设 `limit`）。 |
+| `runtime.describe` | 返回宿主清单及当前 Node 进程信息。查询 Gateway 能力时使用 `desktop.request` 包装的 `runtime.describe`。 |
+| `connect` | `local` 通过 `hermes gateway attach` 发现或启动本机 Gateway；`direct` 使用 `url` 和可选 `protocols`、`profileId`、`instanceId`。返回 `connected`、`canonical` 和本次连接的 `epoch`。 |
+| `disconnect` | 释放客户端连接，关闭本地历史票据进程。 |
+| `desktop.request` | `{method, params?, timeoutMs?, consumer?, display?, epoch?}`。会话创建、恢复、激活结果附带 `desktopState`；`session.detach` 释放该消费者。业务字段读取 `desktopState.state`。 |
+| `desktop.subscribe` | `{session_id, profile?, consumer?}`，获取共享 viewer 并返回当前完整快照。 |
+| `desktop.unsubscribe` | 同上。最后一个消费者释放才向 Gateway detach。忙碌或等待输入时由后台持有，直至结算。 |
+| `desktop.state` | `{session_id, profile?, epoch?}`，返回当前快照或 `null`，不会新建 viewer。 |
+| `desktop.history` | `{session_id, profile?, older?, limit?, epoch?}`，读取最新或更早一页，返回 `messages`、`pagination`、`tail`。更早页由 Node 合并到会话。 |
+| `desktop.pending` | `{session_id, profile?}`，读取未确认的提交。只允许用户明确用原身份、原内容重试。 |
+| `desktop.answer` | `{epoch, profile, session_id, kind, prompt_id, requestId, execution_generation, answer, answers?, reason?}`，返回布尔值。身份字段直接取自快照与 `state.prompts`。 |
+| `desktop.respond` | 真实 `desktop.server_request` 的传输层应答：`{requestId, epoch?, result}` 或 `{requestId, epoch?, error:{code?,message}}`。审批与澄清使用 `desktop.answer`，不能用合成 `open_requests` 的 ID 回传。 |
 
-## Interaction with Hermes Gateway
+`profile` 位于具体业务方法参数中，后续请求使用同一 Profile；消费者默认 `flutter`，临时读取必须用独立名称。`session.title`、`session.model` 等交给 `CanonicalDesktopProtocol`，`session.sidebar`（`pinned`）和 `session.delete` 由 shared 的 `createSessionMutationClient` 保留写入身份。`prompt.submit` 可省略 `submission_id`，由 Node 分配，传输层转为 `input_id`；`admission_id` 由服务端独立分配。
 
-```text
-Kotlin/Flutter ──stdin/stdout JSON Lines──> bridge/src/main.ts
-                                               │
-                                        HermesBridge (src/bridge.ts)
-                                               │  official GatewayClient
-                                               ▼
-                                 ws://127.0.0.1:<port>/api/ws
-                                 subprotocols: hermes-gateway-v1
-                                               │
-                                       Hermes Gateway (Python)
+## 快照、增量和恢复
+
+```jsonl
+{"type":"result","id":"4","result":{"epoch":"e","profile":"default","session_id":"s","stored_session_id":"s","version":1,"state":{"busy":true,"messages":[],"prompts":[],"queue":[]}}}
+{"type":"event","event":"desktop.changed","data":{"epoch":"e","profile":"default","session_id":"s","stored_session_id":"s","baseVersion":1,"version":2,"patch":{"busy":false},"messageStart":0,"messageTail":[{"role":"assistant","parts":[{"type":"text","text":"你好"}]}]}}
 ```
 
-- Official `GatewayClient` is constructed with `source: "gui"` and client
-  identity `{name: "hermes-go", version: "0.1.0"}` (overridable in `connect`).
-- Gateway→client requests (`approval.request`, `clarify.request`, …) are
-  buffered by the official channel and delivered as `gateway.server_request`.
-  The bridge holds the official `ServerRequest` object in a map keyed by
-  `requestId`; `gateway.respond` calls its `respond()` / `fail()` and returns
-  `{delivered:true}` only when the frame was actually written to the socket.
-- Reconnects, heartbeat and owner-recovery limits are owned by the official
-  client; the bridge only mirrors `connection.state` and re-emits events.
-- On `disconnect`/shutdown the bridge calls `GatewayClient.kill()` (detach
-  only; it never stops the Hermes Gateway owner process).
+- `connection.state` 的 `connected` 帧携带 UUID `epoch`。重拨时旧授权和版本失效，Node 按 stored ID 自动恢复已持有的订阅。恢复失败发 `desktop.recoveryFailed`。错误帧为 `{type:"error",id,error:{code,message,data?}}`，`STALE_CONNECTION` 要求重新取得当前连接的状态。
+- 每个 `(epoch, profile, session_id)` 的 `version` 严格递增。Node 淘汰会话缓存时保留最后发布的版本，重建时发送 `baseVersion=0` 的完整帧，版本继续递增。只有新连接才重置水位。
+- 同一作用域内忽略 `version` 小于或等于当前水位的帧。更新的完整帧直接替换状态；增量帧要求本地版本等于 `baseVersion`，否则读 `desktop.state` 补齐。`patch` 按顶层键替换；若带 `messageStart`，保留原消息列表此前的条目，余下部分整体换为 `messageTail`。流式更新通常合并 30 ms，终态与交互立即发布。
+- 历史冷恢复并发读取 REST 和 WS，比较持久行号；出现 HTTP 失败时可用 WS 存储行恢复。`state.historyTail.possiblyTruncated` 表示可读取更早页。`local` 使用 `hermes gateway tickets --serve` 签发一次性 `native-http` 票据；远端令牌模式使用 `protocols: []`、`…/api/ws?token=…`，REST 仅通过 `X-Hermes-Session-Token` 请求头发送令牌。
+- 待确认输入与运行中的消息尾部保存在 `$HOME/.hermes-go/desktop`，以服务端、Profile、会话隔离。Android 的 `$HOME` 绑定应用私有持久目录。传输中断不会触发自动重发。
 
-## P0-1 verification status
+## 来源
 
-Verified locally on Windows with Node 24.21.0 (`npm test`, 9 tests, `npm run typecheck` clean):
-
-- protocol validation errors (`INVALID_JSON`, `INVALID_REQUEST`, `UNKNOWN_METHOD`, …)
-- `connect` direct against an in-process fake canonical WebSocket gateway
-  (official `GatewayClient` performs `runtime.describe` and emits `gateway.ready`)
-- `gateway.request` `test.echo` and `session.create` with canonical translation
-  (`source:"gui"`, generated `request_id`, `client:{name,version}`)
-- `gateway.event` forwarding for `message.delta`
-- `gateway.server_request` + `gateway.respond` (result and error forms)
-- transport drop → `reconnecting` → reconnect with `(start=false, recover=true)` →
-  `connected` → RPC and events work again
-- connect failure (`CONNECT_FAILED`) and hang (`CONNECT_TIMEOUT`)
-- built `dist/bridge.cjs` spawned as a child process speaking JSON Lines on stdio
-
-Real local Hermes smoke test (`node scripts/smoke-local.mjs --hermes-bin
-"<path-to-hermes>"`), both against an already-running Gateway and from a cold
-Gateway (`attach --start` starts it):
-
-```text
-bridge.ready protocol=1 node=v24.21.0
-connected canonical=true profile=C:\Users\Lenovo\AppData\Local\hermes instance=62e2cd39d704476bafba166adc4aa333
-runtime.describe sources=acp,cli,gui,oneshot,tool,tui capabilities=13
-session.list sessions=0
-disconnected
-SMOKE OK
-```
-
-- Tested server: **Hermes Agent v1.0.4** (latest release, upstream tag
-  `v1.0.4`; local install updated from the release archive and
-  `hermes pm install` synced the new PM environment).
-- Vendored official client: `apps/shared` from `NousResearch/hermes-agent`
-  main; `gateway-client.ts`, `json-rpc-channel.ts`, `gateway-canonical.ts` are
-  byte-identical to release `v1.0.4`.
-- v1.0.4 compatibility fixes required in the bridge:
-  1. `hermes gateway attach --start` can report `state:"starting"` until its
-     deadline even though the gateway is listening. The local provider now
-     discovers first, starts only when needed, and polls discovery until ready.
-  2. v1.0.4's gateway closes Node's built-in WebSocket with code 1006 when it
-     offers `permessage-deflate`. The bridge installs a `ws`-backed DOM
-     WebSocket with compression disabled and bundles it into `dist/bridge.cjs`
-     (CJS, so `ws`'s dynamic `require` works in a single file).
-  3. Updating the local install to v1.0.4 requires `hermes pm install` (it
-     downloads the current chromium/cua-driver tool payload).
-
-Not yet verified in P0-1:
-
-- running `dist/bridge.cjs` inside Android PRoot alongside Hermes Gateway
-- `gateway.server_request` approval flow against a real agent turn
-- latest Hermes `main` (newer than v1.0.4) as the server; the vendored client
-  contract is already from `main`
-
-## License / provenance
-
-- Official client sources: MIT, see `third_party/hermes-shared/LICENSE` and
-  `third_party/hermes-shared/NOTICE.md`.
-- Bridge code: AGPL-3.0, same as the Hermes Go repository.
-
+官方 [Desktop](../third_party/hermes-desktop/NOTICE.md)、[shared](../third_party/hermes-shared/NOTICE.md) 与 Nano Stores 为 MIT。提取与黑盒录制说明见 Desktop 来源记录。`node scripts/audit-desktop.mjs /path/to/apps/desktop/src --graph` 可查看模块依赖和浏览器边界。Bridge 自有代码沿用仓库许可证。

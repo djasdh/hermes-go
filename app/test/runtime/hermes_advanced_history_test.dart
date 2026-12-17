@@ -45,24 +45,25 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
   Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
     final safe = params ?? const <String, Object?>{};
     calls.add(_FakeCall(method, safe));
-    if (method == 'gateway.request') {
+    if (method == 'desktop.request') {
       final gatewayMethod = safe['method'] as String? ?? '';
       final gatewayParams = (safe['params'] as Map?)?.cast<String, Object?>() ?? const <String, Object?>{};
       final handler = onGateway;
       if (handler != null) return handler(gatewayMethod, gatewayParams);
       return _defaultGateway(gatewayMethod, gatewayParams);
     }
+    if (method == 'desktop.answer') return true;
     return null;
   }
 
   List<Map<String, Object?>> gatewayParamsFor(String gatewayMethod) => [
     for (final call in calls)
-      if (call.method == 'gateway.request' && call.params['method'] == gatewayMethod) _innerParams(call),
+      if (call.method == 'desktop.request' && call.params['method'] == gatewayMethod) _innerParams(call),
   ];
 
   List<String> gatewayMethods() => [
     for (final call in calls)
-      if (call.method == 'gateway.request') call.params['method'] as String? ?? '',
+      if (call.method == 'desktop.request') call.params['method'] as String? ?? '',
   ];
 
   void emitEvent(Map<Object?, Object?> event) => _events.add(event);
@@ -91,6 +92,24 @@ Future<Map<Object?, Object?>> _defaultGateway(String method, Map<String, Object?
         'revision': 0,
         'execution_generation': 0,
         'info': {'model': 'deepseek/deepseek-chat', 'provider': 'auto', 'approval_mode': 'smart', 'yolo': false},
+        'desktopState': {
+          'epoch': 'epoch-create',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'version': 1,
+          'state': {
+            'messages': <Object?>[],
+            'busy': false,
+            'model': 'deepseek/deepseek-chat',
+            'provider': 'auto',
+            'revision': 0,
+            'executionGeneration': 0,
+            'title': '',
+            'prompts': <Object?>[],
+            'queue': <Object?>[],
+          },
+        },
       };
     case 'session.resume':
     case 'session.detach':
@@ -150,8 +169,11 @@ Map<String, Object?> _snapshot({
   String approvalMode = 'smart',
   List<Object?> messages = const [],
   List<Object?> prompts = const [],
-  List<Object?> pending = const [],
+  List<Object?> queue = const [],
   String? subscriptionId,
+  String epoch = 'epoch-1',
+  String profile = 'default',
+  int version = 1,
 }) => {
   'session_id': sessionId,
   'stored_session_id': storedSessionId,
@@ -160,9 +182,32 @@ Map<String, Object?> _snapshot({
   'subscription_id': ?subscriptionId,
   'running': running,
   'info': {'model': model, 'provider': provider, 'approval_mode': approvalMode, 'title': title},
-  'messages': messages,
-  'prompts': prompts,
-  'pending': pending,
+  'desktopState': {
+    'epoch': epoch,
+    'profile': profile,
+    'session_id': sessionId,
+    'stored_session_id': storedSessionId,
+    'version': version,
+    'state': {
+      'messages': messages,
+      'busy': running,
+      'model': model,
+      'provider': provider,
+      'revision': revision,
+      'executionGeneration': executionGeneration,
+      'title': title,
+      'prompts': prompts,
+      'queue': queue,
+    },
+  },
+};
+
+Map<Object?, Object?> _textMessage(String id, String role, String text) => {
+  'id': id,
+  'role': role,
+  'parts': [
+    {'type': 'text', 'text': text},
+  ],
 };
 
 Future<void> _waitFor(bool Function() condition, {int attempts = 60}) async {
@@ -172,24 +217,18 @@ Future<void> _waitFor(bool Function() condition, {int attempts = 60}) async {
   }
 }
 
-final _tinyPng = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+final _tinyPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+);
 
-Map<Object?, Object?> _sessionUpdatedEvent({
-  required String sessionId,
-  required Map<String, Object?> payload,
-}) => {
+Map<Object?, Object?> _sessionUpdatedEvent({required String sessionId, required Map<String, Object?> payload}) => {
   'type': 'bridge',
   'event': 'gateway.event',
-  'data': {'type': 'session.updated', 'session_id': sessionId, 'payload': {'session_id': sessionId, ...payload}},
-};
-
-Map<Object?, Object?> _sessionInfoEvent({
-  required String sessionId,
-  required Map<String, Object?> payload,
-}) => {
-  'type': 'bridge',
-  'event': 'gateway.event',
-  'data': {'type': 'session.info', 'session_id': sessionId, 'payload': {'session_id': sessionId, ...payload}},
+  'data': {
+    'type': 'session.updated',
+    'session_id': sessionId,
+    'payload': {'session_id': sessionId, ...payload},
+  },
 };
 
 void main() {
@@ -336,7 +375,7 @@ void main() {
       expect(controller.sessions.first.pinned, isTrue);
     });
 
-    test('setSessionPinned on the current session uses sidebar mutation without generation fence', () async {
+    test('setSessionPinned on the current session uses session.sidebar without CAS fences', () async {
       await setUpController();
       client.onGateway = (method, params) async {
         if (method == 'session.list') {
@@ -365,17 +404,8 @@ void main() {
             prompts: const [],
           );
         }
-        if (method == 'session.mutate') {
-          final payload = (params['payload'] as Map?)?.cast<String, Object?>() ?? const <String, Object?>{};
-          final pinned = payload['pinned'] == true;
-          return {
-            'session_id': 'runtime-1',
-            'stored_session_id': 'stored-1',
-            'revision': 8,
-            'execution_generation': 3,
-            'operation': 'sidebar',
-            'pinned': pinned,
-          };
+        if (method == 'session.sidebar') {
+          return {'session_id': 'runtime-1', 'pinned': params['pinned'] == true};
         }
         return _defaultGateway(method, params);
       };
@@ -388,12 +418,9 @@ void main() {
       final pinned = await controller.setSessionPinned('stored-1', true);
 
       expect(pinned, isTrue);
-      final mutate = client.gatewayParamsFor('session.mutate').single;
-      expect(mutate['session_id'], 'runtime-1');
-      expect(mutate['operation'], 'sidebar');
-      expect(mutate['payload'], equals({'pinned': true}));
-      expect(mutate['expected_revision'], 7);
-      expect(mutate.containsKey('expected_generation'), isFalse);
+      final sidebar = client.gatewayParamsFor('session.sidebar').single;
+      expect(sidebar, {'session_id': 'runtime-1', 'pinned': true});
+      expect(client.gatewayParamsFor('session.mutate'), isEmpty);
       expect(controller.sessions.first.id, 'stored-1');
       expect(controller.sessions.first.pinned, isTrue);
 
@@ -401,15 +428,14 @@ void main() {
       final unpinned = await controller.setSessionPinned('stored-1', false);
 
       expect(unpinned, isTrue);
-      final unpinMutate = client.gatewayParamsFor('session.mutate').single;
-      expect(unpinMutate['operation'], 'sidebar');
-      expect(unpinMutate['payload'], equals({'pinned': false}));
-      expect(unpinMutate.containsKey('expected_generation'), isFalse);
+      final unpinSidebar = client.gatewayParamsFor('session.sidebar').single;
+      expect(unpinSidebar, {'session_id': 'runtime-1', 'pinned': false});
+      expect(client.gatewayParamsFor('session.mutate'), isEmpty);
       final row = controller.sessions.firstWhere((session) => session.id == 'stored-1');
       expect(row.pinned, isFalse);
     });
 
-    test('setSessionPinned on a non-current stored row resumes, mutates and detaches', () async {
+    test('setSessionPinned on a non-current stored row resumes, uses session.sidebar and detaches', () async {
       await setUpController();
       client.onGateway = (method, params) async {
         if (method == 'session.list') {
@@ -435,14 +461,8 @@ void main() {
             prompts: const [],
           );
         }
-        if (method == 'session.mutate') {
-          return {
-            'session_id': 'stored-2',
-            'revision': 3,
-            'execution_generation': 1,
-            'operation': 'sidebar',
-            'pinned': true,
-          };
+        if (method == 'session.sidebar') {
+          return {'session_id': 'runtime-2', 'pinned': params['pinned'] == true};
         }
         if (method == 'session.detach') return {'ok': true};
         return _defaultGateway(method, params);
@@ -457,24 +477,20 @@ void main() {
       expect(
         client
             .gatewayMethods()
-            .where((method) => method == 'session.resume' || method == 'session.mutate' || method == 'session.detach')
+            .where((method) => method == 'session.resume' || method == 'session.sidebar' || method == 'session.detach')
             .toList(),
-        ['session.resume', 'session.mutate', 'session.detach'],
+        ['session.resume', 'session.sidebar', 'session.detach'],
       );
-      final mutate = client.gatewayParamsFor('session.mutate').single;
-      expect(mutate['session_id'], 'stored-2');
-      expect(mutate['expected_revision'], 2);
-      expect(mutate['operation'], 'sidebar');
-      expect(mutate['payload'], equals({'pinned': true}));
-      expect(mutate.containsKey('expected_generation'), isFalse);
+      final sidebar = client.gatewayParamsFor('session.sidebar').single;
+      expect(sidebar, {'session_id': 'runtime-2', 'pinned': true});
+      expect(client.gatewayParamsFor('session.mutate'), isEmpty);
       final detach = client.gatewayParamsFor('session.detach').single;
-      expect(detach['session_id'], 'runtime-2');
-      expect(detach['subscription_id'], 'sub-2');
+      expect(detach, {'session_id': 'runtime-2'});
       expect(controller.sessions.single.pinned, isTrue);
       expect(controller.sessionId, isNull);
     });
 
-    test('session.updated event patches another stored row without affecting the current session', () async {
+    test('gateway.event session.updated is ignored while desktop.changed updates the active session', () async {
       await setUpController();
       client.onGateway = (method, params) async {
         if (method == 'session.list') {
@@ -499,7 +515,13 @@ void main() {
             title: '当前标题',
             subscriptionId: 'sub-1',
             messages: const [
-              {'role': 'user', 'text': '当前消息'},
+              {
+                'id': 'u1',
+                'role': 'user',
+                'parts': [
+                  {'type': 'text', 'text': '当前消息'},
+                ],
+              },
             ],
             prompts: const [],
           );
@@ -513,27 +535,42 @@ void main() {
       client.emitEvent(
         _sessionUpdatedEvent(
           sessionId: 'runtime-2',
-          payload: {
-            'operation': 'sidebar',
-            'revision': 5,
-            'title': '远处改名',
-            'pinned': true,
-          },
+          payload: {'operation': 'sidebar', 'revision': 5, 'title': '远处改名', 'pinned': true},
         ),
       );
-      await _waitFor(() => controller.sessions.any((row) => row.title == '远处改名'));
+      client.emitEvent(
+        _sessionUpdatedEvent(
+          sessionId: 'runtime-1',
+          payload: {'operation': 'sidebar', 'revision': 8, 'title': '旧事件标题', 'pinned': true},
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
 
-      final row = controller.sessions.firstWhere((session) => session.id == 'stored-2');
-      expect(row.title, '远处改名');
-      expect(row.pinned, isTrue);
-      expect(controller.sessions.first.id, 'stored-2');
-      expect(controller.sessionId, 'runtime-1');
-      expect(controller.storedSessionId, 'stored-1');
+      expect(controller.sessions.firstWhere((row) => row.id == 'stored-2').title, '旧标题');
       expect(controller.sessionTitle, '当前标题');
+      expect(controller.sessionId, 'runtime-1');
+      expect(controller.messages.single.text, '当前消息');
+
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 'runtime-1',
+          'stored_session_id': 'stored-1',
+          'baseVersion': 1,
+          'version': 2,
+          'patch': {'title': '新标题', 'revision': 8},
+        },
+      });
+      await _waitFor(() => controller.sessionTitle == '新标题');
+      expect(controller.sessionTitle, '新标题');
+      expect(controller.sessions.firstWhere((row) => row.id == 'stored-1').title, '新标题');
       expect(controller.messages.single.text, '当前消息');
     });
 
-    test('session.updated current revision adoption is monotonic', () async {
+    test('desktop.changed versions are monotonic and update the mutation fence', () async {
       await setUpController();
       client.onGateway = (method, params) async {
         if (method == 'session.list') {
@@ -558,14 +595,8 @@ void main() {
             prompts: const [],
           );
         }
-        if (method == 'session.mutate') {
-          return {
-            'session_id': 'runtime-1',
-            'revision': 9,
-            'execution_generation': 3,
-            'operation': 'sidebar',
-            'pinned': false,
-          };
+        if (method == 'session.sidebar') {
+          return {'session_id': 'runtime-1', 'pinned': params['pinned'] == true};
         }
         return _defaultGateway(method, params);
       };
@@ -573,24 +604,37 @@ void main() {
       await controller.loadSessions();
       expect(await controller.resumeSession('stored-1'), isTrue);
 
-      client.emitEvent(
-        _sessionUpdatedEvent(
-          sessionId: 'runtime-1',
-          payload: {'operation': 'sidebar', 'revision': 8, 'title': '新标题', 'pinned': true},
-        ),
-      );
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 'runtime-1',
+          'stored_session_id': 'stored-1',
+          'baseVersion': 1,
+          'version': 2,
+          'patch': {'title': '新标题', 'revision': 8},
+        },
+      });
       await _waitFor(() => controller.sessionTitle == '新标题');
       expect(controller.sessionTitle, '新标题');
       final updatedRow = controller.sessions.firstWhere((session) => session.id == 'stored-1');
       expect(updatedRow.title, '新标题');
-      expect(updatedRow.pinned, isTrue);
 
-      client.emitEvent(
-        _sessionUpdatedEvent(
-          sessionId: 'runtime-1',
-          payload: {'operation': 'sidebar', 'revision': 6, 'title': 'old', 'pinned': false},
-        ),
-      );
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 'runtime-1',
+          'stored_session_id': 'stored-1',
+          'baseVersion': 1,
+          'version': 2,
+          'patch': {'title': 'old', 'revision': 6},
+        },
+      });
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(controller.sessionTitle, '新标题');
       final rowAfter = controller.sessions.firstWhere((session) => session.id == 'stored-1');
@@ -599,9 +643,9 @@ void main() {
       client.calls.clear();
       final pinned = await controller.setSessionPinned('stored-1', false);
       expect(pinned, isTrue);
-      final mutate = client.gatewayParamsFor('session.mutate').single;
-      expect(mutate['expected_revision'], 8);
-      expect(mutate['operation'], 'sidebar');
+      final sidebar = client.gatewayParamsFor('session.sidebar').single;
+      expect(sidebar, {'session_id': 'runtime-1', 'pinned': false});
+      expect(client.gatewayParamsFor('session.mutate'), isEmpty);
     });
 
     test('renameProvisionalSession creates the session and uses session.title', () async {
@@ -638,6 +682,31 @@ void main() {
       };
 
       final renamed = await controller.renameProvisionalSession('草稿标题');
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-draft',
+          'profile': 'default',
+          'session_id': 'runtime-draft',
+          'stored_session_id': 'stored-draft',
+          'baseVersion': 0,
+          'version': 1,
+          'patch': {
+            'busy': false,
+            'model': 'deepseek/deepseek-chat',
+            'provider': 'auto',
+            'revision': 1,
+            'executionGeneration': 0,
+            'title': '草稿标题',
+            'prompts': <Object?>[],
+            'queue': <Object?>[],
+          },
+          'messageStart': 0,
+          'messageTail': <Object?>[],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
 
       expect(renamed, isTrue);
       expect(
@@ -647,21 +716,15 @@ void main() {
       final titleCall = client.gatewayParamsFor('session.title').single;
       expect(titleCall['session_id'], 'runtime-draft');
       expect(titleCall['title'], '草稿标题');
-      expect(
-        client.gatewayParamsFor('session.mutate').where((params) => params['operation'] == 'rename'),
-        isEmpty,
-      );
+      expect(client.gatewayParamsFor('session.mutate').where((params) => params['operation'] == 'rename'), isEmpty);
       expect(controller.hasProvisionalSession, isFalse);
       expect(controller.sessionId, 'runtime-draft');
       expect(controller.storedSessionId, 'stored-draft');
       expect(controller.sessionTitle, '草稿标题');
-      expect(
-        controller.sessions.any((row) => row.title == '草稿标题' && controller.isCurrentSession(row)),
-        isTrue,
-      );
+      expect(controller.sessions.any((row) => row.title == '草稿标题' && controller.isCurrentSession(row)), isTrue);
     });
 
-    test('renameProvisionalSession falls back to sidebar-free rename mutate when session.title is unsupported', () async {
+    test('renameProvisionalSession surfaces session.title failure without session.mutate fallback', () async {
       await setUpController();
       await controller.runNewConversation();
       expect(controller.hasProvisionalSession, isTrue);
@@ -682,35 +745,17 @@ void main() {
             'rpcData': {'reason': 'method_not_found'},
           });
         }
-        if (method == 'session.mutate') {
-          return {
-            'session_id': 'runtime-fb',
-            'stored_session_id': 'stored-fb',
-            'revision': 1,
-            'execution_generation': 0,
-            'operation': 'rename',
-            'title': '回退标题',
-          };
-        }
         return _defaultGateway(method, params);
       };
 
       final renamed = await controller.renameProvisionalSession('回退标题');
 
-      expect(renamed, isTrue);
-      expect(client.gatewayParamsFor('session.title').single['session_id'], 'runtime-fb');
-      final mutate = client.gatewayParamsFor('session.mutate').single;
-      expect(mutate['session_id'], 'runtime-fb');
-      expect(mutate['expected_revision'], 0);
-      expect(mutate['operation'], 'rename');
-      expect(mutate['payload'], equals({'title': '回退标题'}));
-      expect(mutate.containsKey('expected_generation'), isFalse);
+      expect(renamed, isFalse);
+      expect(client.gatewayParamsFor('session.title'), hasLength(1));
+      expect(client.gatewayParamsFor('session.mutate'), isEmpty);
+      expect(controller.sessionActionError, isNotNull);
       expect(controller.hasProvisionalSession, isFalse);
-      expect(controller.sessionTitle, '回退标题');
-      expect(
-        controller.sessions.any((row) => row.title == '回退标题' && controller.isCurrentSession(row)),
-        isTrue,
-      );
+      expect(controller.sessionId, 'runtime-fb');
     });
 
     test('renameSession for an active persisted session prefers session.title', () async {
@@ -758,20 +803,31 @@ void main() {
       client.calls.clear();
 
       final renamed = await controller.renameSession('stored-1', '新名字');
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 'runtime-1',
+          'stored_session_id': 'stored-1',
+          'baseVersion': 1,
+          'version': 2,
+          'patch': {'title': '新名字'},
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
 
       expect(renamed, isTrue);
       final titleCall = client.gatewayParamsFor('session.title').single;
       expect(titleCall['session_id'], 'runtime-1');
       expect(titleCall['title'], '新名字');
-      expect(
-        client.gatewayParamsFor('session.mutate').where((params) => params['operation'] == 'rename'),
-        isEmpty,
-      );
+      expect(client.gatewayParamsFor('session.mutate').where((params) => params['operation'] == 'rename'), isEmpty);
       expect(controller.sessionTitle, '新名字');
       expect(controller.sessions.single.title, '新名字');
     });
 
-    test('queueMessage while running tracks queued prompt across session.info fanout', () async {
+    test('queueMessage sends prompt.submit and renders queue only from desktop.changed state', () async {
       await setUpController();
       client.onGateway = (method, params) async {
         if (method == 'prompt.submit') {
@@ -780,15 +836,36 @@ void main() {
           }
           return {'status': 'streaming', 'revision': 1, 'execution_generation': 1};
         }
-        if (method == 'prompt.receipt') {
-          return {'status': 'terminal', 'outcome': 'completed'};
-        }
         return _defaultGateway(method, params);
       };
 
       await controller.send('first');
-      expect(controller.turnRunning, isTrue);
       expect(controller.sessionId, 's1');
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-create',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 1,
+          'version': 2,
+          'patch': {'busy': true, 'revision': 1, 'executionGeneration': 1},
+          'messageStart': 0,
+          'messageTail': [
+            {
+              'id': 'u-first',
+              'role': 'user',
+              'parts': [
+                {'type': 'text', 'text': 'first'},
+              ],
+            },
+          ],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(controller.turnRunning, isTrue);
 
       await controller.queueMessage('second');
 
@@ -796,56 +873,83 @@ void main() {
       expect(submit['session_id'], 's1');
       expect(submit['text'], 'second');
       expect(submit['queued'], isTrue);
-      expect(controller.queuedPrompts, hasLength(1));
+      expect(submit.containsKey('submission_id'), isFalse);
+      expect(submit.containsKey('input_id'), isFalse);
+      expect(controller.queuedPrompts, isEmpty);
+      expect(controller.messages.where((m) => m.text == 'second'), isEmpty);
+
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-create',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 2,
+          'version': 3,
+          'patch': {
+            'revision': 2,
+            'executionGeneration': 1,
+            'queue': [
+              {'id': 'adm-1', 'text': 'second', 'serverStatus': 'queued'},
+            ],
+          },
+          'messageStart': 1,
+          'messageTail': [_textMessage('user-queued-s1', 'user', 'second')],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(controller.queuedPrompts.map((item) => item.admissionId).toList(), ['adm-1']);
       final prompt = controller.queuedPrompts.single;
-      expect(prompt.admissionId, 'adm-1');
       expect(prompt.text, 'second');
       expect(prompt.status, 'queued');
-      expect(prompt.messageId, isNotNull);
-      final bubble = controller.messages.lastWhere(
+      var bubbles = controller.messages.where(
         (message) => message.role == HermesChatRole.user && message.text == 'second',
       );
-      expect(bubble.queued, isTrue);
-      expect(bubble.id, prompt.messageId);
+      expect(bubbles, hasLength(1));
+      expect(bubbles.single.queued, isTrue);
 
-      client.emitEvent(
-        _sessionInfoEvent(
-          sessionId: 's1',
-          payload: {
-            'pending': [
-              {'admission_id': 'adm-1', 'text': 'second', 'status': 'queued'},
-            ],
-            'revision': 2,
-            'execution_generation': 1,
-          },
-        ),
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 15));
-      expect(controller.queuedPrompts.map((item) => item.admissionId).toList(), ['adm-1']);
-      expect(bubble.queued, isTrue);
-      expect(
-        controller.messages.where((message) => message.role == HermesChatRole.user && message.text == 'second'),
-        hasLength(1),
-      );
-
-      client.emitEvent(
-        _sessionInfoEvent(
-          sessionId: 's1',
-          payload: {'pending': <Object?>[], 'revision': 3, 'execution_generation': 1},
-        ),
-      );
-      await _waitFor(() => client.gatewayParamsFor('prompt.receipt').isNotEmpty);
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-create',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 3,
+          'version': 4,
+          'patch': {'revision': 3, 'executionGeneration': 1, 'queue': <Object?>[]},
+          'messageStart': 0,
+          'messageTail': [
+            {
+              'id': 'u-first',
+              'role': 'user',
+              'parts': [
+                {'type': 'text', 'text': 'first'},
+              ],
+            },
+            {
+              'id': 'u-second',
+              'role': 'user',
+              'parts': [
+                {'type': 'text', 'text': 'second'},
+              ],
+            },
+          ],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
 
       expect(controller.queuedPrompts, isEmpty);
-      expect(bubble.queued, isFalse);
-      expect(controller.messages.any((message) => message.text == 'second'), isTrue);
-      final receipt = client.gatewayParamsFor('prompt.receipt').single;
-      expect(receipt['session_id'], 's1');
-      expect(receipt['admission_id'], 'adm-1');
+      bubbles = controller.messages.where((message) => message.role == HermesChatRole.user && message.text == 'second');
+      expect(bubbles, hasLength(1));
+      expect(bubbles.single.queued, isFalse);
+      expect(client.gatewayParamsFor('prompt.receipt'), isEmpty);
     });
 
-    test('cancelQueuedPrompt cancels and removes the queued prompt and bubble', () async {
+    test('cancelQueuedPrompt sends prompt.cancel and waits for desktop.changed to remove the row', () async {
       await setUpController();
       client.onGateway = (method, params) async {
         if (method == 'prompt.submit') {
@@ -861,7 +965,51 @@ void main() {
       };
 
       await controller.send('first');
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-create',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 1,
+          'version': 2,
+          'patch': {'busy': true, 'revision': 1, 'executionGeneration': 1},
+          'messageStart': 0,
+          'messageTail': [
+            {
+              'id': 'u-first',
+              'role': 'user',
+              'parts': [
+                {'type': 'text', 'text': 'first'},
+              ],
+            },
+          ],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
       await controller.queueMessage('second');
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-create',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 2,
+          'version': 3,
+          'patch': {
+            'queue': [
+              {'id': 'adm-cancel', 'text': 'second', 'serverStatus': 'queued'},
+            ],
+          },
+          'messageStart': 1,
+          'messageTail': [_textMessage('user-queued-s1', 'user', 'second')],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
       expect(controller.queuedPrompts, hasLength(1));
       expect(controller.messages.any((message) => message.text == 'second'), isTrue);
 
@@ -871,13 +1019,33 @@ void main() {
       final cancel = client.gatewayParamsFor('prompt.cancel').single;
       expect(cancel['session_id'], 's1');
       expect(cancel['admission_id'], 'adm-cancel');
+      // Dart never edits the Desktop queue locally; Node publishes the removal.
+      expect(controller.queuedPrompts, hasLength(1));
+      expect(controller.messages.any((message) => message.text == 'second'), isTrue);
+
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-create',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 3,
+          'version': 4,
+          'patch': {'queue': <Object?>[]},
+          'messageStart': 0,
+          'messageTail': [_textMessage('u-first', 'user', 'first')],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
       expect(controller.queuedPrompts, isEmpty);
       expect(controller.messages.any((message) => message.text == 'second'), isFalse);
       expect(controller.messages.any((message) => message.text == 'first'), isTrue);
       expect(controller.isCancellingQueued('adm-cancel'), isFalse);
     });
 
-    test('resume snapshot pending rows restore queued prompts and bubbles', () async {
+    test('resume snapshot queue restores queued prompts and bubbles', () async {
       await setUpController();
       client.onGateway = (method, params) async {
         if (method == 'session.resume') {
@@ -889,10 +1057,18 @@ void main() {
             executionGeneration: 1,
             title: '恢复会话',
             subscriptionId: 'sub-p',
-            messages: const [],
+            messages: const [
+              {
+                'id': 'user-queued-runtime-p',
+                'role': 'user',
+                'parts': [
+                  {'type': 'text', 'text': '恢复的排队'},
+                ],
+              },
+            ],
             prompts: const [],
-            pending: const [
-              {'admission_id': 'adm-2', 'text': '恢复的排队', 'status': 'queued'},
+            queue: const [
+              {'id': 'adm-2', 'text': '恢复的排队', 'serverStatus': 'queued'},
             ],
           );
         }
@@ -907,12 +1083,10 @@ void main() {
       expect(prompt.admissionId, 'adm-2');
       expect(prompt.text, '恢复的排队');
       expect(prompt.status, 'queued');
-      expect(prompt.messageId, isNotNull);
       final bubble = controller.messages.single;
       expect(bubble.role, HermesChatRole.user);
       expect(bubble.text, '恢复的排队');
       expect(bubble.queued, isTrue);
-      expect(bubble.id, prompt.messageId);
     });
 
     test('queueMessage with a pending image uploads bytes and includes attachments', () async {
@@ -937,11 +1111,27 @@ void main() {
       };
 
       await controller.send('first');
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-create',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 1,
+          'version': 2,
+          'patch': {'busy': true, 'revision': 1, 'executionGeneration': 1},
+          'messageStart': 0,
+          'messageTail': <Object?>[],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
       expect(controller.turnRunning, isTrue);
       expect(controller.addPendingImage(name: 'photo.heic', bytes: Uint8List.fromList(_tinyPng)), isNull);
       expect(controller.pendingImages, hasLength(1));
 
-      await controller.queueMessage('看图');
+      await controller.queueMessage('看图', display: '展示文本');
 
       final attach = client.gatewayParamsFor('image.attach_bytes').single;
       expect(attach['session_id'], 's1');
@@ -953,14 +1143,38 @@ void main() {
       expect(submit['attachments'], [
         {'path': '/root/.hermes/cache/images/q_1.png', 'mime': 'image/png'},
       ]);
+      expect(submit.containsKey('submission_id'), isFalse);
+      expect(client.calls.last.params['display'], '展示文本');
       expect(controller.pendingImages, isEmpty);
       expect(controller.sendingImages, isFalse);
+      expect(controller.queuedPrompts, isEmpty);
+
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-create',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 2,
+          'version': 3,
+          'patch': {
+            'queue': [
+              {'id': 'adm-img', 'text': '看图', 'displayText': '展示文本', 'serverStatus': 'queued'},
+            ],
+          },
+          'messageStart': 0,
+          'messageTail': [_textMessage('user-queued-s1', 'user', '展示文本')],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
       expect(controller.queuedPrompts.single.admissionId, 'adm-img');
+      expect(controller.queuedPrompts.single.displayText, '展示文本');
       final bubble = controller.messages.lastWhere(
-        (message) => message.role == HermesChatRole.user && message.text == '看图',
+        (message) => message.role == HermesChatRole.user && message.text == '展示文本',
       );
       expect(bubble.queued, isTrue);
-      expect(bubble.imageCount, 1);
     });
   });
 }

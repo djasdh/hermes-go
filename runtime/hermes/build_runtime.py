@@ -31,17 +31,91 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import Any, Mapping
+
+if __package__:
+    from . import dependency_cache
+else:
+    import dependency_cache
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = REPO / "runtime" / "out"
 DEFAULT_CACHE = REPO / "runtime" / ".cache"
 RUNTIME_STAMP_NAME = "build-stamp.json"
 RUNTIME_STAMP_SCHEMA = 1
+RUNTIME_CONTRACT_PATH = REPO / "bridge" / "runtime.json"
+VERSION_PATTERN = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+BRIDGE_SHA_PREFIX_LENGTH = 16
+
+
+class RuntimeContractError(ValueError):
+    """Raised when bridge/runtime.json does not satisfy the build contract."""
+
+
+def _require_text(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise RuntimeContractError(f"{field} must be a non-empty string")
+    return value
+
+
+def _require_positive_int(value: Any, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise RuntimeContractError(f"{field} must be a positive integer")
+    return value
+
+
+def load_runtime_contract(path: Path = RUNTIME_CONTRACT_PATH) -> dict[str, Any]:
+    """Load and validate the shared runtime metadata manifest."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise RuntimeContractError(f"cannot read {path}: {error}") from error
+    if not isinstance(data, dict):
+        raise RuntimeContractError(f"{path} must contain a JSON object")
+    if data.get("schema") != 1:
+        raise RuntimeContractError("schema must be 1")
+    _require_text(data.get("runtime"), "runtime")
+    _require_positive_int(data.get("protocolVersion"), "protocolVersion")
+    _require_text(data.get("hostVersion"), "hostVersion")
+    _require_text(data.get("pythonVersion"), "pythonVersion")
+
+    upstream = data.get("upstream")
+    if not isinstance(upstream, dict):
+        raise RuntimeContractError("upstream must be a JSON object")
+    for field in ("project", "hermesVersion", "hermesCommit", "sharedCommit", "desktopCommit"):
+        _require_text(upstream.get(field), f"upstream.{field}")
+
+    node = data.get("node")
+    if not isinstance(node, dict):
+        raise RuntimeContractError("node must be a JSON object")
+    _require_positive_int(node.get("minimumMajor"), "node.minimumMajor")
+    _require_text(node.get("testedVersion"), "node.testedVersion")
+
+    capabilities = data.get("capabilities")
+    if not isinstance(capabilities, list) or not capabilities:
+        raise RuntimeContractError("capabilities must be a non-empty list")
+    seen: set[str] = set()
+    for index, capability in enumerate(capabilities):
+        text = _require_text(capability, f"capabilities[{index}]")
+        if text in seen:
+            raise RuntimeContractError(f"duplicate capability: {text}")
+        seen.add(text)
+    return data
+
+
+RUNTIME_CONTRACT = load_runtime_contract()
+PROTOCOL_VERSION = RUNTIME_CONTRACT["protocolVersion"]
+HOST_VERSION = RUNTIME_CONTRACT["hostVersion"]
+HERMES_VERSION = RUNTIME_CONTRACT["upstream"]["hermesVersion"]
+HERMES_COMMIT = RUNTIME_CONTRACT["upstream"]["hermesCommit"]
+SHARED_COMMIT = RUNTIME_CONTRACT["upstream"]["sharedCommit"]
+DESKTOP_COMMIT = RUNTIME_CONTRACT["upstream"]["desktopCommit"]
+NODE_VERSION = RUNTIME_CONTRACT["node"]["testedVersion"]
+NODE_MINIMUM_MAJOR = RUNTIME_CONTRACT["node"]["minimumMajor"]
+PYTHON_VERSION = RUNTIME_CONTRACT["pythonVersion"]
+CAPABILITIES = tuple(RUNTIME_CONTRACT["capabilities"])
 UBUNTU_VERSION = "24.04.5"
-NODE_VERSION = "24.22.1"
-PYTHON_VERSION = "3.14.11"
 PBS_RELEASE = "20261211"
 PROOT_VERSION = "5.1.107.105"
 TALLOC_VERSION = "2.5.0"
@@ -68,21 +142,6 @@ PIN = {
     "hermes-agent-1.0.4.tar.gz": "58ea134a2a8805555c71f23abbcd95693c4d84e007138a14f2894c5c24d64b5a",
 }
 
-RUNTIME_VERSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-METADATA_TOKEN_PATTERN = re.compile(
-    r"""
-    (?P<space>\s+)
-    | (?P<line_comment>//[^\n]*)
-    | (?P<block_comment>/\*.*?\*/)
-    | (?P<string>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)
-    | (?P<number>-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?)
-    | (?P<identifier>[A-Za-z_$][A-Za-z0-9_$]*)
-    | (?P<punct>[{}\[\]:,])
-    """,
-    re.VERBOSE | re.DOTALL,
-)
-
-
 def log(message: str) -> None:
     print(f"[hermes-runtime] {message}", flush=True)
 
@@ -95,289 +154,93 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+def is_safe_version(version: str) -> bool:
+    """Match the Kotlin HermesRuntimePaths version-directory contract."""
+    return bool(VERSION_PATTERN.fullmatch(version))
 
 
-@dataclass(frozen=True)
-class BridgeMetadata:
-    """Provenance shared with bridge/src/runtime-manifest.ts and bridge/package.json."""
-
-    schema: int
-    runtime: str
-    host_version: str
-    bridge_version: str
-    hermes_version: str
-    hermes_commit: str
-    shared_commit: str
-    node_minimum_major: int
-    node_tested_version: str | None
-    capabilities: tuple[str, ...]
-
-
-class _TsLiteralParser:
-    """Parse the small literal object exported by runtime-manifest.ts without Node."""
-
-    def __init__(self, text: str) -> None:
-        self._tokens: list[tuple[str, str]] = []
-        position = 0
-        while position < len(text):
-            match = METADATA_TOKEN_PATTERN.match(text, position)
-            if match is None:
-                raise ValueError(f"unsupported syntax at offset {position}: {text[position:position + 40]!r}")
-            position = match.end()
-            kind = match.lastgroup
-            if kind in {"space", "line_comment", "block_comment"}:
-                continue
-            assert kind is not None
-            self._tokens.append((kind, match.group()))
-        self._index = 0
-
-    def _peek(self) -> tuple[str, str] | None:
-        return self._tokens[self._index] if self._index < len(self._tokens) else None
-
-    def _take(self) -> tuple[str, str]:
-        token = self._peek()
-        if token is None:
-            raise ValueError("unexpected end of manifest literal")
-        self._index += 1
-        return token
-
-    def _expect(self, value: str) -> None:
-        kind, text = self._take()
-        if kind != "punct" or text != value:
-            raise ValueError(f"expected {value!r}, found {text!r}")
-
-    def parse_value(self) -> object:
-        token = self._peek()
-        if token is None:
-            raise ValueError("unexpected end of manifest literal")
-        kind, text = token
-        if kind == "punct" and text == "{":
-            return self._parse_object()
-        if kind == "punct" and text == "[":
-            return self._parse_array()
-        if kind == "string":
-            self._index += 1
-            return self._decode_string(text)
-        if kind == "number":
-            self._index += 1
-            return float(text) if "." in text else int(text)
-        if kind == "identifier":
-            self._index += 1
-            if text == "true":
-                return True
-            if text == "false":
-                return False
-            if text == "null":
-                return None
-            raise ValueError(f"unsupported identifier in manifest literal: {text}")
-        raise ValueError(f"unexpected token in manifest literal: {text!r}")
-
-    def _parse_object(self) -> dict[str, object]:
-        self._expect("{")
-        result: dict[str, object] = {}
-        while True:
-            token = self._peek()
-            if token is None:
-                raise ValueError("unterminated manifest object")
-            if token == ("punct", "}"):
-                self._index += 1
-                return result
-            kind, text = self._take()
-            if kind == "string":
-                key = self._decode_string(text)
-            elif kind == "identifier":
-                key = text
-            else:
-                raise ValueError(f"unsupported manifest key: {text!r}")
-            self._expect(":")
-            result[key] = self.parse_value()
-            token = self._peek()
-            if token == ("punct", ","):
-                self._index += 1
-            elif token == ("punct", "}"):
-                continue
-            else:
-                raise ValueError(f"expected ',' or '}}' in manifest object, found {token!r}")
-
-    def _parse_array(self) -> list[object]:
-        self._expect("[")
-        result: list[object] = []
-        while True:
-            token = self._peek()
-            if token is None:
-                raise ValueError("unterminated manifest array")
-            if token == ("punct", "]"):
-                self._index += 1
-                return result
-            result.append(self.parse_value())
-            token = self._peek()
-            if token == ("punct", ","):
-                self._index += 1
-            elif token == ("punct", "]"):
-                continue
-            else:
-                raise ValueError(f"expected ',' or ']' in manifest array, found {token!r}")
-
-    @staticmethod
-    def _decode_string(token: str) -> str:
-        quote = token[0]
-        body = token[1:-1]
-        if quote == "`" and "${" in body:
-            raise ValueError("template interpolation is not supported in manifest literal")
-        # The manifest only contains plain ASCII metadata; handle the common
-        # backslash escapes without executing TypeScript.
-        escapes = {"\\": "\\", "'": "'", '"': '"', "`": "`", "n": "\n", "r": "\r", "t": "\t"}
-        output: list[str] = []
-        index = 0
-        while index < len(body):
-            char = body[index]
-            if char != "\\":
-                output.append(char)
-                index += 1
-                continue
-            index += 1
-            if index >= len(body):
-                raise ValueError("unterminated escape in manifest string")
-            escaped = body[index]
-            if escaped in escapes:
-                output.append(escapes[escaped])
-                index += 1
-            elif escaped == "u" and index + 4 < len(body):
-                output.append(chr(int(body[index + 1:index + 5], 16)))
-                index += 5
-            else:
-                raise ValueError(f"unsupported escape in manifest string: \\{escaped}")
-        return "".join(output)
+def build_runtime_version(contract: Mapping[str, Any], bridge_digest: str) -> str:
+    """Build a versioned runtime id from the manifest contract and Bridge JS."""
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", bridge_digest):
+        raise ValueError("bridge_digest must be a full SHA-256 hex digest")
+    upstream = contract["upstream"]
+    node = contract["node"]
+    runtime_version = (
+        f"p0-3-hermes{upstream['hermesVersion']}-host{contract['hostVersion']}"
+        f"-node{node['testedVersion']}-python{contract['pythonVersion']}"
+        f"-{bridge_digest.lower()[:BRIDGE_SHA_PREFIX_LENGTH]}"
+    )
+    if not is_safe_version(runtime_version):
+        raise RuntimeContractError(f"unsafe runtimeVersion: {runtime_version}")
+    return runtime_version
 
 
-def _object_literal_slice(text: str, start: int) -> str:
-    """Return the balanced object literal beginning at text[start] == '{'."""
-    depth = 0
-    index = start
-    while index < len(text):
-        char = text[index]
-        if char in "'\"`":
-            quote = char
-            index += 1
-            while index < len(text):
-                if text[index] == "\\":
-                    index += 2
-                    continue
-                if text[index] == quote:
-                    index += 1
-                    break
-                index += 1
-            continue
-        if char == "/" and index + 1 < len(text):
-            if text[index + 1] == "/":
-                newline = text.find("\n", index + 2)
-                index = len(text) if newline < 0 else newline + 1
-                continue
-            if text[index + 1] == "*":
-                closing = text.find("*/", index + 2)
-                if closing < 0:
-                    raise ValueError("unterminated block comment in manifest literal")
-                index = closing + 2
-                continue
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start:index + 1]
-        index += 1
-    raise ValueError("unterminated manifest object literal")
-
-
-def _parse_runtime_manifest_ts(text: str) -> dict[str, object]:
-    match = re.search(r"export\s+const\s+HEADLESS_RUNTIME_MANIFEST\b", text)
-    if match is None:
-        raise ValueError("runtime-manifest.ts does not export HEADLESS_RUNTIME_MANIFEST")
-    equals = text.find("=", match.end())
-    if equals < 0:
-        raise ValueError("HEADLESS_RUNTIME_MANIFEST has no initializer")
-    literal_start = equals + 1
-    while literal_start < len(text) and text[literal_start].isspace():
-        literal_start += 1
-    if literal_start >= len(text) or text[literal_start] != "{":
-        raise ValueError("HEADLESS_RUNTIME_MANIFEST is not an object literal")
-    literal = _object_literal_slice(text, literal_start)
-    parser = _TsLiteralParser(literal)
-    value = parser.parse_value()
-    if not isinstance(value, dict):
-        raise ValueError("HEADLESS_RUNTIME_MANIFEST is not an object literal")
-    return value
-
-
-def _require_string(mapping: dict[str, object], key: str, source: str) -> str:
-    value = mapping.get(key)
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{source}: {key} must be a non-empty string")
-    return value
+def build_manifest(
+    contract: Mapping[str, Any],
+    *,
+    abi: str,
+    archive_name: str,
+    archive_bytes: int,
+    archive_sha256: str,
+    uncompressed_bytes: int,
+    bridge_digest: str,
+) -> dict[str, Any]:
+    """Create hermes-manifest.json from bridge/runtime.json and built artifacts."""
+    upstream = contract["upstream"]
+    node = contract["node"]
+    return {
+        "schema": 1,
+        "runtime": contract["runtime"],
+        "protocolVersion": contract["protocolVersion"],
+        "hostVersion": contract["hostVersion"],
+        "runtimeVersion": build_runtime_version(contract, bridge_digest),
+        "abi": abi,
+        "archive": archive_name,
+        "archiveBytes": archive_bytes,
+        "archiveSha256": archive_sha256,
+        "uncompressedBytes": uncompressed_bytes,
+        "hermesVersion": upstream["hermesVersion"],
+        "hermesCommit": upstream["hermesCommit"],
+        "sharedCommit": upstream["sharedCommit"],
+        "desktopCommit": upstream["desktopCommit"],
+        "nodeVersion": node["testedVersion"],
+        "nodeMinimumMajor": node["minimumMajor"],
+        "pythonVersion": contract["pythonVersion"],
+        "bridgeVersion": contract["hostVersion"],
+        "capabilities": list(contract["capabilities"]),
+        "bridge": "/opt/hermes-go/bridge/bridge.cjs",
+        "hermes": "/opt/hermes-go/bin/hermes",
+        "node": "/opt/hermes-go/bin/node",
+    }
 
 
 def load_bridge_metadata(
     repo: Path = REPO,
     manifest_path: Path | None = None,
     package_path: Path | None = None,
-) -> BridgeMetadata:
+) -> dict[str, Any]:
     """Read provenance from the bridge manifest and validate package metadata.
 
     Pure Python so build_runtime.py remains usable on its own (no Node or bridge
     build required just to inspect the shared contract).
     """
-    manifest_path = manifest_path or repo / "bridge" / "src" / "runtime-manifest.ts"
+    manifest_path = manifest_path or repo / "bridge" / "runtime.json"
     package_path = package_path or repo / "bridge" / "package.json"
     if not manifest_path.is_file():
         raise SystemExit(f"missing bridge runtime manifest: {manifest_path}")
     if not package_path.is_file():
         raise SystemExit(f"missing bridge package metadata: {package_path}")
     try:
-        raw = _parse_runtime_manifest_ts(manifest_path.read_text(encoding="utf-8"))
+        raw = load_runtime_contract(manifest_path)
         package = json.loads(package_path.read_text(encoding="utf-8"))
     except (OSError, ValueError, json.JSONDecodeError) as error:
         raise SystemExit(f"cannot read bridge metadata ({manifest_path}, {package_path}): {error}") from error
     if not isinstance(package, dict):
         raise SystemExit(f"invalid bridge package metadata: {package_path}")
-    try:
-        schema = raw.get("schema")
-        if schema != 1:
-            raise ValueError(f"schema must be 1, found {schema!r}")
-        runtime = _require_string(raw, "runtime", manifest_path.name)
-        host_version = _require_string(raw, "hostVersion", manifest_path.name)
-        if not RUNTIME_VERSION_PATTERN.fullmatch(host_version):
-            raise ValueError(f"hostVersion contains unsafe characters: {host_version!r}")
-        upstream = raw.get("upstream")
-        node = raw.get("node")
-        if not isinstance(upstream, dict) or not isinstance(node, dict):
-            raise ValueError("upstream and node must be objects")
-        project = _require_string(upstream, "project", manifest_path.name)
-        if project != "NousResearch/hermes-agent":
-            raise ValueError(f"unexpected upstream.project: {project!r}")
-        hermes_version = _require_string(upstream, "hermesVersion", manifest_path.name)
-        hermes_commit = _require_string(upstream, "hermesCommit", manifest_path.name)
-        shared_commit = _require_string(upstream, "sharedCommit", manifest_path.name)
-        minimum_major = node.get("minimumMajor")
-        if not isinstance(minimum_major, int) or isinstance(minimum_major, bool) or minimum_major <= 0:
-            raise ValueError(f"node.minimumMajor must be a positive integer, found {minimum_major!r}")
-        tested_version = node.get("testedVersion")
-        if tested_version is not None and not isinstance(tested_version, str):
-            raise ValueError("node.testedVersion must be a string")
-        capabilities_raw = raw.get("capabilities")
-        if not isinstance(capabilities_raw, list) or not capabilities_raw:
-            raise ValueError("capabilities must be a non-empty array")
-        capabilities: list[str] = []
-        for item in capabilities_raw:
-            if not isinstance(item, str) or not item.strip():
-                raise ValueError(f"invalid capability: {item!r}")
-            if item in capabilities:
-                raise ValueError(f"duplicate capability: {item!r}")
-            capabilities.append(item)
-    except ValueError as error:
-        raise SystemExit(f"invalid bridge runtime manifest {manifest_path}: {error}") from error
-
+    host_version = raw["hostVersion"]
+    minimum_major = raw["node"]["minimumMajor"]
+    if not is_safe_version(host_version) or raw["upstream"]["project"] != "NousResearch/hermes-agent":
+        raise SystemExit(f"invalid bridge runtime manifest: {manifest_path}")
     package_version = package.get("version")
     if not isinstance(package_version, str) or not package_version.strip():
         raise SystemExit(f"{package_path}: version must be a non-empty string")
@@ -396,18 +259,7 @@ def load_bridge_metadata(
             f"bridge metadata drift: {package_path} engines.node {node_engine!r} != "
             f"{manifest_path} node.minimumMajor {minimum_major}"
         )
-    return BridgeMetadata(
-        schema=1,
-        runtime=runtime,
-        host_version=host_version,
-        bridge_version=package_version,
-        hermes_version=hermes_version,
-        hermes_commit=hermes_commit,
-        shared_commit=shared_commit,
-        node_minimum_major=minimum_major,
-        node_tested_version=tested_version,
-        capabilities=tuple(capabilities),
-    )
+    return raw
 
 
 def _files_digest(entries: list[tuple[str, Path]]) -> str:
@@ -422,13 +274,18 @@ def _files_digest(entries: list[tuple[str, Path]]) -> str:
 
 def bridge_source_files(repo: Path = REPO) -> list[tuple[str, Path]]:
     bridge = repo / "bridge"
-    entries: list[tuple[str, Path]] = []
-    if not (bridge / "package.json").is_file() or not (bridge / "src").is_dir():
-        raise SystemExit(f"missing bridge sources under {bridge}")
-    entries.append(("package.json", bridge / "package.json"))
-    for path in sorted((bridge / "src").rglob("*")):
-        if path.is_file():
-            entries.append((path.relative_to(bridge).as_posix(), path))
+    entries = []
+    for name in ("package.json", "package-lock.json", "runtime.json", "tsconfig.json", "scripts/build.mjs"):
+        if not (bridge / name).is_file():
+            raise SystemExit(f"missing bridge build input: {name}")
+        entries.append((name, bridge / name))
+    for name in ("src", "../third_party/hermes-shared", "../third_party/hermes-desktop"):
+        directory = bridge / name
+        if not directory.is_dir():
+            raise SystemExit(f"missing bridge sources under {directory}")
+        for path in directory.rglob("*"):
+            if path.is_file() and not path.is_symlink():
+                entries.append((f"{name}/{path.relative_to(directory).as_posix()}", path))
     return sorted(entries, key=lambda item: item[0])
 
 
@@ -479,67 +336,35 @@ def verify_bridge_artifact(bridge: Path, repo: Path = REPO) -> None:
         )
 
 
-def runtime_version(meta: BridgeMetadata, node_version: str = NODE_VERSION, python_version: str = PYTHON_VERSION) -> str:
-    """Version directory id: keeps the legacy prefix and adds the headless host version."""
-    version = (
-        f"p0-3-hermes{meta.hermes_version}-node{node_version}-"
-        f"python{python_version}-host{meta.host_version}"
-    )
-    if not RUNTIME_VERSION_PATTERN.fullmatch(version):
-        raise SystemExit(f"generated runtimeVersion is unsafe or too long: {version!r}")
-    return version
-
-
-def make_runtime_manifest(
-    meta: BridgeMetadata,
-    abi: str,
-    archive_name: str,
-    archive_bytes: int,
-    archive_sha256: str,
-    uncompressed_bytes: int,
-    node_version: str = NODE_VERSION,
-    python_version: str = PYTHON_VERSION,
-) -> dict[str, object]:
+def dependency_inputs(abi: str, meta: Mapping[str, Any], repo: Path = REPO) -> dict[str, Any]:
     return {
-        "schema": meta.schema,
-        "runtime": meta.runtime,
-        "hostVersion": meta.host_version,
-        "runtimeVersion": runtime_version(meta, node_version, python_version),
         "abi": abi,
-        "archive": archive_name,
-        "archiveBytes": archive_bytes,
-        "archiveSha256": archive_sha256,
-        "uncompressedBytes": uncompressed_bytes,
-        "hermesVersion": meta.hermes_version,
-        "hermesCommit": meta.hermes_commit,
-        "sharedCommit": meta.shared_commit,
-        "nodeVersion": node_version,
-        "nodeMinimumMajor": meta.node_minimum_major,
-        "pythonVersion": python_version,
-        "bridgeVersion": meta.bridge_version,
-        "capabilities": list(meta.capabilities),
-        "bridge": "/opt/hermes-go/bridge/bridge.cjs",
-        "hermes": "/opt/hermes-go/bin/hermes",
-        "node": "/opt/hermes-go/bin/node",
+        "pins": PIN,
+        "hermesCommit": meta["upstream"]["hermesCommit"],
+        "pythonLocks": lock_input_digest(meta["upstream"]["hermesVersion"], repo),
+        "format": 1,
     }
 
 
 def _expected_stamp_inputs(
     abi: str,
-    meta: BridgeMetadata,
+    meta: Mapping[str, Any],
     bridge: Path,
     repo: Path,
     hermes_source: str | None = None,
 ) -> dict[str, object]:
+    bridge_digest = sha256(bridge)
     return {
         "schema": RUNTIME_STAMP_SCHEMA,
         "abi": abi,
-        "runtimeVersion": runtime_version(meta),
-        "hostVersion": meta.host_version,
+        "runtimeVersion": build_runtime_version(meta, bridge_digest),
+        "hostVersion": meta["hostVersion"],
         "builderSha256": sha256(Path(__file__).resolve()),
+        "cacheCodeSha256": sha256(Path(dependency_cache.__file__)),
+        "dependenciesSha256": sha256(dependency_cache.LOCK),
         "bridgeSourceSha256": bridge_source_digest(repo),
-        "bridgeDistSha256": sha256(bridge),
-        "locksSha256": lock_input_digest(meta.hermes_version, repo),
+        "bridgeDistSha256": bridge_digest,
+        "locksSha256": lock_input_digest(meta['upstream']['hermesVersion'], repo),
         "hermesSource": hermes_source,
         "nodeVersion": NODE_VERSION,
         "pythonVersion": PYTHON_VERSION,
@@ -549,7 +374,7 @@ def _expected_stamp_inputs(
 def runtime_reuse_reason(
     out_root: Path,
     abi: str,
-    meta: BridgeMetadata,
+    meta: Mapping[str, Any],
     bridge: Path,
     repo: Path = REPO,
     hermes_source: Path | None = None,
@@ -574,6 +399,8 @@ def runtime_reuse_reason(
         "runtimeVersion": "runtimeVersion",
         "hostVersion": "hostVersion",
         "builderSha256": "build_runtime.py",
+        "cacheCodeSha256": "dependency_cache.py",
+        "dependenciesSha256": "dependencies.lock.json",
         "bridgeSourceSha256": "bridge/src",
         "bridgeDistSha256": "bridge/dist/bridge.cjs",
         "locksSha256": "Hermes lock files",
@@ -599,6 +426,8 @@ def runtime_reuse_reason(
     for path in required:
         if not path.is_file():
             return f"missing runtime output {path}"
+    if stamp.get("jniSha256") != {name: sha256(jni / name) for name in dependency_cache.LIBRARIES}:
+        return "native library digest differs from build stamp"
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
@@ -608,13 +437,14 @@ def runtime_reuse_reason(
     uncompressed = manifest.get("uncompressedBytes")
     if type(uncompressed) is not int or uncompressed <= 0:
         return "runtime manifest uncompressedBytes is invalid"
-    expected_manifest = make_runtime_manifest(
+    expected_manifest = build_manifest(
         meta,
-        abi,
-        archive_path.name,
-        archive_path.stat().st_size,
-        sha256(archive_path),
-        uncompressed,
+        abi=abi,
+        archive_name=archive_path.name,
+        archive_bytes=archive_path.stat().st_size,
+        archive_sha256=sha256(archive_path),
+        uncompressed_bytes=uncompressed,
+        bridge_digest=expected["bridgeDistSha256"],
     )
     for key, value in expected_manifest.items():
         if manifest.get(key) != value:
@@ -629,20 +459,25 @@ def runtime_reuse_reason(
 def write_runtime_stamp(
     work: Path,
     abi: str,
-    meta: BridgeMetadata,
+    meta: Mapping[str, Any],
     bridge: Path,
     repo: Path,
     archive: Path,
     manifest_path: Path,
     hermes_source: Path | None = None,
+    from_source: bool = False,
 ) -> None:
     source_marker = None if hermes_source is None else str(hermes_source.resolve())
     stamp = _expected_stamp_inputs(abi, meta, bridge, repo, source_marker)
+    if from_source:
+        stamp["dependencyInputs"] = dependency_inputs(abi, meta, repo)
+        stamp["dependenciesSha256"] = None
     stamp.update(
         {
             "archive": archive.name,
             "archiveSha256": sha256(archive),
             "manifestSha256": sha256(manifest_path),
+            "jniSha256": {name: sha256(work / "jniLibs" / abi / name) for name in dependency_cache.LIBRARIES},
         }
     )
     write_text(work / RUNTIME_STAMP_NAME, json.dumps(stamp, indent=2) + "\n")
@@ -664,11 +499,11 @@ def _resolve_uv(uv: str) -> str:
 def validate_build_inputs(
     abi: str,
     bridge: Path,
-    uv: str,
-    meta: BridgeMetadata,
+    uv: str | None,
+    meta: Mapping[str, Any],
     hermes_source: Path | None,
     repo: Path = REPO,
-) -> str:
+) -> str | None:
     if abi not in ABI:
         raise SystemExit(f"unsupported ABI: {abi}")
     if not bridge.is_file():
@@ -676,8 +511,8 @@ def validate_build_inputs(
     verify_bridge_artifact(bridge, repo)
     if hermes_source is not None and not hermes_source.is_dir():
         raise SystemExit(f"missing --hermes-source directory: {hermes_source}")
-    lock_input_digest(meta.hermes_version, repo)
-    return _resolve_uv(uv)
+    lock_input_digest(meta['upstream']['hermesVersion'], repo)
+    return _resolve_uv(uv) if uv is not None else None
 
 
 def download(
@@ -807,9 +642,9 @@ def build(
     cache: Path,
     hermes_source: Path | None,
     bridge: Path,
-    uv: str,
+    uv: str | None,
     *,
-    metadata: BridgeMetadata | None = None,
+    metadata: Mapping[str, Any] | None = None,
     reuse_if_current: bool = False,
     repo: Path = REPO,
 ) -> None:
@@ -818,10 +653,11 @@ def build(
     if reuse_if_current:
         reason = runtime_reuse_reason(out_root, abi, meta, bridge, repo, hermes_source)
         if reason is None:
-            log(f"runtime/out/{abi} is current for {runtime_version(meta)}; skipping rebuild")
+            log(f"runtime/out/{abi} is current for {build_runtime_version(meta, sha256(bridge))}; skipping rebuild")
             return
         log(f"runtime/out/{abi} is stale ({reason}); rebuilding")
     spec = ABI[abi]
+    hermes_version = meta["upstream"]["hermesVersion"]
     platform = spec["platform"]
     work = out_root / abi
     rootfs = work / "rootfs"
@@ -832,6 +668,16 @@ def build(
     # Invalidate the proof before touching outputs so an interrupted build can
     # never leave the old stamp attached to a new archive/manifest mismatch.
     (work / RUNTIME_STAMP_NAME).unlink(missing_ok=True)
+    if uv is None:
+        spec = json.loads(dependency_cache.LOCK.read_text(encoding="utf-8"))[abi]
+        package = dependency_cache.asset(cache, spec, download)
+        log(f"reuse {package.name}; append current Bridge")
+        archive = assets / f"hermes-rootfs-{abi}.tar.xz"
+        uncompressed = dependency_cache.assemble(
+            package, dependency_inputs(abi, meta, repo), archive, jni, bridge,
+        )
+        finish_build(work, abi, meta, bridge, repo, archive, uncompressed, sha256(bridge), None)
+        return
     if rootfs.exists():
         shutil.rmtree(rootfs)
     rootfs.mkdir(parents=True)
@@ -877,21 +723,21 @@ def build(
 
     log("stage Hermes source")
     if hermes_source is None:
-        hermes_name = f"hermes-agent-{meta.hermes_version}.tar.gz"
+        hermes_name = f"hermes-agent-{hermes_version}.tar.gz"
         if hermes_name not in PIN:
             raise SystemExit(f"missing sha256 pin for {hermes_name} in build_runtime.py")
         hermes_archive = download(
-            f"https://codeload.github.com/NousResearch/hermes-agent/tar.gz/refs/tags/v{meta.hermes_version}",
+            f"https://codeload.github.com/NousResearch/hermes-agent/tar.gz/refs/tags/v{hermes_version}",
             cache / hermes_name,
             PIN[hermes_name],
             (
-                f"https://github.com/NousResearch/hermes-agent/archive/refs/tags/v{meta.hermes_version}.tar.gz",
-                f"https://ghfast.top/https://github.com/NousResearch/hermes-agent/archive/refs/tags/v{meta.hermes_version}.tar.gz",
+                f"https://github.com/NousResearch/hermes-agent/archive/refs/tags/v{hermes_version}.tar.gz",
+                f"https://ghfast.top/https://github.com/NousResearch/hermes-agent/archive/refs/tags/v{hermes_version}.tar.gz",
             ),
         )
         with tempfile.TemporaryDirectory(prefix="hermes-source-") as temp:
             extract_tar(hermes_archive, Path(temp))
-            source = Path(temp) / f"hermes-agent-{meta.hermes_version}"
+            source = Path(temp) / f"hermes-agent-{hermes_version}"
             copy_tree(source, rootfs / "opt/hermes-go/hermes-agent", {
                 ".git", "apps", "tests", "tests-js", "website", "web", "ui-tui", "evals",
                 "contributors", "docker", "nix", "docs", "node_modules", "scripts",
@@ -904,7 +750,7 @@ def build(
 
     stamp = {
         "schemaVersion": 2,
-        "commit": meta.hermes_commit,
+        "commit": meta["upstream"]["hermesCommit"],
         "commitDate": 1796814396,
         "branch": None,
         "builtAt": "2026-12-16T00:00:00+00:00",
@@ -912,18 +758,18 @@ def build(
         "source": "runtime",
         "distribution": None,
         "updateMechanism": "external",
-        "baseVersion": meta.hermes_version,
-        "displayVersion": meta.hermes_version,
+        "baseVersion": hermes_version,
+        "displayVersion": hermes_version,
         "distance": 0,
         "payload": "bootstrap",
-        "tag": f"v{meta.hermes_version}",
+        "tag": f"v{hermes_version}",
     }
     write_text(
         rootfs / "opt/hermes-go/hermes-agent/install-stamp.json",
         json.dumps(stamp, indent=2) + "\n",
     )
 
-    lock = repo / "runtime" / "hermes" / "locks" / f"hermes-{meta.hermes_version}"
+    lock = repo / "runtime" / "hermes" / "locks" / f"hermes-{hermes_version}"
     requirements = lock / "requirements-linux-arm64.txt"
     overrides = lock / "overrides.txt"
     if not requirements.is_file() or not overrides.is_file():
@@ -1039,21 +885,26 @@ exec /opt/hermes-go/bin/node /opt/hermes-go/bridge/bridge.cjs
         tar.add(rootfs, arcname=".", recursive=True, filter=normalize)
 
     uncompressed = sum(item.stat().st_size for item in rootfs.rglob("*") if item.is_file())
-    archive_sha256 = sha256(archive)
-    manifest = make_runtime_manifest(
+    finish_build(work, abi, meta, bridge, repo, archive, uncompressed, sha256(bridge_target), hermes_source, True)
+
+
+def finish_build(work, abi, meta, bridge, repo, archive, uncompressed, bridge_digest, hermes_source, from_source=False):
+    archive_digest = sha256(archive)
+    manifest = build_manifest(
         meta,
-        abi,
-        archive.name,
-        archive.stat().st_size,
-        archive_sha256,
-        uncompressed,
+        abi=abi,
+        archive_name=archive.name,
+        archive_bytes=archive.stat().st_size,
+        archive_sha256=archive_digest,
+        uncompressed_bytes=uncompressed,
+        bridge_digest=bridge_digest,
     )
-    manifest_path = assets / "hermes-manifest.json"
+    manifest_path = archive.parent / "hermes-manifest.json"
     write_text(manifest_path, json.dumps(manifest, indent=2) + "\n")
-    write_runtime_stamp(work, abi, meta, bridge, repo, archive, manifest_path, hermes_source)
+    write_runtime_stamp(work, abi, meta, bridge, repo, archive, manifest_path, hermes_source, from_source)
     log(f"archive {archive} ({archive.stat().st_size / 1024 / 1024:.1f} MiB)")
     log(f"manifest {manifest_path}")
-    log(f"jniLibs {jni}")
+    log(f"jniLibs {work / 'jniLibs' / abi}")
 
 
 def main() -> int:
@@ -1063,33 +914,23 @@ def main() -> int:
     parser.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     parser.add_argument("--hermes-source", type=Path, help="extracted hermes-agent source; skips the download")
     parser.add_argument("--bridge", type=Path, default=REPO / "bridge" / "dist" / "bridge.cjs")
-    parser.add_argument("--uv", default=shutil.which("uv") or "uv")
+    parser.add_argument("--from-source", action="store_true", help="从锁定的上游输入重新生成依赖，不使用 Release")
+    parser.add_argument("--uv", help="指定从上游构建使用的 uv 路径")
     parser.add_argument(
         "--reuse-if-current",
         action="store_true",
         help="skip rebuilding runtime/out only when its build stamp proves it matches current bridge/src/locks",
     )
     args = parser.parse_args()
-    meta = load_bridge_metadata(REPO)
-    validate_build_inputs(args.abi, args.bridge.resolve(), args.uv, meta, args.hermes_source, REPO)
-    bridge = args.bridge.resolve()
-    out_root = args.out.resolve()
-    if args.reuse_if_current:
-        reason = runtime_reuse_reason(out_root, args.abi, meta, bridge, REPO, args.hermes_source)
-        if reason is None:
-            log(f"runtime/out/{args.abi} is current for {runtime_version(meta)}; skipping rebuild")
-            return 0
-        log(f"runtime/out/{args.abi} is stale ({reason}); rebuilding")
+    source = args.from_source or args.hermes_source is not None or args.uv is not None
     build(
         args.abi,
-        out_root,
+        args.out.resolve(),
         args.cache.resolve(),
         args.hermes_source,
-        bridge,
-        args.uv,
-        metadata=meta,
-        reuse_if_current=False,
-        repo=REPO,
+        args.bridge.resolve(),
+        (args.uv or "uv") if source else None,
+        reuse_if_current=args.reuse_if_current and not source,
     )
     return 0
 

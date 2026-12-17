@@ -14,7 +14,7 @@ class _FakeCall {
 }
 
 class _FakeRuntimeClient extends HermesRuntimeClient {
-  final _events = StreamController<Map<Object?, Object?>>.broadcast();
+  final _events = StreamController<Map<Object?, Object?>>.broadcast(sync: true);
   final calls = <_FakeCall>[];
   Future<Map<Object?, Object?>> Function(String method, Map<String, Object?> params)? onGateway;
 
@@ -40,7 +40,7 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
   Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
     final safe = params ?? const <String, Object?>{};
     calls.add(_FakeCall(method, safe));
-    if (method == 'gateway.request') {
+    if (method == 'desktop.request') {
       final gatewayMethod = safe['method'] as String? ?? '';
       final gatewayParams = (safe['params'] as Map?)?.cast<String, Object?>() ?? const <String, Object?>{};
       final handler = onGateway;
@@ -52,9 +52,11 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
 
   List<Map<String, Object?>> gatewayParamsFor(String gatewayMethod) => [
     for (final call in calls)
-      if (call.method == 'gateway.request' && call.params['method'] == gatewayMethod)
+      if (call.method == 'desktop.request' && call.params['method'] == gatewayMethod)
         (call.params['params'] as Map).cast<String, Object?>(),
   ];
+
+  void emitEvent(Map<Object?, Object?> event) => _events.add(event);
 
   Future<void> close() => _events.close();
 }
@@ -88,7 +90,9 @@ Future<Map<Object?, Object?>> _defaultGateway(String method, Map<String, Object?
   }
 }
 
-final _tinyPng = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+final _tinyPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+);
 
 void main() {
   group('pending image picker state', () {
@@ -180,6 +184,42 @@ void main() {
       await client.close();
     });
 
+    void emitUserMessage(String text, List<String> paths) {
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 0,
+          'version': 1,
+          'patch': {
+            'busy': true,
+            'model': 'm0',
+            'provider': 'auto',
+            'revision': 1,
+            'executionGeneration': 1,
+            'title': '',
+            'prompts': <Object?>[],
+            'queue': <Object?>[],
+          },
+          'messageStart': 0,
+          'messageTail': [
+            {
+              'id': 'u1',
+              'role': 'user',
+              'parts': [
+                {'type': 'text', 'text': text},
+              ],
+              'attachmentRefs': paths,
+            },
+          ],
+        },
+      });
+    }
+
     test('stages images and submits canonical attachments in order', () async {
       await setUpController();
       client.onGateway = (method, params) async {
@@ -192,6 +232,10 @@ void main() {
             'count': 1,
             'text': '[User attached image: upload_1.png]',
           };
+        }
+        if (method == 'prompt.submit') {
+          emitUserMessage(params['text'] as String, ['/root/.hermes/cache/images/upload_1.png']);
+          return {'status': 'started', 'admission_id': 'adm-1'};
         }
         return _defaultGateway(method, params);
       };
@@ -207,7 +251,8 @@ void main() {
       final submit = client.gatewayParamsFor('prompt.submit').single;
       expect(submit['session_id'], 's1');
       expect(submit['text'], '这张图里是什么？');
-      expect(submit['submission_id'], startsWith('dart-'));
+      expect(submit.containsKey('submission_id'), isFalse);
+      expect(submit.containsKey('input_id'), isFalse);
       expect(submit['attachments'], [
         {'path': '/root/.hermes/cache/images/upload_1.png', 'mime': 'image/png'},
       ]);
@@ -236,6 +281,13 @@ void main() {
             'count': next,
           };
         }
+        if (method == 'prompt.submit') {
+          emitUserMessage(params['text'] as String, const [
+            '/root/.hermes/cache/images/upload_1.png',
+            '/root/.hermes/cache/images/upload_2.png',
+          ]);
+          return {'status': 'started', 'admission_id': 'adm-1'};
+        }
         return _defaultGateway(method, params);
       };
       controller.addPendingImage(name: 'a.png', bytes: _tinyPng);
@@ -249,7 +301,7 @@ void main() {
       expect((submit['attachments'] as List), hasLength(2));
       expect(controller.pendingImages, isEmpty);
       final bubble = controller.messages.single;
-      expect(bubble.text, '');
+      expect(bubble.text, '看看这张图片里有什么？');
       expect(bubble.imageCount, 2);
     });
 
@@ -294,7 +346,7 @@ void main() {
       expect(controller.sendingImages, isFalse);
       expect(controller.error, contains('image too large'));
       expect(controller.pendingImages, hasLength(1));
-      expect(controller.messages.single.imageCount, 1);
+      expect(controller.messages, isEmpty);
     });
 
     test('new conversation clears pending images', () async {

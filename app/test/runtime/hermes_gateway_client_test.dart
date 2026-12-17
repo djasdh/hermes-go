@@ -50,7 +50,7 @@ void main() {
 
     test('call forwards method/params and normalizes map, scalar and empty results', () async {
       runtime.onBridge = (method, params) async {
-        if (method == 'gateway.request') {
+        if (method == 'desktop.request') {
           if (params['method'] == 'session.list') return {'sessions': <Object?>[]};
           if (params['method'] == 'ping') return {'pong': true};
           if (params['method'] == 'scalar') return 42;
@@ -65,10 +65,11 @@ void main() {
       expect(await gateway.call('nothing'), isEmpty);
 
       final getCall = runtime.calls.first;
-      expect(getCall.method, 'gateway.request');
+      expect(getCall.method, 'desktop.request');
       expect(getCall.params, {
         'method': 'session.list',
         'params': {'limit': 5},
+        'consumer': 'flutter',
       });
       final pingCall = runtime.calls[1];
       expect(pingCall.params['params'], const <String, Object?>{});
@@ -101,69 +102,60 @@ void main() {
       });
     });
 
-    test('notifications stream parses gateway.event envelopes', () async {
-      final received = <HermesGatewayNotification>[];
-      final sub = gateway.notifications.listen(received.add);
-      runtime.emit({
-        'type': 'bridge',
-        'event': 'gateway.event',
-        'data': {
-          'type': 'message.delta',
-          'session_id': 'runtime-1',
-          'execution_generation': 3,
-          'payload': {'text': 'hello'},
-        },
-      });
-      runtime.emit({'type': 'bridge', 'event': 'connection.state', 'data': {'state': 'connected'}});
-      runtime.emit({
-        'type': 'bridge',
-        'event': 'gateway.event',
-        'data': {'type': 'custom.unknown', 'payload': <String, Object?>{}},
-      });
-      await Future<void>.delayed(Duration.zero);
-      await sub.cancel();
+    test('callWithConsumer forwards explicit consumers and desktop.state passes profile', () async {
+      runtime.onBridge = (method, params) async {
+        if (method == 'desktop.request') return {'ok': true};
+        if (method == 'desktop.state') return {'session_id': params['session_id'], 'version': 2, 'state': {}};
+        return null;
+      };
 
-      expect(received, hasLength(2));
-      final delta = received.first;
-      expect(delta.type, 'message.delta');
-      expect(delta.payload['text'], 'hello');
-      expect(delta.sessionId, 'runtime-1');
-      expect(delta.executionGeneration, 3);
-      expect(delta.isKnown, isTrue);
-      expect(delta.contract?.payloadFields, contains('text'));
-      expect(received.last.type, 'custom.unknown');
-      expect(received.last.isKnown, isFalse);
+      expect(await gateway.callWithConsumer('session.resume', {'session_id': 'stored-1'}, consumer: 'flutter-temp-1'), {
+        'ok': true,
+      });
+      expect(runtime.calls.last.method, 'desktop.request');
+      expect(runtime.calls.last.params, {
+        'method': 'session.resume',
+        'params': {'session_id': 'stored-1'},
+        'consumer': 'flutter-temp-1',
+      });
+
+      final snapshot = await gateway.state('runtime-1', profile: 'default');
+      expect(runtime.calls.last.method, 'desktop.state');
+      expect(runtime.calls.last.params, {'session_id': 'runtime-1', 'profile': 'default'});
+      expect(snapshot?['version'], 2);
     });
 
-    test('serverRequests stream parses gateway.server_request envelopes', () async {
-      final received = <HermesGatewayServerRequest>[];
-      final sub = gateway.serverRequests.listen(received.add);
-      runtime.emit({'type': 'bridge', 'event': 'gateway.event', 'data': {'type': 'message.start'}});
-      runtime.emit({
-        'type': 'bridge',
-        'event': 'gateway.server_request',
-        'data': {
-          'requestId': 'srq-9',
-          'method': 'approval',
-          'execution_generation': 2,
-          'params': {'command': 'rm -rf /tmp/x'},
-        },
-      });
-      await Future<void>.delayed(Duration.zero);
-      await sub.cancel();
+    test('state reads full snapshots and answer returns desktop.answer boolean', () async {
+      runtime.onBridge = (method, params) async {
+        if (method == 'desktop.state') {
+          return {
+            'epoch': 'e1',
+            'profile': 'default',
+            'session_id': params['session_id'],
+            'stored_session_id': 'stored-1',
+            'version': 4,
+            'state': {'title': '会话', 'messages': <Object?>[]},
+          };
+        }
+        if (method == 'desktop.answer') return false;
+        return null;
+      };
 
-      expect(received, hasLength(1));
-      expect(received.single.requestId, 'srq-9');
-      expect(received.single.method, 'approval');
-      expect(received.single.params['command'], 'rm -rf /tmp/x');
-      expect(received.single.executionGeneration, 2);
-      expect(received.single.isKnown, isTrue);
+      final snapshot = await gateway.state('runtime-1');
+      expect(runtime.calls.first.method, 'desktop.state');
+      expect(runtime.calls.first.params, {'session_id': 'runtime-1'});
+      expect(snapshot?['version'], 4);
+      expect(snapshot?['state'], isA<Map>());
+
+      expect(await gateway.answer({'session_id': 'runtime-1', 'prompt_id': 'p1'}), isFalse);
+      expect(runtime.calls.last.method, 'desktop.answer');
+      expect(runtime.calls.last.params, {'session_id': 'runtime-1', 'prompt_id': 'p1'});
     });
 
     test('describe caches capabilities, refreshes and tolerates legacy gateways', () async {
       var calls = 0;
       runtime.onBridge = (method, params) async {
-        if (method == 'gateway.request' && params['method'] == 'runtime.describe') {
+        if (method == 'desktop.request' && params['method'] == 'runtime.describe') {
           calls++;
           return {
             'instance_id': 'i-1',
@@ -222,7 +214,7 @@ void main() {
     test('reset during an in-flight describe cannot let the stale result repopulate the cache', () async {
       final pending = <Completer<Object?>>[];
       runtime.onBridge = (method, params) {
-        if (method == 'gateway.request' && params['method'] == 'runtime.describe') {
+        if (method == 'desktop.request' && params['method'] == 'runtime.describe') {
           final completer = Completer<Object?>();
           pending.add(completer);
           return completer.future;
@@ -248,7 +240,7 @@ void main() {
     test('newer refresh wins over an older out-of-order refresh response', () async {
       final pending = <Completer<Object?>>[];
       runtime.onBridge = (method, params) {
-        if (method == 'gateway.request' && params['method'] == 'runtime.describe') {
+        if (method == 'desktop.request' && params['method'] == 'runtime.describe') {
           final completer = Completer<Object?>();
           pending.add(completer);
           return completer.future;
@@ -277,7 +269,7 @@ void main() {
       var calls = 0;
       var capabilities = <String>['v1'];
       runtime.onBridge = (method, params) async {
-        if (method == 'gateway.request' && params['method'] == 'runtime.describe') {
+        if (method == 'desktop.request' && params['method'] == 'runtime.describe') {
           calls++;
           return {'capabilities': List<Object?>.from(capabilities)};
         }
@@ -314,8 +306,8 @@ void main() {
       });
       runtime.emit({
         'type': 'bridge',
-        'event': 'gateway.event',
-        'data': {'type': 'message.delta', 'payload': {'text': 'hi'}},
+        'event': 'desktop.changed',
+        'data': {'version': 1, 'baseVersion': 0, 'patch': {'busy': true}},
       });
       await Future<void>.delayed(Duration.zero);
       expect(await gateway.capabilities(), ['v2']);
@@ -351,8 +343,8 @@ void main() {
       capabilities = <String>['v5'];
       runtime.emit({
         'type': 'bridge',
-        'event': 'gateway.event',
-        'data': {'type': 'gateway.ready', 'payload': const <String, Object?>{}},
+        'event': 'connection.state',
+        'data': {'state': 'connected', 'epoch': 'new'},
       });
       await Future<void>.delayed(Duration.zero);
       expect(await gateway.capabilities(), ['v5']);
@@ -362,7 +354,7 @@ void main() {
     test('plain describe failures are treated as unsupported but never cached', () async {
       var calls = 0;
       runtime.onBridge = (method, params) async {
-        if (method == 'gateway.request' && params['method'] == 'runtime.describe') {
+        if (method == 'desktop.request' && params['method'] == 'runtime.describe') {
           calls++;
           if (calls == 1) throw StateError('transport hiccup');
           return {'capabilities': ['plugin-rpc-v1']};
@@ -382,7 +374,7 @@ void main() {
       var calls = 0;
       var capabilities = <String>['v1'];
       runtime.onBridge = (method, params) async {
-        if (method == 'gateway.request' && params['method'] == 'runtime.describe') {
+        if (method == 'desktop.request' && params['method'] == 'runtime.describe') {
           calls++;
           return {'capabilities': List<Object?>.from(capabilities)};
         }
@@ -417,7 +409,7 @@ void main() {
     test('gateway lifecycle events invalidate capabilities and dispose stops listening', () async {
       var calls = 0;
       runtime.onBridge = (method, params) async {
-        if (method == 'gateway.request' && params['method'] == 'runtime.describe') {
+        if (method == 'desktop.request' && params['method'] == 'runtime.describe') {
           calls++;
           return {'capabilities': ['plugin-rpc-v1']};
         }
@@ -429,8 +421,8 @@ void main() {
 
       runtime.emit({
         'type': 'bridge',
-        'event': 'gateway.event',
-        'data': {'type': 'gateway.reconnecting', 'payload': const <String, Object?>{}},
+        'event': 'connection.state',
+        'data': {'state': 'connected', 'epoch': 'first'},
       });
       await Future<void>.delayed(Duration.zero);
       expect(await gateway.capabilities(), ['plugin-rpc-v1']);
@@ -438,8 +430,8 @@ void main() {
 
       runtime.emit({
         'type': 'bridge',
-        'event': 'gateway.event',
-        'data': {'type': 'gateway.start_timeout', 'payload': const <String, Object?>{}},
+        'event': 'connection.state',
+        'data': {'state': 'connected', 'epoch': 'second'},
       });
       await Future<void>.delayed(Duration.zero);
       expect(await gateway.capabilities(), ['plugin-rpc-v1']);
@@ -448,8 +440,8 @@ void main() {
       gateway.dispose();
       runtime.emit({
         'type': 'bridge',
-        'event': 'gateway.event',
-        'data': {'type': 'gateway.ready', 'payload': const <String, Object?>{}},
+        'event': 'connection.state',
+        'data': {'state': 'disconnected'},
       });
       await Future<void>.delayed(Duration.zero);
       expect(await gateway.capabilities(), ['plugin-rpc-v1']);

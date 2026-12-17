@@ -1,0 +1,1580 @@
+{
+  "upstream_commit": "446e305fe5508432c6980f06e43d92dab74d0ba0",
+  "modules": {
+    "protocol": "apps/desktop/src/api/canonical-protocol.ts",
+    "server_requests": "apps/desktop/src/store/server-requests.ts",
+    "shared_channel": "third_party/hermes-shared/src/json-rpc-channel.ts",
+    "shared_mutations": "third_party/hermes-shared/src/session-http-mutations.ts"
+  },
+  "scenarios": [
+    {
+      "name": "submit_admission_receipt",
+      "source": "api/canonical-protocol.test.ts · canonical receipts preserve admission identity and replay restores fenced controls",
+      "steps": [
+        {
+          "op": "prepare",
+          "method": "prompt.submit",
+          "input": {
+            "session_id": "s",
+            "submission_id": "input"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "s",
+              "submission_id": "input"
+            },
+            "wire": "prompt.submit"
+          }
+        },
+        {
+          "op": "result",
+          "input": {
+            "method": "prompt.submit",
+            "params": {
+              "session_id": "s",
+              "submission_id": "input"
+            },
+            "value": {
+              "admission_id": "admission",
+              "ref": {
+                "session_id": "s",
+                "profile_id": "/tmp/profile"
+              },
+              "status": "queued"
+            }
+          },
+          "output": {
+            "admission_id": "admission",
+            "ref": {
+              "session_id": "s",
+              "profile_id": "/tmp/profile"
+            },
+            "status": "queued",
+            "session_id": "s",
+            "submission_id": "input"
+          }
+        },
+        {
+          "op": "result",
+          "input": {
+            "method": "prompt.submit",
+            "params": {
+              "session_id": "other",
+              "submission_id": "input"
+            },
+            "value": {
+              "admission_id": "admission",
+              "ref": {
+                "session_id": "s",
+                "profile_id": "/tmp/profile"
+              },
+              "status": "queued",
+              "session_id": "s",
+              "submission_id": "input"
+            }
+          },
+          "error": "Canonical admission receipt destination mismatch"
+        }
+      ]
+    },
+    {
+      "name": "submit_voice_stop_and_identityless",
+      "source": "api/canonical-protocol.test.ts · a voice_stopped prompt.submit reply is a settled no-admission receipt, never a mismatch; mints v4 create, submit and mutation ids",
+      "steps": [
+        {
+          "op": "prepare",
+          "method": "prompt.submit",
+          "input": {
+            "session_id": "s",
+            "text": "stop"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "s",
+              "text": "stop",
+              "submission_id": "<uuid-1>"
+            },
+            "wire": "prompt.submit"
+          }
+        },
+        {
+          "op": "result",
+          "input": {
+            "method": "prompt.submit",
+            "params": {
+              "session_id": "s",
+              "text": "stop",
+              "submission_id": "<uuid-1>"
+            },
+            "value": {
+              "voice_stopped": true,
+              "extra": "dropped"
+            }
+          },
+          "output": {
+            "voice_stopped": true,
+            "session_id": "s",
+            "submission_id": "<uuid-1>"
+          }
+        },
+        {
+          "op": "result",
+          "input": {
+            "method": "prompt.submit",
+            "params": {
+              "session_id": "s",
+              "text": "stop",
+              "submission_id": "<uuid-1>"
+            },
+            "value": {
+              "voice_stopped": false
+            }
+          },
+          "error": "Canonical admission receipt destination mismatch"
+        },
+        {
+          "op": "prepare",
+          "method": "prompt.submit",
+          "input": {
+            "profile": "default",
+            "session_id": "s",
+            "text": "hi"
+          },
+          "output": {
+            "prepared": {
+              "profile": "default",
+              "session_id": "s",
+              "text": "hi",
+              "submission_id": "<uuid-2>"
+            },
+            "wire": "prompt.submit"
+          }
+        }
+      ]
+    },
+    {
+      "name": "submit_clarify_batch_forwarding",
+      "source": "api/canonical-clarify-batch.test.ts · prompt.submit fixture params with canonical_clarify_batch owner",
+      "steps": [
+        {
+          "op": "prepare",
+          "method": "prompt.submit",
+          "input": {
+            "session_id": "s",
+            "submission_id": "batch-1",
+            "text": "one",
+            "clarify_batch": true
+          },
+          "output": {
+            "prepared": {
+              "session_id": "s",
+              "submission_id": "batch-1",
+              "text": "one",
+              "clarify_batch": true
+            },
+            "wire": "prompt.submit"
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "prompt.submit",
+          "input": {
+            "session_id": "s",
+            "submission_id": "batch-2",
+            "text": "two"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "s",
+              "submission_id": "batch-2",
+              "text": "two"
+            },
+            "wire": "prompt.submit"
+          }
+        }
+      ]
+    },
+    {
+      "name": "queue_pending_projection",
+      "source": "api/canonical-protocol.test.ts · pending resume and live updates share the existing queue projection",
+      "steps": [
+        {
+          "op": "result",
+          "input": {
+            "method": "session.resume",
+            "params": {},
+            "value": {
+              "session_id": "s",
+              "pending": [
+                {
+                  "admission_id": "a",
+                  "input_id": "original",
+                  "text": "queued text",
+                  "status": "queued"
+                }
+              ]
+            }
+          },
+          "output": {
+            "session_id": "s",
+            "pending": [
+              {
+                "admission_id": "a",
+                "input_id": "original",
+                "text": "queued text",
+                "status": "queued"
+              }
+            ],
+            "pending_submissions": [
+              {
+                "admission_id": "a",
+                "input_id": "original",
+                "text": "queued text",
+                "status": "queued",
+                "user": "queued text"
+              }
+            ],
+            "open_requests": [],
+            "info": {
+              "pending_submissions": [
+                {
+                  "admission_id": "a",
+                  "input_id": "original",
+                  "text": "queued text",
+                  "status": "queued",
+                  "user": "queued text"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "op": "event",
+          "input": {
+            "type": "session.info",
+            "session_id": "s",
+            "payload": {
+              "pending": [
+                {
+                  "admission_id": "a",
+                  "input_id": "original",
+                  "text": "queued text",
+                  "status": "queued"
+                }
+              ]
+            }
+          },
+          "output": {
+            "event": {
+              "type": "session.info",
+              "session_id": "s",
+              "payload": {
+                "pending": [
+                  {
+                    "admission_id": "a",
+                    "input_id": "original",
+                    "text": "queued text",
+                    "status": "queued"
+                  }
+                ],
+                "pending_submissions": [
+                  {
+                    "admission_id": "a",
+                    "input_id": "original",
+                    "text": "queued text",
+                    "status": "queued",
+                    "user": "queued text"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "op": "event",
+          "input": {
+            "type": "session.info",
+            "session_id": "s",
+            "payload": {
+              "pending": []
+            }
+          },
+          "output": {
+            "event": {
+              "type": "session.info",
+              "session_id": "s",
+              "payload": {
+                "pending": [],
+                "pending_submissions": []
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "submit_retires_lost_reply_controls",
+      "source": "api/canonical-retained-control-retire.test.ts · a prompt submit retires the session lost-reply controls",
+      "steps": [
+        {
+          "op": "result",
+          "input": {
+            "method": "session.resume",
+            "params": {
+              "session_id": "s"
+            },
+            "value": {
+              "session_id": "s",
+              "revision": 7,
+              "execution_generation": 3
+            }
+          },
+          "output": {
+            "session_id": "s",
+            "revision": 7,
+            "execution_generation": 3,
+            "open_requests": [],
+            "info": {
+              "execution_generation": 3,
+              "revision": 7
+            }
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "session.title",
+          "input": {
+            "session_id": "s",
+            "title": "A"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "s",
+              "request_id": "<uuid-3>",
+              "expected_revision": 7,
+              "operation": "rename",
+              "payload": {
+                "title": "A"
+              }
+            },
+            "wire": "session.mutate"
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "prompt.submit",
+          "input": {
+            "session_id": "s",
+            "text": "go",
+            "submission_id": "x"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "s",
+              "text": "go",
+              "submission_id": "x"
+            },
+            "wire": "prompt.submit"
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "session.title",
+          "input": {
+            "session_id": "s",
+            "title": "A"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "s",
+              "request_id": "<uuid-4>",
+              "expected_revision": 7,
+              "operation": "rename",
+              "payload": {
+                "title": "A"
+              }
+            },
+            "wire": "session.mutate"
+          }
+        }
+      ]
+    },
+    {
+      "name": "queue_unknown_admission_discard",
+      "source": "api/canonical-protocol.test.ts · acknowledging a turn lost across a restart presents the unknown row's own generation",
+      "steps": [
+        {
+          "op": "result",
+          "input": {
+            "method": "session.resume",
+            "params": {
+              "session_id": "s"
+            },
+            "value": {
+              "session_id": "s",
+              "stored_session_id": "s",
+              "execution_generation": 9,
+              "revision": 2,
+              "pending": [
+                {
+                  "admission_id": "lost",
+                  "status": "unknown",
+                  "execution_generation": 4,
+                  "text": "LOST"
+                },
+                {
+                  "admission_id": "next",
+                  "status": "queued",
+                  "execution_generation": null,
+                  "text": "NEXT"
+                }
+              ]
+            }
+          },
+          "output": {
+            "session_id": "s",
+            "stored_session_id": "s",
+            "execution_generation": 9,
+            "revision": 2,
+            "pending": [
+              {
+                "admission_id": "lost",
+                "status": "unknown",
+                "execution_generation": 4,
+                "text": "LOST"
+              },
+              {
+                "admission_id": "next",
+                "status": "queued",
+                "execution_generation": null,
+                "text": "NEXT"
+              }
+            ],
+            "pending_submissions": [
+              {
+                "admission_id": "lost",
+                "status": "unknown",
+                "execution_generation": 4,
+                "text": "LOST",
+                "user": "LOST"
+              },
+              {
+                "admission_id": "next",
+                "status": "queued",
+                "execution_generation": null,
+                "text": "NEXT",
+                "user": "NEXT"
+              }
+            ],
+            "open_requests": [],
+            "info": {
+              "stored_session_id": "s",
+              "pending_submissions": [
+                {
+                  "admission_id": "lost",
+                  "status": "unknown",
+                  "execution_generation": 4,
+                  "text": "LOST",
+                  "user": "LOST"
+                },
+                {
+                  "admission_id": "next",
+                  "status": "queued",
+                  "execution_generation": null,
+                  "text": "NEXT",
+                  "user": "NEXT"
+                }
+              ],
+              "execution_generation": 9,
+              "revision": 2
+            }
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "prompt.resolve_unknown",
+          "input": {
+            "session_id": "s",
+            "admission_id": "lost"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "s",
+              "admission_id": "lost",
+              "execution_generation": 4
+            },
+            "wire": "prompt.resolve_unknown"
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "prompt.resolve_unknown",
+          "input": {
+            "session_id": "s",
+            "admission_id": "next"
+          },
+          "error": "Admission is not an unknown lost turn; reopen the session before acknowledging"
+        },
+        {
+          "op": "result",
+          "input": {
+            "method": "prompt.resolve_unknown",
+            "params": {
+              "session_id": "s",
+              "admission_id": "lost",
+              "execution_generation": 4
+            },
+            "value": {
+              "admission_id": "lost",
+              "ref": {
+                "session_id": "s",
+                "profile_id": "/tmp/profile"
+              },
+              "status": "terminal",
+              "outcome": "interrupted"
+            }
+          },
+          "output": {
+            "admission_id": "lost",
+            "ref": {
+              "session_id": "s",
+              "profile_id": "/tmp/profile"
+            },
+            "status": "terminal",
+            "outcome": "interrupted",
+            "session_id": "s"
+          }
+        },
+        {
+          "op": "event",
+          "input": {
+            "type": "session.info",
+            "session_id": "s",
+            "payload": {
+              "pending": [
+                {
+                  "admission_id": "next",
+                  "status": "started",
+                  "execution_generation": 10,
+                  "text": "NEXT"
+                }
+              ],
+              "execution_generation": 10
+            }
+          },
+          "output": {
+            "event": {
+              "type": "session.info",
+              "session_id": "s",
+              "payload": {
+                "pending": [
+                  {
+                    "admission_id": "next",
+                    "status": "started",
+                    "execution_generation": 10,
+                    "text": "NEXT"
+                  }
+                ],
+                "execution_generation": 10,
+                "pending_submissions": [
+                  {
+                    "admission_id": "next",
+                    "status": "started",
+                    "execution_generation": 10,
+                    "text": "NEXT",
+                    "user": "NEXT"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "prompt.resolve_unknown",
+          "input": {
+            "session_id": "s",
+            "admission_id": "lost"
+          },
+          "error": "Admission is not an unknown lost turn; reopen the session before acknowledging"
+        }
+      ]
+    },
+    {
+      "name": "queue_unknown_admission_stale_replay_fence",
+      "source": "api/canonical-unknown-admission-fence.test.ts · a stale session.info replay leaves the live Discard action usable",
+      "steps": [
+        {
+          "op": "event",
+          "input": {
+            "type": "session.info",
+            "session_id": "s",
+            "payload": {
+              "execution_generation": 2,
+              "pending": [
+                {
+                  "admission_id": "lost",
+                  "status": "unknown",
+                  "execution_generation": 2
+                }
+              ]
+            }
+          },
+          "output": {
+            "event": {
+              "type": "session.info",
+              "session_id": "s",
+              "payload": {
+                "execution_generation": 2,
+                "pending": [
+                  {
+                    "admission_id": "lost",
+                    "status": "unknown",
+                    "execution_generation": 2
+                  }
+                ],
+                "pending_submissions": [
+                  {
+                    "admission_id": "lost",
+                    "status": "unknown",
+                    "execution_generation": 2
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "op": "event",
+          "input": {
+            "type": "session.info",
+            "session_id": "s",
+            "payload": {
+              "execution_generation": 1,
+              "pending": []
+            }
+          },
+          "output": {
+            "event": {
+              "type": "session.info",
+              "session_id": "s",
+              "payload": {
+                "execution_generation": 1,
+                "pending": [],
+                "pending_submissions": []
+              }
+            }
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "prompt.resolve_unknown",
+          "input": {
+            "session_id": "s",
+            "admission_id": "lost"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "s",
+              "admission_id": "lost",
+              "execution_generation": 2
+            },
+            "wire": "prompt.resolve_unknown"
+          }
+        },
+        {
+          "op": "event",
+          "input": {
+            "type": "session.info",
+            "session_id": "s",
+            "payload": {
+              "execution_generation": 2,
+              "pending": []
+            }
+          },
+          "output": {
+            "event": {
+              "type": "session.info",
+              "session_id": "s",
+              "payload": {
+                "execution_generation": 2,
+                "pending": [],
+                "pending_submissions": []
+              }
+            }
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "prompt.resolve_unknown",
+          "input": {
+            "session_id": "s",
+            "admission_id": "lost"
+          },
+          "error": "Admission is not an unknown lost turn; reopen the session before acknowledging"
+        }
+      ]
+    },
+    {
+      "name": "cancel_interrupt_and_queue_verbs",
+      "source": "index.stop.test.tsx hold_queue; queue-slot.test.tsx prompt.cancel/steer_queued; queue-hold.test.ts resume_queue; use-composer-queue.test.tsx replace_queued retry identity",
+      "steps": [
+        {
+          "op": "result",
+          "input": {
+            "method": "session.resume",
+            "params": {
+              "session_id": "runtime-1"
+            },
+            "value": {
+              "session_id": "runtime-1",
+              "stored_session_id": "runtime-1",
+              "revision": 2,
+              "execution_generation": 5,
+              "messages": [],
+              "prompts": []
+            }
+          },
+          "output": {
+            "session_id": "runtime-1",
+            "stored_session_id": "runtime-1",
+            "revision": 2,
+            "execution_generation": 5,
+            "messages": [],
+            "prompts": [],
+            "open_requests": [],
+            "info": {
+              "stored_session_id": "runtime-1",
+              "execution_generation": 5,
+              "revision": 2
+            }
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "session.interrupt",
+          "input": {
+            "session_id": "runtime-1"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "runtime-1",
+              "execution_generation": 5
+            },
+            "wire": "session.interrupt"
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "session.interrupt",
+          "input": {
+            "session_id": "runtime-1",
+            "hold_queue": true
+          },
+          "output": {
+            "prepared": {
+              "session_id": "runtime-1",
+              "hold_queue": true,
+              "execution_generation": 5
+            },
+            "wire": "session.interrupt"
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "prompt.cancel",
+          "input": {
+            "session_id": "runtime-1",
+            "admission_id": "adm-1"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "runtime-1",
+              "admission_id": "adm-1"
+            },
+            "wire": "prompt.cancel"
+          }
+        },
+        {
+          "op": "result",
+          "input": {
+            "method": "prompt.cancel",
+            "params": {
+              "session_id": "runtime-1",
+              "admission_id": "adm-1"
+            },
+            "value": {
+              "admission_id": "adm-1",
+              "status": "terminal",
+              "outcome": "cancelled"
+            }
+          },
+          "output": {
+            "admission_id": "adm-1",
+            "status": "terminal",
+            "outcome": "cancelled"
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "prompt.steer_queued",
+          "input": {
+            "session_id": "runtime-1",
+            "admission_id": "adm-1"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "runtime-1",
+              "admission_id": "adm-1"
+            },
+            "wire": "prompt.steer_queued"
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "prompt.resume_queue",
+          "input": {
+            "session_id": "resume-refused"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "resume-refused"
+            },
+            "wire": "prompt.resume_queue"
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "prompt.replace_queued",
+          "input": {
+            "session_id": "runtime-1",
+            "admission_id": "adm-1",
+            "text": "new words",
+            "submission_id": "replace-edit"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "runtime-1",
+              "admission_id": "adm-1",
+              "text": "new words",
+              "submission_id": "replace-edit"
+            },
+            "wire": "prompt.replace_queued"
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "prompt.replace_queued",
+          "input": {
+            "session_id": "runtime-1",
+            "admission_id": "adm-1",
+            "text": "new words",
+            "submission_id": "replace-edit"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "runtime-1",
+              "admission_id": "adm-1",
+              "text": "new words",
+              "submission_id": "replace-edit"
+            },
+            "wire": "prompt.replace_queued"
+          }
+        }
+      ]
+    },
+    {
+      "name": "clarify_batch_snapshot_and_respond",
+      "source": "api/canonical-clarify-lifecycle.test.ts · snapshots expose batch question params without losing already locked answers",
+      "steps": [
+        {
+          "op": "result",
+          "input": {
+            "method": "session.resume",
+            "params": {
+              "session_id": "waiting"
+            },
+            "value": {
+              "session_id": "waiting",
+              "revision": 1,
+              "execution_generation": 3,
+              "prompts": [
+                {
+                  "kind": "clarify",
+                  "prompt_id": "question-1",
+                  "questions": [
+                    {
+                      "qid": "q1",
+                      "question": "Which target?",
+                      "choices": [
+                        "staging"
+                      ],
+                      "multi_select": false
+                    },
+                    {
+                      "qid": "q2",
+                      "question": "Which mode?",
+                      "choices": [
+                        "read only"
+                      ],
+                      "multi_select": false
+                    }
+                  ],
+                  "answers": {
+                    "q1": "staging"
+                  },
+                  "execution_generation": 3
+                }
+              ]
+            }
+          },
+          "output": {
+            "session_id": "waiting",
+            "revision": 1,
+            "execution_generation": 3,
+            "prompts": [
+              {
+                "kind": "clarify",
+                "prompt_id": "question-1",
+                "questions": [
+                  {
+                    "qid": "q1",
+                    "question": "Which target?",
+                    "choices": [
+                      "staging"
+                    ],
+                    "multi_select": false
+                  },
+                  {
+                    "qid": "q2",
+                    "question": "Which mode?",
+                    "choices": [
+                      "read only"
+                    ],
+                    "multi_select": false
+                  }
+                ],
+                "answers": {
+                  "q1": "staging"
+                },
+                "execution_generation": 3
+              }
+            ],
+            "open_requests": [
+              {
+                "id": "question-1",
+                "method": "clarify",
+                "params": {
+                  "session_id": "waiting",
+                  "answers": {
+                    "q1": "staging"
+                  },
+                  "questions": [
+                    {
+                      "qid": "q1",
+                      "question": "Which target?",
+                      "choices": [
+                        "staging"
+                      ],
+                      "multi_select": false
+                    },
+                    {
+                      "qid": "q2",
+                      "question": "Which mode?",
+                      "choices": [
+                        "read only"
+                      ],
+                      "multi_select": false
+                    }
+                  ]
+                }
+              }
+            ],
+            "pending_clarify": {
+              "kind": "clarify",
+              "prompt_id": "question-1",
+              "questions": [
+                {
+                  "qid": "q1",
+                  "question": "Which target?",
+                  "choices": [
+                    "staging"
+                  ],
+                  "multi_select": false
+                },
+                {
+                  "qid": "q2",
+                  "question": "Which mode?",
+                  "choices": [
+                    "read only"
+                  ],
+                  "multi_select": false
+                }
+              ],
+              "answers": {
+                "q1": "staging"
+              },
+              "execution_generation": 3,
+              "request_id": "question-1"
+            },
+            "info": {
+              "execution_generation": 3,
+              "revision": 1
+            }
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "clarify.respond",
+          "input": {
+            "session_id": "waiting",
+            "profile": "default",
+            "request_id": "question-1",
+            "answer": "staging"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "waiting",
+              "execution_generation": 3,
+              "prompt_id": "question-1",
+              "answer": "staging",
+              "profile": "default"
+            },
+            "wire": "clarify.respond"
+          }
+        }
+      ]
+    },
+    {
+      "name": "clarify_live_prompt_skip_and_settle",
+      "source": "api/canonical-clarify-prompt.test.ts live clarify.request/lock; gateway-event/input-requests.settled.test.ts prompt_id settled lifecycle",
+      "steps": [
+        {
+          "op": "event",
+          "input": {
+            "type": "clarify.request",
+            "session_id": "s",
+            "payload": {
+              "kind": "clarify",
+              "prompt_id": "c1",
+              "execution_generation": 7,
+              "question": "Which target?",
+              "choices": [
+                "staging",
+                "prod"
+              ],
+              "multi_select": false
+            }
+          },
+          "output": {
+            "event": {
+              "type": "clarify.request",
+              "session_id": "s",
+              "payload": {
+                "kind": "clarify",
+                "prompt_id": "c1",
+                "execution_generation": 7,
+                "question": "Which target?",
+                "choices": [
+                  "staging",
+                  "prod"
+                ],
+                "multi_select": false,
+                "request_id": "c1"
+              }
+            }
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "clarify.respond",
+          "input": {
+            "session_id": "s",
+            "profile": "default",
+            "request_id": "c1",
+            "answer": "staging"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "s",
+              "execution_generation": 7,
+              "prompt_id": "c1",
+              "answer": "staging",
+              "profile": "default"
+            },
+            "wire": "clarify.respond"
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "clarify.respond",
+          "input": {
+            "session_id": "s",
+            "profile": "default",
+            "request_id": "c1",
+            "answer": ""
+          },
+          "output": {
+            "prepared": {
+              "session_id": "s",
+              "execution_generation": 7,
+              "prompt_id": "c1",
+              "answer": "",
+              "profile": "default"
+            },
+            "wire": "clarify.respond"
+          }
+        },
+        {
+          "op": "event",
+          "input": {
+            "type": "clarify.settled",
+            "session_id": "s",
+            "payload": {
+              "prompt_id": "c1",
+              "execution_generation": 7
+            }
+          },
+          "output": {
+            "event": {
+              "type": "clarify.settled",
+              "session_id": "s",
+              "payload": {
+                "prompt_id": "c1",
+                "execution_generation": 7
+              }
+            }
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "clarify.respond",
+          "input": {
+            "session_id": "s",
+            "profile": "default",
+            "request_id": "c1",
+            "answer": ""
+          },
+          "error": "Prompt is stale or unavailable; reconnect before responding"
+        }
+      ]
+    },
+    {
+      "name": "approval_prompt_and_stale_generation",
+      "source": "api/canonical-protocol.test.ts · canonical receipts preserve admission identity and replay restores fenced controls",
+      "steps": [
+        {
+          "op": "result",
+          "input": {
+            "method": "session.resume",
+            "params": {
+              "session_id": "s"
+            },
+            "value": {
+              "session_id": "s",
+              "stored_session_id": "s",
+              "execution_generation": 3,
+              "prompts": [
+                {
+                  "kind": "approval",
+                  "prompt_id": "p",
+                  "execution_generation": 3,
+                  "command": "test"
+                }
+              ]
+            }
+          },
+          "output": {
+            "session_id": "s",
+            "stored_session_id": "s",
+            "execution_generation": 3,
+            "prompts": [
+              {
+                "kind": "approval",
+                "prompt_id": "p",
+                "execution_generation": 3,
+                "command": "test"
+              }
+            ],
+            "open_requests": [
+              {
+                "id": "p",
+                "method": "approval",
+                "params": {
+                  "session_id": "s",
+                  "request_id": "p",
+                  "command": "test",
+                  "choices": [],
+                  "allow_permanent": false
+                }
+              }
+            ],
+            "pending_approval": {
+              "kind": "approval",
+              "prompt_id": "p",
+              "execution_generation": 3,
+              "command": "test",
+              "request_id": "p"
+            },
+            "info": {
+              "stored_session_id": "s",
+              "execution_generation": 3
+            }
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "approval.respond",
+          "input": {
+            "session_id": "s",
+            "request_id": "p",
+            "choice": "once"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "s",
+              "execution_generation": 3,
+              "prompt_id": "p",
+              "choice": "once"
+            },
+            "wire": "approval.respond"
+          }
+        },
+        {
+          "op": "event",
+          "input": {
+            "type": "message.start",
+            "session_id": "s",
+            "payload": {
+              "execution_generation": 4
+            }
+          },
+          "output": {
+            "event": {
+              "type": "message.start",
+              "session_id": "s",
+              "payload": {
+                "execution_generation": 4
+              }
+            }
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "approval.respond",
+          "input": {
+            "session_id": "s",
+            "request_id": "p",
+            "choice": "once"
+          },
+          "error": "Prompt is stale or unavailable; reconnect before responding"
+        }
+      ]
+    },
+    {
+      "name": "approval_peer_settled_only_target",
+      "source": "gateway-event/input-requests.settled.test.ts · canonical approval.settled clears the bar a peer window answered and leaves other prompts alone",
+      "steps": [
+        {
+          "op": "result",
+          "input": {
+            "method": "session.resume",
+            "params": {
+              "session_id": "s1"
+            },
+            "value": {
+              "session_id": "s1",
+              "revision": 1,
+              "execution_generation": 3,
+              "prompts": [
+                {
+                  "kind": "approval",
+                  "prompt_id": "p-1",
+                  "command": "rm a",
+                  "choices": [
+                    "once",
+                    "deny"
+                  ],
+                  "execution_generation": 3
+                },
+                {
+                  "kind": "approval",
+                  "prompt_id": "p-2",
+                  "command": "rm b",
+                  "choices": [
+                    "once",
+                    "deny"
+                  ],
+                  "execution_generation": 3
+                }
+              ]
+            }
+          },
+          "output": {
+            "session_id": "s1",
+            "revision": 1,
+            "execution_generation": 3,
+            "prompts": [
+              {
+                "kind": "approval",
+                "prompt_id": "p-1",
+                "command": "rm a",
+                "choices": [
+                  "once",
+                  "deny"
+                ],
+                "execution_generation": 3
+              },
+              {
+                "kind": "approval",
+                "prompt_id": "p-2",
+                "command": "rm b",
+                "choices": [
+                  "once",
+                  "deny"
+                ],
+                "execution_generation": 3
+              }
+            ],
+            "open_requests": [
+              {
+                "id": "p-1",
+                "method": "approval",
+                "params": {
+                  "session_id": "s1",
+                  "request_id": "p-1",
+                  "command": "rm a",
+                  "choices": [
+                    "once",
+                    "deny"
+                  ],
+                  "allow_permanent": false
+                }
+              },
+              {
+                "id": "p-2",
+                "method": "approval",
+                "params": {
+                  "session_id": "s1",
+                  "request_id": "p-2",
+                  "command": "rm b",
+                  "choices": [
+                    "once",
+                    "deny"
+                  ],
+                  "allow_permanent": false
+                }
+              }
+            ],
+            "pending_approval": {
+              "kind": "approval",
+              "prompt_id": "p-1",
+              "command": "rm a",
+              "choices": [
+                "once",
+                "deny"
+              ],
+              "execution_generation": 3,
+              "request_id": "p-1"
+            },
+            "info": {
+              "execution_generation": 3,
+              "revision": 1
+            }
+          }
+        },
+        {
+          "op": "event",
+          "input": {
+            "type": "approval.settled",
+            "session_id": "s1",
+            "payload": {
+              "prompt_id": "p-1",
+              "execution_generation": 3
+            }
+          },
+          "output": {
+            "event": {
+              "type": "approval.settled",
+              "session_id": "s1",
+              "payload": {
+                "prompt_id": "p-1",
+                "execution_generation": 3
+              }
+            }
+          }
+        },
+        {
+          "op": "prepare",
+          "method": "approval.respond",
+          "input": {
+            "session_id": "s1",
+            "request_id": "p-1",
+            "choice": "once"
+          },
+          "error": "Prompt is stale or unavailable; reconnect before responding"
+        },
+        {
+          "op": "prepare",
+          "method": "approval.respond",
+          "input": {
+            "session_id": "s1",
+            "request_id": "p-2",
+            "choice": "once"
+          },
+          "output": {
+            "prepared": {
+              "session_id": "s1",
+              "execution_generation": 3,
+              "prompt_id": "p-2",
+              "choice": "once"
+            },
+            "wire": "approval.respond"
+          }
+        }
+      ]
+    },
+    {
+      "name": "server_request_delivery_and_retry",
+      "source": "components/prompt-overlays.test.tsx · keeps a sudo card open when its socket dropped, then sends the password once it is back",
+      "steps": [
+        {
+          "op": "attach",
+          "input": {
+            "transport": "fixture"
+          },
+          "output": {
+            "connected": true
+          }
+        },
+        {
+          "op": "handleFrame",
+          "input": {
+            "frame": {
+              "id": "sudo-1",
+              "jsonrpc": "2.0",
+              "method": "sudo",
+              "params": {
+                "session_id": "s1"
+              }
+            }
+          },
+          "output": {
+            "handled": {
+              "id": "sudo-1",
+              "jsonrpc": "2.0",
+              "method": "sudo",
+              "params": {
+                "session_id": "s1"
+              }
+            },
+            "delivered": [
+              {
+                "id": "sudo-1",
+                "method": "sudo",
+                "params": {
+                  "session_id": "s1"
+                }
+              }
+            ],
+            "sent": [],
+            "hasOpen": true
+          }
+        },
+        {
+          "op": "detach",
+          "input": {
+            "error": "socket closed"
+          },
+          "output": {
+            "connected": false
+          }
+        },
+        {
+          "op": "respond",
+          "input": {
+            "id": "sudo-1",
+            "result": {
+              "value": "pw"
+            }
+          },
+          "output": {
+            "responded": false,
+            "sent": [],
+            "hasOpen": true
+          }
+        },
+        {
+          "op": "reattach",
+          "input": {
+            "transport": "fixture"
+          },
+          "output": {
+            "connected": true
+          }
+        },
+        {
+          "op": "respond_retry",
+          "input": {
+            "id": "sudo-1",
+            "result": {
+              "value": "pw"
+            }
+          },
+          "output": {
+            "responded": true,
+            "sent": [
+              {
+                "jsonrpc": "2.0",
+                "id": "sudo-1",
+                "result": {
+                  "value": "pw"
+                }
+              }
+            ],
+            "hasOpen": false
+          }
+        },
+        {
+          "op": "respond_after_settled",
+          "input": {
+            "id": "sudo-1",
+            "result": {
+              "value": "pw"
+            }
+          },
+          "output": {
+            "responded": false,
+            "sent": [
+              {
+                "jsonrpc": "2.0",
+                "id": "sudo-1",
+                "result": {
+                  "value": "pw"
+                }
+              }
+            ],
+            "hasOpen": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "server_request_expired_respond",
+      "source": "store/clarify.test.ts · still reports the skip when the server request is already gone (expired / other window answered)",
+      "steps": [
+        {
+          "op": "respond",
+          "input": {
+            "id": "req-a",
+            "result": {}
+          },
+          "output": {
+            "responded": false,
+            "hasOpen": false
+          }
+        }
+      ]
+    }
+  ]
+}

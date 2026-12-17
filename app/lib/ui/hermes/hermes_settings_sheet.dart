@@ -94,6 +94,12 @@ class _RuntimePanelHostState extends State<_RuntimePanelHost> {
   late final HermesRuntimeApi _api = HermesRuntimeApi();
 
   @override
+  void dispose() {
+    _api.gateway.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: widget.controller,

@@ -9,6 +9,7 @@ import org.json.JSONObject
  */
 data class HermesRuntimeManifest(
     val runtime: String,
+    val protocolVersion: Int,
     val hostVersion: String,
     val runtimeVersion: String,
     val abi: String,
@@ -19,6 +20,7 @@ data class HermesRuntimeManifest(
     val hermesVersion: String,
     val hermesCommit: String,
     val sharedCommit: String,
+    val desktopCommit: String,
     val nodeVersion: String,
     val nodeMinimumMajor: Int,
     val pythonVersion: String,
@@ -26,6 +28,7 @@ data class HermesRuntimeManifest(
     val capabilities: List<String>,
 ) {
     companion object {
+        const val SUPPORTED_PROTOCOL = 2
         const val ASSET = "runtime/hermes-manifest.json"
 
         fun load(context: Context): HermesRuntimeManifest =
@@ -36,6 +39,7 @@ data class HermesRuntimeManifest(
             val json = JSONObject(text)
             return HermesRuntimeManifest(
                 runtime = json.optString("runtime", "hermes-headless"),
+                protocolVersion = json.optInt("protocolVersion"),
                 hostVersion = json.optString("hostVersion", json.optString("bridgeVersion")),
                 runtimeVersion = json.getString("runtimeVersion"),
                 abi = json.getString("abi"),
@@ -46,6 +50,7 @@ data class HermesRuntimeManifest(
                 hermesVersion = json.optString("hermesVersion"),
                 hermesCommit = json.optString("hermesCommit"),
                 sharedCommit = json.optString("sharedCommit"),
+                desktopCommit = json.optString("desktopCommit"),
                 nodeVersion = json.optString("nodeVersion"),
                 nodeMinimumMajor = json.optInt("nodeMinimumMajor", 24),
                 pythonVersion = json.optString("pythonVersion"),

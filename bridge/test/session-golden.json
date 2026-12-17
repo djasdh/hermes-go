@@ -1,0 +1,539 @@
+{
+  "resumeVerdicts": {
+    "isSessionGoneError": [
+      {
+        "name": "404-error-is-gone",
+        "input": {
+          "error": {
+            "message": "Request failed 404"
+          }
+        },
+        "output": true
+      },
+      {
+        "name": "session-not-found-error-is-gone",
+        "input": {
+          "error": {
+            "message": "Session not found"
+          }
+        },
+        "output": true
+      },
+      {
+        "name": "connection-refused-is-not-gone",
+        "input": {
+          "error": {
+            "message": "ECONNREFUSED"
+          }
+        },
+        "output": false
+      },
+      {
+        "name": "null-is-not-gone",
+        "input": {
+          "error": null
+        },
+        "output": false
+      }
+    ],
+    "goneSessionVerdict": [
+      {
+        "name": "calm-genuinely-gone-drafts",
+        "input": {
+          "createdThisRun": false,
+          "stillListed": false,
+          "switchInFlight": false
+        },
+        "output": "draft"
+      },
+      {
+        "name": "switch-in-flight-retries",
+        "input": {
+          "createdThisRun": false,
+          "stillListed": false,
+          "switchInFlight": true
+        },
+        "output": "retry"
+      },
+      {
+        "name": "still-listed-retries",
+        "input": {
+          "createdThisRun": false,
+          "stillListed": true,
+          "switchInFlight": false
+        },
+        "output": "retry"
+      },
+      {
+        "name": "created-this-run-retries",
+        "input": {
+          "createdThisRun": true,
+          "stillListed": false,
+          "switchInFlight": false
+        },
+        "output": "retry"
+      }
+    ],
+    "resolveResumedBusy": [
+      {
+        "name": "stale-idle-snapshot-keeps-live-busy",
+        "input": {
+          "snapshotRunning": false,
+          "liveBusy": true
+        },
+        "output": true
+      },
+      {
+        "name": "undefined-snapshot-keeps-live-busy",
+        "input": {
+          "liveBusy": true
+        },
+        "output": true
+      },
+      {
+        "name": "null-snapshot-keeps-live-busy",
+        "input": {
+          "snapshotRunning": null,
+          "liveBusy": true
+        },
+        "output": true
+      },
+      {
+        "name": "snapshot-and-live-agree-idle",
+        "input": {
+          "snapshotRunning": false,
+          "liveBusy": false
+        },
+        "output": false
+      },
+      {
+        "name": "undefined-snapshot-and-live-idle",
+        "input": {
+          "liveBusy": false
+        },
+        "output": false
+      },
+      {
+        "name": "running-snapshot-adopted-without-live-state",
+        "input": {
+          "snapshotRunning": true,
+          "liveBusy": false
+        },
+        "output": true
+      },
+      {
+        "name": "running-snapshot-and-live-busy",
+        "input": {
+          "snapshotRunning": true,
+          "liveBusy": true
+        },
+        "output": true
+      }
+    ],
+    "busyChangedDuringResume": [
+      {
+        "name": "stale-pre-disconnect-busy-is-not-new",
+        "input": {
+          "latest": {
+            "busy": true,
+            "turnLive": true,
+            "turnStartedAt": 10000
+          },
+          "baseline": {
+            "busy": true,
+            "turnLive": true,
+            "turnStartedAt": 10000
+          }
+        },
+        "output": false
+      },
+      {
+        "name": "idle-baseline-new-busy-is-new",
+        "input": {
+          "latest": {
+            "busy": true,
+            "turnLive": true,
+            "turnStartedAt": 20000
+          },
+          "baseline": {
+            "busy": false,
+            "turnLive": false,
+            "turnStartedAt": null
+          }
+        },
+        "output": true
+      },
+      {
+        "name": "advanced-turn-start-is-new",
+        "input": {
+          "latest": {
+            "busy": true,
+            "turnLive": true,
+            "turnStartedAt": 20000
+          },
+          "baseline": {
+            "busy": true,
+            "turnLive": true,
+            "turnStartedAt": 10000
+          }
+        },
+        "output": true
+      },
+      {
+        "name": "turn-became-live-is-new",
+        "input": {
+          "latest": {
+            "busy": true,
+            "turnLive": true,
+            "turnStartedAt": 10000
+          },
+          "baseline": {
+            "busy": true,
+            "turnLive": false,
+            "turnStartedAt": 10000
+          }
+        },
+        "output": true
+      },
+      {
+        "name": "new-stream-identity-on-stale-busy-is-new",
+        "input": {
+          "latest": {
+            "busy": true,
+            "turnLive": true,
+            "turnStartedAt": 10000,
+            "streamTurnId": "turn-new",
+            "streamId": "s-new"
+          },
+          "baseline": {
+            "busy": true,
+            "turnLive": true,
+            "turnStartedAt": 10000,
+            "streamTurnId": "turn-old",
+            "streamId": "s-old"
+          }
+        },
+        "output": true
+      }
+    ]
+  },
+  "replayGapOwner": {
+    "gatewayEventSource": [
+      {
+        "name": "tagged-remote-source",
+        "input": {
+          "event": {
+            "connectionId": "backend-a",
+            "profile": "work"
+          }
+        },
+        "output": {
+          "connectionId": "backend-a",
+          "profile": "work"
+        }
+      },
+      {
+        "name": "untagged-local-source",
+        "input": {
+          "event": {
+            "profile": "work"
+          }
+        },
+        "output": {
+          "connectionId": "",
+          "profile": "work"
+        }
+      }
+    ],
+    "eventSourceMatchesOwner": [
+      {
+        "name": "exact-route-same-connection-and-profile",
+        "input": {
+          "event": {
+            "connectionId": "backend-a",
+            "profile": "work"
+          },
+          "owner": {
+            "connectionId": "backend-a",
+            "profile": "work"
+          }
+        },
+        "output": true
+      },
+      {
+        "name": "exact-route-other-connection-does-not-match",
+        "input": {
+          "event": {
+            "connectionId": "backend-a",
+            "profile": "work"
+          },
+          "owner": {
+            "connectionId": "backend-b",
+            "profile": "work"
+          }
+        },
+        "output": false
+      },
+      {
+        "name": "exact-route-other-profile-does-not-match",
+        "input": {
+          "event": {
+            "connectionId": "backend-a",
+            "profile": "work"
+          },
+          "owner": {
+            "connectionId": "backend-a",
+            "profile": "default"
+          }
+        },
+        "output": false
+      },
+      {
+        "name": "bare-profile-matches-untagged-local-event",
+        "input": {
+          "event": {
+            "profile": "work"
+          },
+          "owner": "work"
+        },
+        "output": true
+      },
+      {
+        "name": "bare-profile-rejects-tagged-remote-event",
+        "input": {
+          "event": {
+            "connectionId": "backend-a",
+            "profile": "work"
+          },
+          "owner": "work"
+        },
+        "output": false
+      },
+      {
+        "name": "missing-owner-does-not-match",
+        "input": {
+          "event": {
+            "profile": "work"
+          },
+          "owner": null
+        },
+        "output": false
+      },
+      {
+        "name": "empty-owner-does-not-match",
+        "input": {
+          "event": {
+            "profile": "work"
+          },
+          "owner": ""
+        },
+        "output": false
+      }
+    ]
+  },
+  "reconnectScope": {
+    "matchesReconnectScope": [
+      {
+        "name": "primary-clears-untagged-busy",
+        "input": {
+          "recorded": null,
+          "scope": null,
+          "focused": false
+        },
+        "output": true
+      },
+      {
+        "name": "primary-skips-registry-scoped-session",
+        "input": {
+          "recorded": "conn:connA::default",
+          "scope": null,
+          "focused": false
+        },
+        "output": false
+      },
+      {
+        "name": "scoped-reconcile-retires-own-focused-runtime",
+        "input": {
+          "recorded": "conn:connA::default",
+          "scope": "conn:connA::default",
+          "focused": true
+        },
+        "output": true
+      },
+      {
+        "name": "scoped-reconcile-skips-other-connection",
+        "input": {
+          "recorded": "conn:connB::default",
+          "scope": "conn:connA::default",
+          "focused": false
+        },
+        "output": false
+      },
+      {
+        "name": "scoped-reconcile-skips-primary-untagged",
+        "input": {
+          "recorded": null,
+          "scope": "conn:connA::default",
+          "focused": false
+        },
+        "output": false
+      },
+      {
+        "name": "primary-skips-local-secondary-profile-scope",
+        "input": {
+          "recorded": "jody",
+          "scope": null,
+          "focused": false
+        },
+        "output": false
+      },
+      {
+        "name": "profile-scoped-reconcile-clears-local-secondary",
+        "input": {
+          "recorded": "jody",
+          "scope": "jody",
+          "focused": false
+        },
+        "output": true
+      },
+      {
+        "name": "primary-reconnect-retires-own-connection-runtime",
+        "input": {
+          "recorded": "conn:homelab::default",
+          "scope": {
+            "connectionId": "homelab",
+            "primary": true
+          },
+          "focused": false
+        },
+        "output": true
+      },
+      {
+        "name": "primary-reconnect-skips-other-connection-runtime",
+        "input": {
+          "recorded": "conn:other-host::default",
+          "scope": {
+            "connectionId": "homelab",
+            "primary": true
+          },
+          "focused": false
+        },
+        "output": false
+      },
+      {
+        "name": "primary-reconnect-leaves-focused-runtime-to-resume",
+        "input": {
+          "recorded": "conn:homelab::default",
+          "scope": {
+            "connectionId": "homelab",
+            "primary": true
+          },
+          "focused": true
+        },
+        "output": false
+      },
+      {
+        "name": "primary-reconnect-spares-live-secondary-on-same-connection",
+        "input": {
+          "recorded": "conn:homelab::jody",
+          "scope": {
+            "connectionId": "homelab",
+            "liveSecondaryScopes": [
+              "conn:homelab::jody"
+            ],
+            "primary": true
+          },
+          "focused": false
+        },
+        "output": false
+      },
+      {
+        "name": "primary-reconnect-retires-primary-profile-on-same-connection",
+        "input": {
+          "recorded": "conn:homelab::default",
+          "scope": {
+            "connectionId": "homelab",
+            "liveSecondaryScopes": [
+              "conn:homelab::jody"
+            ],
+            "primary": true
+          },
+          "focused": false
+        },
+        "output": true
+      }
+    ]
+  },
+  "storedRuntimeIds": {
+    "storedSessionIdForNotification": [
+      {
+        "name": "translates-runtime-id-to-stored-id",
+        "input": {
+          "id": "runtime-123",
+          "map": [
+            [
+              "stored-abc",
+              "runtime-123"
+            ]
+          ]
+        },
+        "output": "stored-abc"
+      },
+      {
+        "name": "unknown-id-passes-through",
+        "input": {
+          "id": "stored-xyz",
+          "map": [
+            [
+              "stored-abc",
+              "runtime-123"
+            ]
+          ]
+        },
+        "output": "stored-xyz"
+      },
+      {
+        "name": "empty-map-passes-through",
+        "input": {
+          "id": "runtime-123",
+          "map": []
+        },
+        "output": "runtime-123"
+      },
+      {
+        "name": "selects-matching-stored-id-among-several",
+        "input": {
+          "id": "runtime-2",
+          "map": [
+            [
+              "stored-1",
+              "runtime-1"
+            ],
+            [
+              "stored-2",
+              "runtime-2"
+            ],
+            [
+              "stored-3",
+              "runtime-3"
+            ]
+          ]
+        },
+        "output": "stored-2"
+      },
+      {
+        "name": "stored-key-is-not-treated-as-runtime-id",
+        "input": {
+          "id": "stored-1",
+          "map": [
+            [
+              "stored-1",
+              "runtime-1"
+            ]
+          ]
+        },
+        "output": "stored-1"
+      }
+    ]
+  }
+}

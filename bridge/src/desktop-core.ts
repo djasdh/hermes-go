@@ -27,7 +27,9 @@ export class DesktopCore {
   private readonly replayProfiles = new Map<string, { sessionId: string; profile: string }>()
   private closed = false
 
-  constructor(private readonly client: GatewayClient, private readonly publish: (event: Fields) => void) {}
+  constructor(private readonly client: GatewayClient, private readonly publish: (event: Fields, profile?: string) => void,
+    private readonly snapshot?: (profile: string, raw: Fields, page?: Fields | null) => void,
+    private readonly prefetch?: (params: Fields) => Promise<Fields | null>) {}
 
   close(): void {
     this.closed = true
@@ -54,10 +56,9 @@ export class DesktopCore {
 
   /**
    * 对齐官方 normalizeCanonicalEvent：事件自带 profile 优先，已知 replay_epoch
-   * 精确归属。无唯一候选时返回 undefined——事件仍可按 legacy gateway.event
-   * 发布，但不得写入任何 Profile 的协议状态。
+   * 精确归属。无唯一候选时返回 undefined，不能写入任何 Profile 的协议状态。
    */
-  private routeProfile(event: Fields): string | undefined {
+  routeProfile(event: Fields): string | undefined {
     if (typeof event.profile === 'string' && event.profile) return canonicalProfile(event.profile)
     const sessionId = event.session_id
     if (typeof sessionId !== 'string' || !sessionId) return 'default'
@@ -93,20 +94,20 @@ export class DesktopCore {
   }
 
   private forward(event: Fields, profile: string | undefined): void {
+    if (profile === undefined) return this.publish(event, undefined)
     // 控制帧不属于文本流，尤其不能让终态过滤丢失授权结算和重放缺口通知。
     const type = String(event.type)
-    const filtered = type.startsWith('message.') || type.startsWith('tool.') || type === 'session.info'
+    const filtered = type.startsWith('message.') || type.startsWith('tool.') || type.startsWith('reasoning.') || type === 'session.info'
       || type === 'approval.request' || type === 'clarify.request'
-      ? this.stream.accept(event, profile ?? 'default') : event
+      ? this.stream.accept(event, profile) : event
     if (!filtered) return
-    // 来源不唯一时只按 legacy gateway.event 原样发布，不写入任何 Profile 的协议状态。
-    if (profile !== undefined && typeof filtered.session_id === 'string' && isRecord(filtered.payload)) {
+    if (typeof filtered.session_id === 'string' && isRecord(filtered.payload)) {
       // 非法 pending 元素不能进入 Desktop 的 pending 投影。
       if (!Array.isArray(filtered.payload.pending) || filtered.payload.pending.every(isRecord)) {
         this.sessions.event(filtered, profile)
       }
     }
-    this.publish(filtered)
+    this.publish(filtered, profile)
   }
 
   private release(key: string, barrier: Barrier): void {
@@ -130,7 +131,13 @@ export class DesktopCore {
     return barrier
   }
 
-  async request(method: string, params: Fields, timeout: number | undefined, desktop: boolean,
+  holdViewer(params: Fields, afterReply: Array<() => void>) {
+    if (typeof params.session_id === 'string') {
+      this.hold(canonicalSessionKey(params.session_id, params.profile), afterReply)
+    }
+  }
+
+  async request(method: string, params: Fields, timeout: number | undefined,
     afterReply: Array<() => void>): Promise<unknown> {
     const initial = isResume(method) && typeof params.session_id === 'string'
       ? this.hold(canonicalSessionKey(params.session_id, params.profile), afterReply) : undefined
@@ -140,7 +147,9 @@ export class DesktopCore {
       const key = canonicalSessionKey(prepared.session_id, profile)
       const barrier = isResume(wire) && typeof prepared.session_id === 'string'
         ? initial ?? this.hold(key, afterReply) : undefined
+      const page = barrier && this.prefetch?.(prepared).catch(() => null)
       const result = await this.client.request(wire, prepared, timeout)
+      const prefetched = page && await page
       if (this.closed) throw new BridgeError('DISCONNECTED', '连接已切换')
       if (barrier && this.barriers.get(key) !== barrier) {
         throw new BridgeError('STALE_SNAPSHOT', '恢复期间事件缓存已满，请重新加载会话')
@@ -162,14 +171,10 @@ export class DesktopCore {
           barrier.sequence = result.last_sequence
         }
         // JsonRpcChannel 已在结果回调前投递 open_requests；这里只恢复协议状态，避免二次投递。
-        if (!desktop) this.sessions.observeSnapshot(wire, prepared, result)
+        this.snapshot?.(profile, result, prefetched)
       }
       return result
     }
-    if (desktop) return this.sessions.request(method, params, send)
-    if (isResume(method) && typeof params.session_id === 'string') {
-      return this.sessions.resume(`gateway:${method}`, params, () => send(method, params))
-    }
-    return send(method, params)
+    return this.sessions.request(method, params, send)
   }
 }

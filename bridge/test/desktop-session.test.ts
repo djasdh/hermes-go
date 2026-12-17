@@ -60,7 +60,7 @@ test('desktop-golden snapshots/requests：丢失请求保留同一 id 且与官�
   for (const { profile, value } of golden.snapshots) {
     const snapshot = deepFreeze(structuredClone(value))
     const before = structuredClone(value)
-    session.observeSnapshot('session.resume', { session_id: 'same', profile }, snapshot)
+    await session.request('session.resume', { session_id: 'same', profile }, async () => ({ ...snapshot }))
     assert.deepEqual(snapshot, before)
   }
 
@@ -128,7 +128,7 @@ test('desktop-golden flights：同连接同会话合并，其他连接与会话�
   let count = 0
   const results = await Promise.all(
     golden.flights.inputs.map(([connectionId, storedSessionId]) =>
-      sessionFor(connectionId).resume(
+      sessionFor(connectionId).request(
         'session.resume',
         { session_id: storedSessionId, profile: 'default' },
         async () => ({ session_id: `rt-${++count}` }),
@@ -136,21 +136,21 @@ test('desktop-golden flights：同连接同会话合并，其他连接与会话�
     ),
   )
 
-  assert.deepEqual(results, golden.flights.results)
+  assert.deepEqual(results.map(row => ({ session_id: (row as GoldenSnapshot['value']).session_id })), golden.flights.results)
   assert.equal(count, golden.flights.count)
 })
 
 test('event 克隆后同步，profile 参数优先且不修改调用方', async () => {
   const session = new DesktopSession('event-conn')
-  session.observeSnapshot(
+  await session.request(
     'session.resume',
     { session_id: 'same', profile: 'beta' },
-    {
+    async () => ({
       session_id: 'same',
       revision: 20,
       execution_generation: 9,
       prompts: [{ kind: 'approval', prompt_id: 'beta-prompt', execution_generation: 9 }],
-    },
+    }),
   )
 
   const infoEvent = deepFreeze({
@@ -220,7 +220,7 @@ test('event 克隆后同步，profile 参数优先且不修改调用方', async 
   )
 })
 
-test('observeSnapshot 吸收权威快照状态且不修改输入', async () => {
+test('恢复后权威快照为后续变更和交互提供围栏', async () => {
   const session = new DesktopSession('observe-conn')
   const snapshot = deepFreeze({
     session_id: 's',
@@ -232,7 +232,7 @@ test('observeSnapshot 吸收权威快照状态且不修改输入', async () => {
   })
   const before = structuredClone(snapshot)
 
-  session.observeSnapshot('gateway:session.resume', { session_id: 's', profile: 'work' }, snapshot)
+  await session.request('session.resume', { session_id: 's', profile: 'work' }, async () => ({ ...snapshot }))
   assert.deepEqual(snapshot, before)
 
   const prepared: Array<{ wire: string; prepared: Record<string, unknown> }> = []
@@ -409,10 +409,10 @@ test('request 成功路径：恢复、审批、反问、提交、变更、命令
 
 test('request 仅按官方 retryableFence 条件重试且最多一次', async () => {
   const session = new DesktopSession('retry-conn')
-  session.observeSnapshot(
+  await session.request(
     'session.resume',
     { session_id: 's', profile: 'p' },
-    { session_id: 's', revision: 4, execution_generation: 2, prompts: [] },
+    async () => ({ session_id: 's', revision: 4, execution_generation: 2, prompts: [] }),
   )
 
   let attempts = 0
@@ -623,41 +623,4 @@ test('内部 request 合并同 Profile/会话/语义的恢复，并隔离其他�
   const [strongerFullResult, strongerOmittedResult] = await Promise.all([strongerFull, strongerOmitted])
   assert.equal(strongerSends, 1)
   assert.deepEqual(strongerFullResult, strongerOmittedResult)
-})
-
-test('resume 公共方法隔离内部 request 与 gateway 模式结果形状', async () => {
-  const session = new DesktopSession('mode-conn')
-  let internalSends = 0
-  let gatewayRuns = 0
-
-  const internal = session.request('session.resume', { session_id: 's', profile: 'work' }, async () => {
-    internalSends += 1
-    await delay()
-    return { session_id: 's', revision: 4, execution_generation: 2, prompts: [], messages: [], info: {} }
-  })
-
-  let releaseGateway!: () => void
-  const gatewayGate = new Promise<void>((resolve) => {
-    releaseGateway = resolve
-  })
-  const rawSnapshot = { session_id: 's', revision: 4, execution_generation: 2, prompts: [], messages: [] }
-  const gatewayRun = async () => {
-    gatewayRuns += 1
-    await gatewayGate
-    return rawSnapshot
-  }
-  const gatewayA = session.resume('gateway:session.resume', { session_id: 's', profile: 'work' }, gatewayRun)
-  const gatewayB = session.resume('gateway:session.resume', { session_id: 's', profile: 'work' }, gatewayRun)
-
-  const internalResult = (await internal) as Record<string, unknown>
-  assert.equal(internalSends, 1)
-  assert.ok(Array.isArray(internalResult.open_requests))
-  assert.equal(gatewayRuns, 1)
-
-  releaseGateway()
-  const [firstGateway, secondGateway] = await Promise.all([gatewayA, gatewayB])
-  assert.equal(firstGateway, rawSnapshot)
-  assert.equal(secondGateway, rawSnapshot)
-  assert.equal(gatewayRuns, 1)
-  assert.equal('open_requests' in rawSnapshot, false)
 })

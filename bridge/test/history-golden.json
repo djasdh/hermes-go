@@ -1,0 +1,66 @@
+[
+  {
+    "input": {
+      "op": "tail",
+      "start": 181
+    },
+    "state": {
+      "cursorBacked": true,
+      "nextCursor": "cursor-181",
+      "nextOffset": 120,
+      "oldestRowId": 181,
+      "possiblyTruncated": true
+    }
+  },
+  {
+    "input": {
+      "op": "older",
+      "start": 61
+    },
+    "state": {
+      "cursorBacked": true,
+      "nextCursor": "cursor-61",
+      "nextOffset": 240,
+      "oldestRowId": 61,
+      "possiblyTruncated": true
+    }
+  },
+  {
+    "input": {
+      "op": "refresh",
+      "start": 196,
+      "last": 315
+    },
+    "state": {
+      "cursorBacked": true,
+      "nextCursor": "cursor-61",
+      "nextOffset": 240,
+      "oldestRowId": 61,
+      "possiblyTruncated": true
+    }
+  },
+  {
+    "input": {
+      "op": "refresh",
+      "start": 131,
+      "last": 250
+    },
+    "state": {
+      "cursorBacked": true,
+      "nextCursor": "cursor-61",
+      "nextOffset": 190,
+      "oldestRowId": 61,
+      "possiblyTruncated": true
+    }
+  },
+  {
+    "input": {
+      "op": "release",
+      "start": 120
+    },
+    "state": {
+      "nextOffset": 70,
+      "possiblyTruncated": true
+    }
+  }
+]

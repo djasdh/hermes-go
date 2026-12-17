@@ -43,14 +43,14 @@ class HermesBridgeProtocolTest {
         val encoded = JSONObject(
             HermesBridgeProtocol.encodeCall(
                 "kotlin-7",
-                "gateway.request",
-                JSONObject().put("method", "runtime.describe"),
+                "desktop.request",
+                JSONObject().put("method", "session.interrupt"),
             ),
         )
         assertEquals("call", encoded.getString("type"))
         assertEquals("kotlin-7", encoded.getString("id"))
-        assertEquals("gateway.request", encoded.getString("method"))
-        assertEquals("runtime.describe", encoded.getJSONObject("params").getString("method"))
+        assertEquals("desktop.request", encoded.getString("method"))
+        assertEquals("session.interrupt", encoded.getJSONObject("params").getString("method"))
 
         val bare = JSONObject(HermesBridgeProtocol.encodeCall("kotlin-8", "status", null))
         assertEquals(false, bare.has("params"))

@@ -37,7 +37,7 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
   Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
     final safe = params ?? const <String, Object?>{};
     calls.add(_FakeCall(method, safe));
-    if (method == 'gateway.request') {
+    if (method == 'desktop.request') {
       final gatewayMethod = safe['method'] as String? ?? '';
       final gatewayParams = (safe['params'] as Map?)?.cast<String, Object?>() ?? const <String, Object?>{};
       final handler = onGateway;
@@ -49,7 +49,7 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
 
   List<Map<String, Object?>> gatewayParamsFor(String gatewayMethod) => [
     for (final call in calls)
-      if (call.method == 'gateway.request' && call.params['method'] == gatewayMethod)
+      if (call.method == 'desktop.request' && call.params['method'] == gatewayMethod)
         (call.params['params'] as Map).cast<String, Object?>(),
   ];
 
@@ -89,7 +89,11 @@ Map<String, Object?> _row(String id, {String? title, bool running = false, bool 
   'pinned': pinned,
 };
 
-Map<String, Object?> _snapshot({String storedId = 'stored-1', String runtimeId = 'runtime-1', String? subscriptionId}) => {
+Map<String, Object?> _snapshot({
+  String storedId = 'stored-1',
+  String runtimeId = 'runtime-1',
+  String? subscriptionId,
+}) => {
   'session_id': runtimeId,
   'stored_session_id': storedId,
   'revision': 3,
@@ -97,8 +101,24 @@ Map<String, Object?> _snapshot({String storedId = 'stored-1', String runtimeId =
   'subscription_id': ?subscriptionId,
   'running': false,
   'info': {'title': '会话 $storedId', 'model': 'deepseek-chat', 'provider': 'deepseek', 'approval_mode': 'smart'},
-  'messages': <Object?>[],
-  'prompts': <Object?>[],
+  'desktopState': {
+    'epoch': 'epoch-1',
+    'profile': 'default',
+    'session_id': runtimeId,
+    'stored_session_id': storedId,
+    'version': 1,
+    'state': {
+      'messages': <Object?>[],
+      'busy': false,
+      'model': 'deepseek-chat',
+      'provider': 'deepseek',
+      'revision': 3,
+      'executionGeneration': 1,
+      'title': '会话 $storedId',
+      'prompts': <Object?>[],
+      'queue': <Object?>[],
+    },
+  },
 };
 
 void main() {
@@ -122,11 +142,7 @@ void main() {
       if (rows != null) {
         client.onGateway = (method, params) async {
           if (method == 'session.list') {
-            return {
-              'sessions': rows,
-              'scope': params['scope'] == 'live' ? 'live' : 'stored',
-              'next_cursor': null,
-            };
+            return {'sessions': rows, 'scope': params['scope'] == 'live' ? 'live' : 'stored', 'next_cursor': null};
           }
           return _defaultGateway(method, params);
         };
@@ -173,7 +189,12 @@ void main() {
     });
 
     test('exports a non-current stored session by attaching and detaching around the RPC', () async {
-      await setUpController(rows: [_row('stored-1'), _row('stored-2', title: '旧会话')]);
+      await setUpController(
+        rows: [
+          _row('stored-1'),
+          _row('stored-2', title: '旧会话'),
+        ],
+      );
       client.onGateway = (method, params) async {
         if (method == 'session.list') {
           return {
@@ -203,7 +224,7 @@ void main() {
       expect(exported!.content, '导出的内容');
       final historyMethods = [
         for (final call in client.calls)
-          if (call.method == 'gateway.request' &&
+          if (call.method == 'desktop.request' &&
               const {'session.resume', 'session.export', 'session.detach'}.contains(call.params['method']))
             call.params['method'],
       ];
@@ -213,7 +234,7 @@ void main() {
         'format': 'md',
         'redact': true,
       });
-      expect(client.gatewayParamsFor('session.detach').single['subscription_id'], 'sub-2');
+      expect(client.gatewayParamsFor('session.detach').single, {'session_id': 'runtime-2'});
     });
 
     test('export failure and draft/legacy cases surface an error and return null', () async {
@@ -236,13 +257,16 @@ void main() {
           };
         }
         if (method == 'session.resume') {
+          return _snapshot();
+        }
+        if (method == 'session.delete') {
           if (deleting) {
             throw const HermesRuntimeException('GATEWAY_RPC_ERROR', 'not found', {
               'rpcCode': 4001,
               'rpcData': {'reason': 'not_found'},
             });
           }
-          return _snapshot();
+          return {'deleted': true};
         }
         return _defaultGateway(method, params);
       };
@@ -260,7 +284,12 @@ void main() {
     });
 
     test('delete treats not_found as already deleted for a non-current row', () async {
-      await setUpController(rows: [_row('stored-1'), _row('stored-2', title: '幽灵会话')]);
+      await setUpController(
+        rows: [
+          _row('stored-1'),
+          _row('stored-2', title: '幽灵会话'),
+        ],
+      );
       client.onGateway = (method, params) async {
         if (method == 'session.list') {
           return {
@@ -290,7 +319,12 @@ void main() {
     });
 
     test('delete refuses a non-current running row before touching the gateway', () async {
-      await setUpController(rows: [_row('stored-1'), _row('stored-2', title: '运行中', running: true)]);
+      await setUpController(
+        rows: [
+          _row('stored-1'),
+          _row('stored-2', title: '运行中', running: true),
+        ],
+      );
 
       final deleted = await controller.deleteSession('stored-2');
 

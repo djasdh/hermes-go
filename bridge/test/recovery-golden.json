@@ -1,0 +1,1002 @@
+{
+  "source": {
+    "repository": "NousResearch/hermes-agent",
+    "commit": "446e305fe5508432c6980f06e43d92dab74d0ba0",
+    "license": "MIT",
+    "modules": [
+      "apps/desktop/src/app/session/session-state-cache.ts",
+      "apps/desktop/electron/prepared-submissions.ts",
+      "apps/desktop/electron/hardening.ts"
+    ],
+    "officialTests": [
+      "apps/desktop/src/app/session/session-state-cache.test.ts",
+      "apps/desktop/electron/prepared-submissions.test.ts"
+    ]
+  },
+  "sessionStateCache": {
+    "constants": {
+      "input": {
+        "source": "exported defaults of session-state-cache.ts"
+      },
+      "output": {
+        "defaultWarmSessionTranscriptCount": 24,
+        "defaultWarmSessionTranscriptBytes": 33554432
+      }
+    },
+    "cases": [
+      {
+        "id": "eviction-lru-count-and-owner-cleanup",
+        "source": "apps/desktop/src/app/session/session-state-cache.test.ts:27-65",
+        "input": {
+          "limits": {
+            "maxBytes": "Infinity",
+            "maxCount": 2
+          },
+          "initialSets": [
+            {
+              "runtimeId": "runtime-a",
+              "storedSessionId": "stored-a"
+            },
+            {
+              "runtimeId": "runtime-b",
+              "storedSessionId": "stored-b"
+            },
+            {
+              "runtimeId": "runtime-c",
+              "storedSessionId": "stored-c"
+            }
+          ],
+          "readBeforeFirstPrune": "runtime-a",
+          "ownerRecycle": {
+            "storedSessionId": "stored-a",
+            "runtimeId": "runtime-new-owner"
+          },
+          "laterSet": {
+            "runtimeId": "runtime-d",
+            "storedSessionId": "stored-d"
+          }
+        },
+        "output": {
+          "afterFirstPrune": {
+            "keys": [
+              "runtime-a",
+              "runtime-c"
+            ],
+            "evicted": [
+              "runtime-b"
+            ],
+            "owners": {
+              "stored-a": "runtime-a",
+              "stored-c": "runtime-c"
+            }
+          },
+          "afterRecycleAndSecondPrune": {
+            "keys": [
+              "runtime-a",
+              "runtime-d"
+            ],
+            "evicted": [
+              "runtime-b",
+              "runtime-c"
+            ],
+            "owners": {
+              "stored-a": "runtime-new-owner",
+              "stored-d": "runtime-d"
+            }
+          }
+        }
+      },
+      {
+        "id": "eviction-byte-capacity",
+        "source": "apps/desktop/src/app/session/session-state-cache.test.ts:67-81",
+        "input": {
+          "limits": {
+            "maxBytes": 600,
+            "maxCount": 10
+          },
+          "sets": [
+            {
+              "runtimeId": "small",
+              "storedSessionId": "small",
+              "text": "x"
+            },
+            {
+              "runtimeId": "large",
+              "storedSessionId": "large",
+              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          ]
+        },
+        "output": {
+          "evicted": [
+            "small",
+            "large"
+          ],
+          "keys": [],
+          "size": 0
+        }
+      },
+      {
+        "id": "weigh-incremental-without-serializing",
+        "source": "apps/desktop/src/app/session/session-state-cache.test.ts:83-121",
+        "input": {
+          "limits": "defaults",
+          "runtimeId": "runtime-a",
+          "storedSessionId": "stored-a",
+          "firstMessages": [
+            {
+              "id": "a-user",
+              "role": "user",
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "a"
+                }
+              ]
+            },
+            {
+              "id": "a-assistant",
+              "role": "assistant",
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "reply a"
+                }
+              ]
+            }
+          ],
+          "appendedMessages": [
+            {
+              "id": "b-user",
+              "role": "user",
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "b"
+                }
+              ]
+            },
+            {
+              "id": "b-assistant",
+              "role": "assistant",
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "reply b"
+                }
+              ]
+            }
+          ],
+          "note": "前两条消息的 parts 用可枚举 getter 计数访问；JSON.stringify 计数应保持为 0"
+        },
+        "output": {
+          "readsAfterFirstWeigh": 2,
+          "readsAfterGrowth": 2,
+          "stringifyCalls": 0
+        }
+      },
+      {
+        "id": "weigh-tool-payloads",
+        "source": "apps/desktop/src/app/session/session-state-cache.test.ts:123-152",
+        "input": {
+          "limits": {
+            "maxBytes": 2000,
+            "maxCount": 10
+          },
+          "runtimeId": "tool-heavy",
+          "storedSessionId": "tool-heavy",
+          "messages": [
+            {
+              "id": "tool-assistant",
+              "role": "assistant",
+              "parts": [
+                {
+                  "type": "tool-call",
+                  "toolCallId": "call-1",
+                  "toolName": "terminal",
+                  "args": {
+                    "command": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                  },
+                  "argsText": "{}",
+                  "result": {
+                    "output": [
+                      "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+                      {
+                        "nested": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "output": {
+          "evicted": [
+            "tool-heavy"
+          ],
+          "keys": [],
+          "size": 0
+        }
+      },
+      {
+        "id": "weigh-large-tool-output-within-factor-two",
+        "source": "apps/desktop/src/app/session/session-state-cache.test.ts:154-194",
+        "input": {
+          "limitsTested": "serializedBytes / 2 evicts (1), serializedBytes * 2 keeps (0)",
+          "cases": [
+            {
+              "label": "empty strings",
+              "length": 100000,
+              "pattern": "all empty strings"
+            },
+            {
+              "label": "short strings",
+              "length": 100000,
+              "pattern": "index % 2 ? \"ok\" : \"\""
+            },
+            {
+              "label": "short strings beside long text",
+              "prefix": {
+                "length": 50000,
+                "value": "ok"
+              },
+              "suffix": {
+                "length": 200000,
+                "value": "x"
+              }
+            }
+          ]
+        },
+        "output": [
+          {
+            "label": "empty strings",
+            "serializedBytes": 600334,
+            "evictionsAtHalf": 1,
+            "evictionsAtDouble": 0
+          },
+          {
+            "label": "short strings",
+            "serializedBytes": 800334,
+            "evictionsAtHalf": 1,
+            "evictionsAtDouble": 0
+          },
+          {
+            "label": "short strings beside long text",
+            "serializedBytes": 900340,
+            "evictionsAtHalf": 1,
+            "evictionsAtDouble": 0
+          }
+        ]
+      },
+      {
+        "id": "protected-referenced-busy-awaiting-needs-input",
+        "source": "apps/desktop/src/app/session/session-state-cache.test.ts:196-216",
+        "input": {
+          "limits": {
+            "maxBytes": 0,
+            "maxCount": 0
+          },
+          "cases": [
+            {
+              "label": "referenced (active/tiled)",
+              "referenced": true,
+              "storedSessionId": "protected",
+              "flags": {
+                "busy": false,
+                "awaitingResponse": false,
+                "needsInput": false
+              }
+            },
+            {
+              "label": "busy",
+              "referenced": false,
+              "storedSessionId": "protected",
+              "flags": {
+                "busy": true,
+                "awaitingResponse": false,
+                "needsInput": false
+              }
+            },
+            {
+              "label": "awaiting",
+              "referenced": false,
+              "storedSessionId": "protected",
+              "flags": {
+                "busy": false,
+                "awaitingResponse": true,
+                "needsInput": false
+              }
+            },
+            {
+              "label": "needs input",
+              "referenced": false,
+              "storedSessionId": "protected",
+              "flags": {
+                "busy": false,
+                "awaitingResponse": false,
+                "needsInput": true
+              }
+            }
+          ]
+        },
+        "output": [
+          {
+            "label": "referenced (active/tiled)",
+            "retained": true,
+            "keys": [
+              "protected"
+            ]
+          },
+          {
+            "label": "busy",
+            "retained": true,
+            "keys": [
+              "protected"
+            ]
+          },
+          {
+            "label": "awaiting",
+            "retained": true,
+            "keys": [
+              "protected"
+            ]
+          },
+          {
+            "label": "needs input",
+            "retained": true,
+            "keys": [
+              "protected"
+            ]
+          }
+        ]
+      },
+      {
+        "id": "drafts-and-pending-messages-stay-put",
+        "source": "apps/desktop/src/app/session/session-state-cache.test.ts:218-234",
+        "input": {
+          "limits": {
+            "maxBytes": 0,
+            "maxCount": 0
+          },
+          "entries": [
+            {
+              "runtimeId": "draft",
+              "storedSessionId": null,
+              "messages": [
+                {
+                  "id": "draft-user",
+                  "role": "user",
+                  "parts": [
+                    {
+                      "type": "text",
+                      "text": "draft"
+                    }
+                  ]
+                },
+                {
+                  "id": "draft-assistant",
+                  "role": "assistant",
+                  "parts": [
+                    {
+                      "type": "text",
+                      "text": "reply draft"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "runtimeId": "pending",
+              "storedSessionId": "pending",
+              "messages": [
+                {
+                  "id": "pending-assistant",
+                  "role": "assistant",
+                  "parts": [],
+                  "pending": true
+                }
+              ]
+            }
+          ]
+        },
+        "output": {
+          "keys": [
+            "draft",
+            "pending"
+          ],
+          "hasDraft": true,
+          "hasPending": true
+        }
+      },
+      {
+        "id": "authority-probe-evicts-orphaned-after-settle",
+        "source": "apps/desktop/src/app/session/session-state-cache.test.ts:246-286",
+        "input": {
+          "limits": {
+            "maxBytes": 0,
+            "maxCount": 0
+          },
+          "cases": [
+            {
+              "label": "busy",
+              "runtimeId": "orphaned",
+              "storedSessionId": "orphaned",
+              "initialState": {
+                "busy": true,
+                "awaitingResponse": false
+              },
+              "authoritativeSnapshots": [
+                {
+                  "busy": true,
+                  "awaitingResponse": false
+                },
+                {
+                  "busy": false,
+                  "awaitingResponse": false
+                }
+              ]
+            },
+            {
+              "label": "awaiting",
+              "runtimeId": "orphaned",
+              "storedSessionId": "orphaned",
+              "initialState": {
+                "busy": false,
+                "awaitingResponse": true
+              },
+              "authoritativeSnapshots": [
+                {
+                  "busy": false,
+                  "awaitingResponse": true
+                },
+                {
+                  "busy": false,
+                  "awaitingResponse": false
+                }
+              ]
+            }
+          ]
+        },
+        "output": [
+          {
+            "label": "busy",
+            "midTurnRetained": true,
+            "afterSettleRetained": false,
+            "evicted": [
+              "orphaned"
+            ],
+            "keys": []
+          },
+          {
+            "label": "awaiting",
+            "midTurnRetained": true,
+            "afterSettleRetained": false,
+            "evicted": [
+              "orphaned"
+            ],
+            "keys": []
+          }
+        ]
+      },
+      {
+        "id": "authority-probe-evicts-dropped-record",
+        "source": "apps/desktop/src/app/session/session-state-cache.test.ts:288-305",
+        "input": {
+          "limits": {
+            "maxBytes": 0,
+            "maxCount": 0
+          },
+          "runtimeId": "working",
+          "storedSessionId": "working",
+          "busy": true,
+          "authoritativeSequence": [
+            "working busy",
+            "record dropped"
+          ]
+        },
+        "output": {
+          "beforeDropRetained": true,
+          "afterDropRetained": false,
+          "evicted": [
+            "working"
+          ],
+          "keys": []
+        }
+      },
+      {
+        "id": "legacy-no-probe-keeps-busy-awaiting",
+        "source": "apps/desktop/src/app/session/session-state-cache.test.ts:307-325",
+        "input": {
+          "limits": {
+            "maxBytes": 0,
+            "maxCount": 0
+          },
+          "isAuthoritativelyActive": "not wired",
+          "authoritativeSettled": {
+            "busy": false,
+            "awaitingResponse": false
+          },
+          "cases": [
+            {
+              "label": "busy",
+              "storedSessionId": "working",
+              "busy": true,
+              "awaitingResponse": false
+            },
+            {
+              "label": "awaiting",
+              "storedSessionId": "working",
+              "busy": false,
+              "awaitingResponse": true
+            }
+          ]
+        },
+        "output": [
+          {
+            "label": "busy",
+            "retained": true,
+            "keys": [
+              "working"
+            ]
+          },
+          {
+            "label": "awaiting",
+            "retained": true,
+            "keys": [
+              "working"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "preparedSubmissions": {
+    "cases": [
+      {
+        "id": "acknowledged-reopen-delete-origin-isolation",
+        "source": "apps/desktop/electron/prepared-submissions.test.ts:9-25",
+        "input": {
+          "origin": "http://localhost:5174",
+          "otherOrigin": "http://other:5174",
+          "initialUpdates": [
+            {
+              "key": "[\"remote\",\"profile-a\",\"stored-a\"]",
+              "entry": {
+                "id": "id-a",
+                "text": "Ω 👩🏽‍💻 é\n  []",
+                "attachments": [
+                  {
+                    "id": "asset",
+                    "path": "/tmp/Ω"
+                  }
+                ],
+                "params": {
+                  "session_id": "live-a"
+                }
+              }
+            },
+            {
+              "key": "other-profile",
+              "entry": {
+                "id": "id-b"
+              }
+            }
+          ],
+          "delete": {
+            "key": "[\"remote\",\"profile-a\",\"stored-a\"]",
+            "entry": null
+          }
+        },
+        "output": {
+          "journalNamesAfterUpdate": [
+            "prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json"
+          ],
+          "reopenedRead": {
+            "[\"remote\",\"profile-a\",\"stored-a\"]": {
+              "id": "id-a",
+              "text": "Ω 👩🏽‍💻 é\n  []",
+              "attachments": [
+                {
+                  "id": "asset",
+                  "path": "/tmp/Ω"
+                }
+              ],
+              "params": {
+                "session_id": "live-a"
+              }
+            },
+            "other-profile": {
+              "id": "id-b"
+            }
+          },
+          "otherOriginRead": {},
+          "afterDeleteRead": {
+            "other-profile": {
+              "id": "id-b"
+            }
+          },
+          "reopenedAgainRead": {
+            "other-profile": {
+              "id": "id-b"
+            }
+          },
+          "journalNamesAfterDelete": [
+            "prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json"
+          ]
+        }
+      },
+      {
+        "id": "compare-and-set-across-reopen",
+        "source": "apps/desktop/electron/prepared-submissions.ts:56-67 compareAndSet contract",
+        "input": {
+          "origin": "http://localhost:5174",
+          "operations": [
+            {
+              "journal": "first",
+              "op": "read"
+            },
+            {
+              "journal": "first",
+              "op": "compareAndSet",
+              "key": "[\"remote\",\"profile-a\",\"stored-a\"]",
+              "expected": null,
+              "entry": {
+                "id": "id-a",
+                "text": "first",
+                "attachments": [],
+                "params": {
+                  "session_id": "live-a"
+                }
+              }
+            },
+            {
+              "journal": "first",
+              "op": "read"
+            },
+            {
+              "journal": "reopened",
+              "op": "read"
+            },
+            {
+              "journal": "reopened",
+              "op": "compareAndSet",
+              "key": "[\"remote\",\"profile-a\",\"stored-a\"]",
+              "expected": null,
+              "entry": {
+                "id": "id-c",
+                "text": "third"
+              }
+            },
+            {
+              "journal": "reopened",
+              "op": "read"
+            },
+            {
+              "journal": "reopened",
+              "op": "compareAndSet",
+              "key": "[\"remote\",\"profile-a\",\"stored-a\"]",
+              "expected": {
+                "id": "id-a",
+                "text": "first",
+                "attachments": [],
+                "params": {
+                  "session_id": "live-a"
+                }
+              },
+              "entry": {
+                "id": "id-b",
+                "text": "second",
+                "attachments": [
+                  {
+                    "id": "asset"
+                  }
+                ],
+                "params": {
+                  "session_id": "live-b"
+                }
+              }
+            },
+            {
+              "journal": "first",
+              "op": "read"
+            },
+            {
+              "journal": "first",
+              "op": "compareAndSet",
+              "key": "[\"remote\",\"profile-a\",\"stored-a\"]",
+              "expected": {
+                "id": "id-a",
+                "text": "first",
+                "attachments": [],
+                "params": {
+                  "session_id": "live-a"
+                }
+              },
+              "entry": null
+            },
+            {
+              "journal": "reopenedAgain",
+              "op": "compareAndSet",
+              "key": "[\"remote\",\"profile-a\",\"stored-a\"]",
+              "expected": {
+                "id": "id-b",
+                "text": "second",
+                "attachments": [
+                  {
+                    "id": "asset"
+                  }
+                ],
+                "params": {
+                  "session_id": "live-b"
+                }
+              },
+              "entry": null
+            },
+            {
+              "journal": "reopenedAgain",
+              "op": "read"
+            },
+            {
+              "journal": "reopenedAgain",
+              "op": "compareAndSet",
+              "key": "missing",
+              "expected": {
+                "id": "absent"
+              },
+              "entry": {
+                "id": "id-c",
+                "text": "third"
+              }
+            },
+            {
+              "journal": "reopenedAgain",
+              "op": "read"
+            }
+          ]
+        },
+        "output": {
+          "results": [
+            {},
+            {
+              "applied": true,
+              "current": {
+                "id": "id-a",
+                "text": "first",
+                "attachments": [],
+                "params": {
+                  "session_id": "live-a"
+                }
+              }
+            },
+            {
+              "[\"remote\",\"profile-a\",\"stored-a\"]": {
+                "id": "id-a",
+                "text": "first",
+                "attachments": [],
+                "params": {
+                  "session_id": "live-a"
+                }
+              }
+            },
+            {
+              "[\"remote\",\"profile-a\",\"stored-a\"]": {
+                "id": "id-a",
+                "text": "first",
+                "attachments": [],
+                "params": {
+                  "session_id": "live-a"
+                }
+              }
+            },
+            {
+              "applied": false,
+              "current": {
+                "id": "id-a",
+                "text": "first",
+                "attachments": [],
+                "params": {
+                  "session_id": "live-a"
+                }
+              }
+            },
+            {
+              "[\"remote\",\"profile-a\",\"stored-a\"]": {
+                "id": "id-a",
+                "text": "first",
+                "attachments": [],
+                "params": {
+                  "session_id": "live-a"
+                }
+              }
+            },
+            {
+              "applied": true,
+              "current": {
+                "id": "id-b",
+                "text": "second",
+                "attachments": [
+                  {
+                    "id": "asset"
+                  }
+                ],
+                "params": {
+                  "session_id": "live-b"
+                }
+              }
+            },
+            {
+              "[\"remote\",\"profile-a\",\"stored-a\"]": {
+                "id": "id-b",
+                "text": "second",
+                "attachments": [
+                  {
+                    "id": "asset"
+                  }
+                ],
+                "params": {
+                  "session_id": "live-b"
+                }
+              }
+            },
+            {
+              "applied": false,
+              "current": {
+                "id": "id-b",
+                "text": "second",
+                "attachments": [
+                  {
+                    "id": "asset"
+                  }
+                ],
+                "params": {
+                  "session_id": "live-b"
+                }
+              }
+            },
+            {
+              "applied": true,
+              "current": null
+            },
+            {},
+            {
+              "applied": false,
+              "current": null
+            },
+            {}
+          ],
+          "journalNames": [
+            "prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json"
+          ]
+        }
+      },
+      {
+        "id": "corrupt-journal-quarantine",
+        "source": "apps/desktop/electron/prepared-submissions.test.ts:27-44 + non-object JSON read branch",
+        "input": {
+          "origin": "http://localhost:5174",
+          "initialUpdate": {
+            "key": "kept",
+            "entry": {
+              "id": "id-a"
+            }
+          },
+          "corruptRawVariants": [
+            {
+              "label": "torn JSON",
+              "raw": "{\"kept\":{\"id\":\"id-"
+            },
+            {
+              "label": "JSON array",
+              "raw": "[]"
+            },
+            {
+              "label": "JSON null",
+              "raw": "null"
+            },
+            {
+              "label": "JSON string",
+              "raw": "\"not-an-object\""
+            }
+          ],
+          "recoveryUpdate": {
+            "key": "next",
+            "entry": {
+              "id": "id-b"
+            }
+          }
+        },
+        "output": [
+          {
+            "label": "torn JSON",
+            "readResult": {},
+            "warnings": [
+              "[prepared-submissions] quarantined unreadable journal prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json"
+            ],
+            "afterRecoveryRead": {
+              "next": {
+                "id": "id-b"
+              }
+            },
+            "journalFileNames": [
+              "prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json",
+              "prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json.corrupt-<timestamp>"
+            ],
+            "quarantined": [
+              {
+                "name": "prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json.corrupt-<timestamp>",
+                "content": "{\"kept\":{\"id\":\"id-"
+              }
+            ]
+          },
+          {
+            "label": "JSON array",
+            "readResult": {},
+            "warnings": [
+              "[prepared-submissions] quarantined unreadable journal prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json"
+            ],
+            "afterRecoveryRead": {
+              "next": {
+                "id": "id-b"
+              }
+            },
+            "journalFileNames": [
+              "prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json",
+              "prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json.corrupt-<timestamp>"
+            ],
+            "quarantined": [
+              {
+                "name": "prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json.corrupt-<timestamp>",
+                "content": "[]"
+              }
+            ]
+          },
+          {
+            "label": "JSON null",
+            "readResult": {},
+            "warnings": [
+              "[prepared-submissions] quarantined unreadable journal prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json"
+            ],
+            "afterRecoveryRead": {
+              "next": {
+                "id": "id-b"
+              }
+            },
+            "journalFileNames": [
+              "prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json",
+              "prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json.corrupt-<timestamp>"
+            ],
+            "quarantined": [
+              {
+                "name": "prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json.corrupt-<timestamp>",
+                "content": "null"
+              }
+            ]
+          },
+          {
+            "label": "JSON string",
+            "readResult": {},
+            "warnings": [
+              "[prepared-submissions] quarantined unreadable journal prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json"
+            ],
+            "afterRecoveryRead": {
+              "next": {
+                "id": "id-b"
+              }
+            },
+            "journalFileNames": [
+              "prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json",
+              "prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json.corrupt-<timestamp>"
+            ],
+            "quarantined": [
+              {
+                "name": "prepared-submissions-6709d982e189e2e40117874f35bff5b7f30f738ad23ac337035e47408274bbbc.json.corrupt-<timestamp>",
+                "content": "\"not-an-object\""
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

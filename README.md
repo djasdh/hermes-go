@@ -4,13 +4,14 @@
 
 ## 开发
 
-使用 Flutter 3.44.8（Dart 3.12.2）、JDK 17、Android SDK 36 和 Python 3。Linux 可用 `tooling/setup-toolchain.sh` 在用户目录安装工具链，再执行 `source tooling/env.sh`。已有工具链时直接使用 `PATH` 中的命令。
+使用 Flutter 3.44.8（Dart 3.12.2）、JDK 17、Android SDK 36、Node.js 24.22.1 和 Python 3.11+。Linux 可用 `tooling/setup-toolchain.sh` 在用户目录安装工具链，再执行 `source tooling/env.sh`。已有工具链时直接使用 `PATH` 中的命令。
 
 Widget 测试加载真实字体。准备 `NotoSansCJK-{Light,Regular,Bold}.ttc`，设置 `HERMES_TEST_FONT_DIR` 指向所在目录（默认 `/usr/share/fonts/noto-cjk`）。Ubuntu 使用 `fonts-noto-cjk` 和 `fonts-noto-cjk-extra`，目录为 `/usr/share/fonts/opentype/noto`。
 
 在仓库根目录执行：
 
 ```sh
+npm ci --prefix bridge
 cd app
 flutter pub get --enforce-lockfile
 flutter analyze --no-pub
@@ -18,6 +19,8 @@ flutter test --no-pub
 cd ..
 tooling/build-apk.sh --debug -f arm64
 ```
+
+ARM64 打包首次下载 [Release 依赖缓存](runtime/hermes/dependencies.lock.json)，以后优先复用本地已校验的文件。更新 Bridge 只重新打包当前 JS。依赖版本、离线用法和缓存发布见[运行时构建说明](runtime/hermes/README.md#release-依赖缓存)。
 
 `-f x64` 用于 x86_64 模拟器，`-f all` 构建两个 ABI。产物在 `app/build/app/outputs/flutter-apk/`。`tooling/dev-run.sh` 用于 ARM64 真机覆盖安装和热重载。未配置 `app/android/key.properties` 时，本地 release 构建使用调试签名。
 

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
 import { test } from 'node:test'
@@ -14,7 +16,9 @@ test('built dist/bridge.cjs: JSON Lines stdio process end-to-end', async () => {
   const gateway = new FakeHermesGateway()
   await gateway.start()
 
+  const home = mkdtempSync(path.join(tmpdir(), 'desktop-stdio-'))
   const child = spawn(process.execPath, [bridgeEntry], {
+    env: { ...process.env, HOME: home },
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   })
@@ -78,7 +82,7 @@ test('built dist/bridge.cjs: JSON Lines stdio process end-to-end', async () => {
       (message) => message.type === 'event' && message.event === 'bridge.ready',
       'bridge.ready',
     )
-    assert.equal((ready.data as { protocolVersion: number }).protocolVersion, 1)
+    assert.equal((ready.data as { protocolVersion: number }).protocolVersion, 2)
     assert.equal((ready.data as { node: string }).node, process.version)
 
     send({
@@ -103,12 +107,12 @@ test('built dist/bridge.cjs: JSON Lines stdio process end-to-end', async () => {
     send({
       type: 'call',
       id: '2',
-      method: 'gateway.request',
+      method: 'desktop.request',
       params: { method: 'test.echo', params: { from: 'process' } },
     })
     const echo = await waitFor(
       (message) => message.type === 'result' && message.id === '2',
-      'gateway.request result',
+      'desktop.request result',
     )
     assert.deepEqual(echo.result, { from: 'process' })
 
@@ -126,15 +130,22 @@ test('built dist/bridge.cjs: JSON Lines stdio process end-to-end', async () => {
     assert.equal(gateway.requests.at(-1)?.params.operation, 'rename')
     assert.equal(gateway.requests.at(-1)?.params.expected_revision, 0)
     const stamp = { session_id, execution_generation: 2, authority_epoch: 1 }
+    gateway.emitEvent({ ...stamp, type: 'session.info', payload: { running: true } })
+    gateway.emitEvent({ ...stamp, type: 'tool.progress', payload: { tool_id: 't', percent: 40, message: '读取' } })
+    await waitFor(m => m.event === 'desktop.changed' && (m.data as any).patch.toolProgress?.t?.percent === 40, '工具进度')
     gateway.emitEvent({ ...stamp, type: 'message.start', payload: { turn_id: 'a' } })
     for (const entry of ['早', '早', '早安']) {
       gateway.emitEvent({ ...stamp, type: 'message.delta', payload: { text: entry, turn_id: 'a', segment: 0, offset: 0 } })
     }
     gateway.emitEvent({ ...stamp, type: 'message.complete', payload: { text: '早安' } })
-    const events = () => parsedLines.filter(m => m.event === 'gateway.event')
-      .map(m => m.data as { type: string; payload: { text: string } })
-    await waitFor(m => m.event === 'gateway.event' && (m.data as { type: string }).type === 'message.complete', 'Desktop 终态')
-    assert.deepEqual(events().filter(e => e.type === 'message.delta').map(e => e.payload.text), ['早', '安'])
+    await waitFor(m => m.event === 'desktop.changed' && (m.data as any).patch.busy === false &&
+      (m.data as any).messageTail?.length === 1, 'Desktop 终态')
+    send({ type: 'call', id: 'state', method: 'desktop.state', params: { session_id } })
+    const snapshot = (await waitFor(m => m.id === 'state', 'Desktop 状态')).result as any
+    assert.equal(snapshot.state.busy, false)
+    assert.deepEqual(snapshot.state.toolProgress, {})
+    assert.deepEqual(snapshot.state.messages.map((m: any) => m.parts.map((p: any) => p.text)), [['早安']])
+    assert.equal(parsedLines.some(m => m.event === 'gateway.event'), false)
 
     send({ type: 'call', id: '3', method: 'disconnect' })
     const disconnected = await waitFor(
@@ -161,6 +172,7 @@ test('built dist/bridge.cjs: JSON Lines stdio process end-to-end', async () => {
     rl.close()
     if (child.exitCode === null) child.kill()
     await gateway.stop()
+    rmSync(home, { recursive: true, force: true })
   }
 })
 

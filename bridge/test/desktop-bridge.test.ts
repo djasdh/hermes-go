@@ -15,7 +15,7 @@ async function connect(t: TestContext) {
   const options = { mode: 'direct', url: gateway.url }
   await harness.call('connect', options)
   const request = (method: string, params: Record<string, unknown>) => harness.call('desktop.request', { method, params })
-  const flush = () => harness.call('gateway.request', { method: 'test.echo' })
+  const flush = () => harness.call('desktop.request', { method: 'test.echo' })
   return { gateway, harness, options, request, flush }
 }
 
@@ -26,7 +26,7 @@ test('Desktop 执行帧和分片经 WebSocket 与 Bridge 后对齐锁定录制',
     for (const { type, payload } of entries) gateway.emitEvent({ type, session_id: `s${i}`, payload })
   }
   await flush()
-  const events = harness.messages.flatMap(m => m.type === 'event' && m.event === 'gateway.event'
+  const events = harness.messages.flatMap(m => m.type === 'event' && m.event === 'trace.gateway'
     ? [m.data as { type: string; session_id: string; seq: number; payload: { text?: string; offset?: number } }] : [])
   assert.deepEqual(events.filter(e => e.session_id === 'shared').map(e => [e.type, e.seq]),
     golden.authority.filter(e => e.accepted).map(e => [e.input.type, e.input.seq]))
@@ -37,7 +37,7 @@ test('Desktop 执行帧和分片经 WebSocket 与 Bridge 后对齐锁定录制',
   assert.equal(events.find(e => e.payload?.text === '安')?.payload.offset, 3)
 })
 
-test('移动端原始快照与 Desktop 共用版本，断开后相同会话不可沿用旧授权', async t => {
+test('移动端直接使用 Desktop 投影，断开后相同会话不可沿用旧授权', async t => {
   const { gateway, harness, options, request } = await connect(t)
   gateway.reply = ({ method, params }) => {
     if (method === 'session.resume') return {
@@ -47,10 +47,11 @@ test('移动端原始快照与 Desktop 共用版本，断开后相同会话不�
     if (method === 'approval.respond') return { prompt_id: params.prompt_id, status: 'resolved' }
   }
   for (const { profile } of golden.snapshots) {
-    const snapshot = await harness.call('gateway.request', {
+    const snapshot = await harness.call('desktop.request', {
       method: 'session.resume', params: { session_id: 'same', profile },
     }) as Record<string, unknown>
-    assert.equal(snapshot.open_requests, undefined)
+    assert.ok(Array.isArray(snapshot.open_requests))
+    assert.equal((snapshot.desktopState as any).profile, profile)
   }
   const decisions = golden.requests.filter(r => r.method === 'approval.respond').slice(0, 2)
   for (const { method, params, prepared } of decisions) {
@@ -82,10 +83,10 @@ test('同会话恢复合并，快照先于增量，未覆盖的事件和真实�
   assert.deepEqual(answers[0], answers[1])
   assert.equal(gateway.requests.filter(r => r.method === 'session.resume').length, 1)
   const messages = harness.messages.slice(start)
-  assert.equal(messages.filter(m => m.type === 'event' && m.event === 'gateway.server_request').length, 1)
+  assert.equal(messages.filter(m => m.type === 'event' && m.event === 'desktop.server_request').length, 1)
   assert.deepEqual(messages.flatMap(m => {
     if (m.type === 'result') return ['快照']
-    if (m.type === 'event' && m.event === 'gateway.event') return [(m.data as { payload: { text: string } }).payload.text]
+    if (m.type === 'event' && m.event === 'trace.gateway') return [(m.data as { payload: { text: string } }).payload.text]
     return []
   }), ['快照', '快照', '片段6'])
 })
@@ -100,7 +101,7 @@ test('恢复失败仍释放期间收到的事件，其他 Profile 不被延迟',
   }
   const start = harness.mark()
   await assert.rejects(request('session.resume', { session_id: 'same', profile: 'alpha' }))
-  assert.deepEqual(harness.messages.slice(start).map(m => m.type === 'event'
+  assert.deepEqual(harness.messages.slice(start).filter(m => m.type !== 'event' || m.event === 'trace.gateway').map(m => m.type === 'event'
     ? (m.data as { profile: string }).profile : m.type), ['beta', 'error', 'alpha'])
 })
 
@@ -153,7 +154,7 @@ test('命名 Profile 事件归属到请求 Profile：审批可响应，快照先
   await request('session.resume', { session_id, profile })
   const messages = harness.messages.slice(start)
   const resultIndex = messages.findIndex(m => m.type === 'result')
-  const approvalIndex = messages.findIndex(m => m.type === 'event' && m.event === 'gateway.event'
+  const approvalIndex = messages.findIndex(m => m.type === 'event' && m.event === 'trace.gateway'
     && (m.data as { type?: string })?.type === 'approval.request')
   assert.ok(resultIndex >= 0 && approvalIndex > resultIndex, '审批事件应在快照结果之后发布')
   await request('approval.respond', { session_id, profile, prompt_id: 'p', choice: 'once' })

@@ -35,13 +35,14 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
   Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
     final safe = params ?? const <String, Object?>{};
     calls.add(_FakeCall(method, safe));
-    if (method == 'gateway.request') {
+    if (method == 'desktop.request') {
       final gatewayMethod = safe['method'] as String? ?? '';
       final gatewayParams = (safe['params'] as Map?)?.cast<String, Object?>() ?? const <String, Object?>{};
       final handler = onGateway;
       if (handler != null) return handler(gatewayMethod, gatewayParams);
       return _defaultGateway(gatewayMethod, gatewayParams);
     }
+    if (method == 'desktop.answer') return true;
     return null;
   }
 
@@ -72,14 +73,15 @@ Future<Map<Object?, Object?>> _defaultGateway(String method, Map<String, Object?
         'execution_generation': 0,
         'info': {'model': 'deepseek/deepseek-chat', 'provider': 'auto', 'approval_mode': 'smart', 'yolo': false},
       };
-    case 'session.mutate':
+    case 'session.model':
+      final payload = (params['payload'] as Map?)?.cast<String, Object?>() ?? const <String, Object?>{};
       return {
         'session_id': 's1',
         'revision': 1,
         'execution_generation': 1,
-        'operation': params['operation'],
-        'model': 'deepseek-flash',
-        'provider': 'deepseek',
+        'status': 'ok',
+        'model': payload['model'],
+        'provider': payload['provider'],
       };
     case 'profiles.list':
       return {
@@ -217,25 +219,51 @@ void main() {
       await client.close();
     });
 
-    test('selectModel uses session.mutate and persists default via profiles.configure', () async {
+    test('selectModel uses session.model and persists default via profiles.configure', () async {
       await setUpController();
       final ok = await controller.selectModel('deepseek-flash', 'deepseek', makeDefault: true);
       expect(ok, isTrue);
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 0,
+          'version': 1,
+          'patch': {
+            'busy': false,
+            'model': 'deepseek-flash',
+            'provider': 'deepseek',
+            'revision': 1,
+            'executionGeneration': 1,
+            'title': '',
+            'prompts': <Object?>[],
+            'queue': <Object?>[],
+          },
+          'messageStart': 0,
+          'messageTail': <Object?>[],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
       expect(controller.currentModel, 'deepseek-flash');
       expect(controller.currentProvider, 'deepseek');
 
-      final mutate = client.calls.firstWhere(
-        (call) => call.method == 'gateway.request' && call.params['method'] == 'session.mutate',
+      final modelCall = client.calls.firstWhere(
+        (call) => call.method == 'desktop.request' && call.params['method'] == 'session.model',
       );
-      final params = (mutate.params['params'] as Map).cast<String, Object?>();
-      expect(params['operation'], 'model');
-      expect(params['expected_revision'], 0);
-      expect(params['expected_generation'], 0);
+      final params = (modelCall.params['params'] as Map).cast<String, Object?>();
+      expect(params['session_id'], 's1');
+      expect(params.containsKey('expected_revision'), isFalse);
+      expect(params.containsKey('expected_generation'), isFalse);
       expect((params['payload'] as Map)['model'], 'deepseek-flash');
       expect((params['payload'] as Map)['provider'], 'deepseek');
+      expect(client.calls.where((call) => call.params['method'] == 'session.mutate'), isEmpty);
 
       final configure = client.calls.lastWhere(
-        (call) => call.method == 'gateway.request' && call.params['method'] == 'profiles.configure',
+        (call) => call.method == 'desktop.request' && call.params['method'] == 'profiles.configure',
       );
       final configureParams = (configure.params['params'] as Map).cast<String, Object?>();
       expect(configureParams['name'], 'default');
@@ -275,33 +303,49 @@ void main() {
       expect(failure, isNot(contains('sk-should-not-leak')));
     });
 
-    test('queues approval/clarify prompts and resolves one without losing the other', () async {
+    test('queues approval/clarify prompts from desktop state and answers via desktop.answer', () async {
       await setUpController();
+      await controller.send('hello');
       client.emitEvent({
         'type': 'bridge',
-        'event': 'gateway.event',
+        'event': 'desktop.changed',
         'data': {
-          'type': 'approval.request',
-          'payload': {
-            'prompt_id': 'req-1',
-            'execution_generation': 0,
-            'command': 'rm -rf /tmp/hermes-test',
-            'description': 'Delete temporary files',
-            'choices': ['once', 'session', 'deny'],
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 0,
+          'version': 1,
+          'patch': {
+            'busy': true,
+            'model': 'deepseek/deepseek-chat',
+            'provider': 'auto',
+            'revision': 1,
+            'executionGeneration': 0,
+            'title': '',
+            'prompts': [
+              {
+                'kind': 'approval',
+                'prompt_id': 'req-1',
+                'session_id': 's1',
+                'execution_generation': 0,
+                'command': 'rm -rf /tmp/hermes-test',
+                'description': 'Delete temporary files',
+                'choices': ['once', 'session', 'deny'],
+              },
+              {
+                'kind': 'clarify',
+                'prompt_id': 'q-1',
+                'session_id': 's1',
+                'execution_generation': 0,
+                'question': 'Which branch?',
+                'choices': ['main', 'dev'],
+              },
+            ],
+            'queue': <Object?>[],
           },
-        },
-      });
-      client.emitEvent({
-        'type': 'bridge',
-        'event': 'gateway.event',
-        'data': {
-          'type': 'clarify.request',
-          'payload': {
-            'prompt_id': 'q-1',
-            'execution_generation': 0,
-            'question': 'Which branch?',
-            'choices': ['main', 'dev'],
-          },
+          'messageStart': 0,
+          'messageTail': <Object?>[],
         },
       });
       await Future<void>.delayed(const Duration(milliseconds: 5));
@@ -309,52 +353,125 @@ void main() {
       final approval = controller.pendingPrompts.firstWhere((prompt) => prompt.promptId == 'req-1');
 
       await controller.respondToPrompt(approval, 'session');
-      expect(controller.pendingPrompts.length, 1);
-      expect(controller.pendingPrompts.single.promptId, 'q-1');
-      final respond = client.calls.lastWhere((call) => call.params['method'] == 'approval.respond');
-      final respondParams = (respond.params['params'] as Map).cast<String, Object?>();
-      expect(respondParams['prompt_id'], 'req-1');
-      expect(respondParams['execution_generation'], 0);
-      expect(respondParams['choice'], 'session');
-      expect(respondParams.containsKey('request_id'), isFalse);
-      expect(respondParams.containsKey('all'), isFalse);
+      expect(controller.pendingPrompts.length, 2);
+      final respond = client.calls.lastWhere((call) => call.method == 'desktop.answer');
+      expect(respond.params['epoch'], 'epoch-1');
+      expect(respond.params['profile'], 'default');
+      expect(respond.params['prompt_id'], 'req-1');
+      expect(respond.params['execution_generation'], 0);
+      expect(respond.params['kind'], 'approval');
+      expect(respond.params['answer'], 'session');
 
       client.emitEvent({
         'type': 'bridge',
-        'event': 'gateway.event',
+        'event': 'desktop.changed',
         'data': {
-          'type': 'clarify.settled',
-          'payload': {'prompt_id': 'q-1'},
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 1,
+          'version': 2,
+          'patch': {
+            'prompts': [
+              {
+                'kind': 'clarify',
+                'prompt_id': 'q-1',
+                'session_id': 's1',
+                'execution_generation': 0,
+                'question': 'Which branch?',
+                'choices': ['main', 'dev'],
+              },
+            ],
+          },
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(controller.pendingPrompts.length, 1);
+      expect(controller.pendingPrompts.single.promptId, 'q-1');
+
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 2,
+          'version': 3,
+          'patch': {'prompts': <Object?>[]},
         },
       });
       await Future<void>.delayed(const Duration(milliseconds: 5));
       expect(controller.pendingPrompts, isEmpty);
     });
 
-    test('approval settled removes only the matching prompt', () async {
+    test('desktop prompt replacement removes only settled prompt', () async {
       await setUpController();
-      for (final id in ['req-a', 'req-b']) {
-        client.emitEvent({
-          'type': 'bridge',
-          'event': 'gateway.event',
-          'data': {
-            'type': 'approval.request',
-            'payload': {
-              'prompt_id': id,
-              'command': 'echo $id',
-              'choices': ['once', 'deny'],
-            },
+      await controller.send('hello');
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 0,
+          'version': 1,
+          'patch': {
+            'busy': true,
+            'model': 'm0',
+            'provider': 'auto',
+            'revision': 1,
+            'executionGeneration': 0,
+            'title': '',
+            'prompts': [
+              {
+                'kind': 'approval',
+                'prompt_id': 'req-a',
+                'session_id': 's1',
+                'command': 'echo a',
+                'choices': ['once', 'deny'],
+              },
+              {
+                'kind': 'approval',
+                'prompt_id': 'req-b',
+                'session_id': 's1',
+                'command': 'echo b',
+                'choices': ['once', 'deny'],
+              },
+            ],
+            'queue': <Object?>[],
           },
-        });
-      }
+          'messageStart': 0,
+          'messageTail': <Object?>[],
+        },
+      });
       await Future<void>.delayed(const Duration(milliseconds: 5));
       expect(controller.pendingPrompts.length, 2);
       client.emitEvent({
         'type': 'bridge',
-        'event': 'gateway.event',
+        'event': 'desktop.changed',
         'data': {
-          'type': 'approval.settled',
-          'payload': {'prompt_id': 'req-a'},
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 1,
+          'version': 2,
+          'patch': {
+            'prompts': [
+              {
+                'kind': 'approval',
+                'prompt_id': 'req-b',
+                'session_id': 's1',
+                'command': 'echo b',
+                'choices': ['once', 'deny'],
+              },
+            ],
+          },
         },
       });
       await Future<void>.delayed(const Duration(milliseconds: 5));
@@ -372,21 +489,78 @@ void main() {
       final before = controller.messages.length;
       client.emitEvent({
         'type': 'bridge',
-        'event': 'gateway.event',
+        'event': 'desktop.changed',
         'data': {
-          'type': 'message.delta',
+          'epoch': 'epoch-1',
+          'profile': 'default',
           'session_id': 's1',
-          'payload': {'text': 'stale output', 'session_id': 's1'},
+          'stored_session_id': 's1',
+          'baseVersion': 0,
+          'version': 1,
+          'patch': {
+            'busy': false,
+            'model': 'm0',
+            'provider': 'auto',
+            'revision': 1,
+            'executionGeneration': 0,
+            'title': '',
+            'prompts': <Object?>[],
+            'queue': <Object?>[],
+          },
+          'messageStart': 0,
+          'messageTail': [
+            {
+              'id': 'stale',
+              'role': 'assistant',
+              'parts': [
+                {'type': 'text', 'text': 'stale output'},
+              ],
+            },
+          ],
         },
       });
       await Future<void>.delayed(const Duration(milliseconds: 5));
       expect(controller.messages.length, before);
+      expect(controller.messages.any((message) => message.text.contains('stale output')), isFalse);
     });
 
     test('saving an unchanged connection keeps the conversation and reloads state', () async {
       await setUpController();
       await controller.send('hello');
       expect(controller.sessionId, 's1');
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 0,
+          'version': 1,
+          'patch': {
+            'busy': true,
+            'model': 'm0',
+            'provider': 'auto',
+            'revision': 1,
+            'executionGeneration': 1,
+            'title': '',
+            'prompts': <Object?>[],
+            'queue': <Object?>[],
+          },
+          'messageStart': 0,
+          'messageTail': [
+            {
+              'id': 'u1',
+              'role': 'user',
+              'parts': [
+                {'type': 'text', 'text': 'hello'},
+              ],
+            },
+          ],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
       expect(controller.messages.length, 1);
       client.calls.clear();
 
@@ -411,31 +585,49 @@ void main() {
       expect(params.containsKey('scope'), isFalse);
     });
 
-    test('approval.pending reconciles stale queue-backed approval cards', () async {
+    test('desktop.state prompts are authoritative without legacy approval.pending RPC', () async {
       await setUpController();
       await controller.send('hello');
       expect(controller.sessionId, 's1');
       client.emitEvent({
         'type': 'bridge',
-        'event': 'gateway.event',
+        'event': 'desktop.changed',
         'data': {
-          'type': 'approval.request',
-          'payload': {
-            'prompt_id': 'stale-approval',
-            'command': 'echo hi',
-            'choices': ['once', 'deny'],
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 0,
+          'version': 1,
+          'patch': {
+            'busy': true,
+            'model': 'm0',
+            'provider': 'auto',
+            'revision': 1,
+            'executionGeneration': 0,
+            'title': '',
+            'prompts': [
+              {
+                'kind': 'approval',
+                'prompt_id': 'stale-approval',
+                'session_id': 's1',
+                'command': 'echo hi',
+                'choices': ['once', 'deny'],
+              },
+            ],
+            'queue': <Object?>[],
           },
+          'messageStart': 0,
+          'messageTail': <Object?>[],
         },
       });
       await Future<void>.delayed(const Duration(milliseconds: 5));
       expect(controller.pendingPrompts.length, 1);
 
-      client.onGateway = (method, params) async {
-        if (method == 'approval.pending') return {'approvals': <Object?>[]};
-        return _defaultGateway(method, params);
-      };
+      client.calls.clear();
       await controller.loadPendingApprovals();
-      expect(controller.pendingPrompts, isEmpty);
+      expect(controller.pendingPrompts.length, 1);
+      expect(client.calls.where((call) => call.params['method'] == 'approval.pending'), isEmpty);
     });
 
     test('catalog command output becomes a command card and prefill fills composer', () async {

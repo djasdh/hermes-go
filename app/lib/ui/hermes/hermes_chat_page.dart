@@ -31,7 +31,15 @@ import 'hermes_theme.dart';
 /// 条，输入条变为排队 + 停止按钮。历史、设置、模型、运行时与手机操控都收在
 /// 「⋯」里。配色全部来自当前主题（默认莱茵橙），宠物形态与旧版完全一致。
 class HermesChatPage extends ConsumerStatefulWidget {
-  const HermesChatPage({super.key});
+  const HermesChatPage({super.key, this.onFocus, this.promptRelay, this.onPetMood});
+
+  final VoidCallback? onFocus;
+
+  /// 兼容旧宠物首页的直发通道：写入非空字符串时直接作为消息发出。
+  final ValueNotifier<String?>? promptRelay;
+
+  /// 把「思考 / 待机」同步给外部监听者（可选）。
+  final ValueChanged<PetMood>? onPetMood;
 
   @override
   ConsumerState<HermesChatPage> createState() => _HermesChatPageState();
@@ -53,9 +61,10 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
   @override
   void initState() {
     super.initState();
-    _controller = HermesChatController();
+    _controller = HermesChatController(onFocus: () => widget.onFocus?.call());
     _pet = PetController();
     _controller.addListener(_onControllerChanged);
+    widget.promptRelay?.addListener(_onPromptRelay);
     _composerFocus.addListener(_onComposerFocusChanged);
     unawaited(_controller.initialize());
   }
@@ -69,6 +78,8 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
   @override
   void dispose() {
     _turnTimer?.cancel();
+    widget.promptRelay?.removeListener(_onPromptRelay);
+    widget.onPetMood?.call(PetMood.idle);
     _controller.removeListener(_onControllerChanged);
     _controller.dispose();
     _pet.dispose();
@@ -84,10 +95,33 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     if (mounted) setState(() {});
   }
 
+  void _onPromptRelay() {
+    final relay = widget.promptRelay;
+    if (relay == null) return;
+    final text = relay.value?.trim() ?? '';
+    if (text.isEmpty) return;
+    relay.value = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final busy = _controller.commandRunning || _controller.turnRunning || _controller.sessionBusy || _controller.starting;
+      _composer.text = text;
+      _composer.selection = TextSelection.collapsed(offset: text.length);
+      if (busy) {
+        _composerFocus.requestFocus();
+        setState(() {});
+        _showSnackBar('Hermes 正在处理上一条，已把消息放进输入框');
+        return;
+      }
+      unawaited(_send());
+    });
+  }
+
   void _onControllerChanged() {
     _scrollToEnd();
     final running = _controller.turnRunning;
-    _pet.setAmbient(running ? PetMood.thinking : null);
+    final busy = running || _controller.commandRunning || _controller.starting;
+    _pet.setAmbient(busy ? PetMood.thinking : null);
+    widget.onPetMood?.call(busy ? PetMood.thinking : PetMood.idle);
     if (running && _turnStartedAt == null) {
       _turnStartedAt = DateTime.now();
       _turnElapsed = Duration.zero;
@@ -145,7 +179,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
   }
 
   Future<void> _send() async {
-    if (_controller.commandRunning || _controller.sessionBusy || _controller.starting) {
+    if (_controller.commandRunning || _controller.sessionBusy || _controller.starting || _controller.submittingPrompt) {
       return;
     }
     final text = _composer.text;
@@ -266,6 +300,12 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                   onTap: () => run(_openPhonePanel),
                 ),
                 _SheetTile(
+                  icon: Icons.notifications_outlined,
+                  title: '通知与实时活动',
+                  subtitle: '状态栏通知、实时活动与提示音',
+                  onTap: () => run(() => unawaited(_imageChannel.invokeMethod<void>('notificationSettings'))),
+                ),
+                _SheetTile(
                   icon: Icons.history_rounded,
                   title: '历史会话',
                   subtitle: '切换、置顶或删除会话',
@@ -344,6 +384,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                   final busy = _controller.turnRunning || _controller.starting;
                   final hasMessages = _controller.messages.isNotEmpty || _controller.pendingPrompts.isNotEmpty;
                   final expanded = _composerFocus.hasFocus || _composer.text.trim().isNotEmpty;
+                  final slashTyped = _composer.text.trimLeft().startsWith('/');
                   return Column(
                     children: [
                       _topBar(context, palette),
@@ -362,11 +403,27 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                         ),
                       Expanded(
                         child: hasMessages
-                            ? ListView.builder(
-                                controller: _scroll,
-                                padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-                                itemCount: _controller.messages.length,
-                                itemBuilder: (context, index) => _message(context, _controller.messages[index]),
+                            ? Column(
+                                children: [
+                                  if (_controller.hasOlderMessages)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 6),
+                                      child: TextButton(
+                                        onPressed: _controller.loadingOlderMessages
+                                            ? null
+                                            : () => unawaited(_controller.loadOlderMessages()),
+                                        child: Text(_controller.loadingOlderMessages ? '加载中…' : '加载更早消息'),
+                                      ),
+                                    ),
+                                  Expanded(
+                                    child: ListView.builder(
+                                      controller: _scroll,
+                                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                                      itemCount: _controller.messages.length,
+                                      itemBuilder: (context, index) => _message(context, _controller.messages[index]),
+                                    ),
+                                  ),
+                                ],
                               )
                             : _emptyState(context, palette),
                       ),
@@ -392,6 +449,44 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                                   _PromptCard(key: ValueKey('prompt-${prompt.key}'), controller: _controller, prompt: prompt),
                               ],
                             ),
+                          ),
+                        ),
+                      if (slashTyped)
+                        Container(
+                          margin: const EdgeInsets.fromLTRB(14, 2, 14, 6),
+                          padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+                          decoration: BoxDecoration(
+                            color: scheme.secondaryContainer,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(Icons.info_outline, size: 16, color: scheme.onSecondaryContainer),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  '命令请从命令面板点选运行；直接发送会作为普通消息。',
+                                  style: TextStyle(fontSize: 11, color: scheme.onSecondaryContainer),
+                                ),
+                              ),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  foregroundColor: scheme.onSecondaryContainer,
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                                onPressed: () {
+                                  final token = _composer.text.trimLeft().split(RegExp(r'\s+')).first;
+                                  unawaited(
+                                    showHermesCommandSheet(
+                                      context,
+                                      _controller,
+                                      initialQuery: token == '/' ? null : token,
+                                    ),
+                                  );
+                                },
+                                child: const Text('打开命令面板'),
+                              ),
+                            ],
                           ),
                         ),
                       if (_controller.queuedPrompts.isNotEmpty)
@@ -574,7 +669,8 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     final running = _controller.turnRunning;
     final hasContent = _composer.text.trim().isNotEmpty || _controller.pendingImages.isNotEmpty;
     final showStop = running && !hasContent;
-    final canQueue = running && hasContent;
+    final canQueue = running && hasContent && _controller.status.canonical != false && !_controller.sessionBusy && !_controller.submittingPrompt;
+    final canSubmit = hasContent && !_controller.submittingPrompt;
     final hint = running ? '排队消息……' : '和 Hermes 说点什么……';
     final canAttach = !(busy || _controller.commandRunning || _controller.sessionBusy);
 
@@ -687,7 +783,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                 if (showStop)
                   _StopButton(size: 40, onTap: () => unawaited(_controller.stopTurn()))
                 else
-                  _SendButton(enabled: hasContent, queueing: canQueue, onTap: hasContent ? () => unawaited(_send()) : null),
+                  _SendButton(enabled: canSubmit, queueing: canQueue, onTap: canSubmit ? () => unawaited(_send()) : null),
               ],
             ),
           ],
@@ -773,16 +869,27 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
       case HermesChatRole.assistant:
         return Padding(
           padding: const EdgeInsets.only(top: 14, right: 18, left: 2),
-          child: message.text.isEmpty
-              ? Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (message.text.isNotEmpty)
+                HermesMarkdown(message.text, style: TextStyle(fontSize: 15.5, height: 1.6, color: scheme.onSurface))
+              else if (!message.interrupted)
+                Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary)),
                     const SizedBox(width: 8),
                     Text('思考中…', style: TextStyle(color: scheme.onSurfaceVariant)),
                   ],
-                )
-              : HermesMarkdown(message.text, style: TextStyle(fontSize: 15.5, height: 1.6, color: scheme.onSurface)),
+                ),
+              if (message.interrupted)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text('已中断', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+                ),
+            ],
+          ),
         );
       case HermesChatRole.tool:
         return GlassSurface(
@@ -1352,7 +1459,7 @@ class _QuestionsState extends State<_Questions> {
   Widget _question(Map<Object?, Object?> question) {
     final id = question['qid'] as String;
     final choices = question['choices'];
-    final multi = question['multi_select'] == true;
+    final multi = question['multiSelect'] == true || question['multi_select'] == true;
     final selected = <String>{};
     if (multi && answers[id] != null) {
       try {

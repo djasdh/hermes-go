@@ -20,9 +20,7 @@ if (!Number.isFinite(nodeMajor) || nodeMajor < 24) {
   process.exit(1)
 }
 
-// The digest must match runtime/hermes/build_runtime.py:bridge_source_digest():
-// sorted POSIX paths relative to bridge/, each path + NUL + bytes + NUL, for
-// package.json and every regular file under src/.
+// 与 Python 的 bridge_source_digest 保持一致：按相对路径排序，每项为路径、NUL、内容、NUL。
 function bridgeSourceDigest() {
   const files = []
   const walk = (directory, prefix) => {
@@ -34,8 +32,12 @@ function bridgeSourceDigest() {
       else if (entry.isFile()) files.push({ relative, absolute })
     }
   }
-  files.push({ relative: 'package.json', absolute: path.join(root, 'package.json') })
-  walk(path.join(root, 'src'), 'src')
+  for (const relative of ['package.json', 'package-lock.json', 'runtime.json', 'tsconfig.json', 'scripts/build.mjs']) {
+    files.push({ relative, absolute: path.join(root, relative) })
+  }
+  for (const relative of ['src', '../third_party/hermes-shared', '../third_party/hermes-desktop']) {
+    walk(path.join(root, relative), relative)
+  }
   files.sort((left, right) => (left.relative < right.relative ? -1 : left.relative > right.relative ? 1 : 0))
   const digest = crypto.createHash('sha256')
   for (const file of files) {
@@ -58,13 +60,14 @@ const result = await build({
   outfile,
   bundle: true,
   platform: 'node',
+  tsconfig: path.join(root, 'tsconfig.json'),
   format: 'cjs',
   target: 'node24',
   sourcemap: false,
   legalComments: 'none',
   logLevel: 'warning',
   banner: {
-    js: `/* Hermes Agent (apps/shared, apps/desktop)\n${fs.readFileSync(path.join(root, '../third_party/hermes-desktop/LICENSE'), 'utf8')}*/`,
+    js: `/* Hermes Agent (apps/shared, apps/desktop)\n${fs.readFileSync(path.join(root, '../third_party/hermes-desktop/LICENSE'), 'utf8')}\nNano Stores\n${fs.readFileSync(path.join(root, 'node_modules/nanostores/LICENSE'), 'utf8')}*/`,
   },
 })
 
