@@ -35,10 +35,6 @@ internal class LiveNotification(private val context: Context) {
         val shortText = (data?.get("shortText") as? String)?.takeIf { it.isNotBlank() }
         val ongoing = data?.get("ongoing") as? Boolean ?: false
         val startedAt = (data?.get("startedAt") as? Number)?.toLong()?.takeIf { it > 0L }
-        val percent = (data?.get("percent") as? Number)?.toDouble()
-            ?.takeIf { it.isFinite() }
-            ?.coerceIn(0.0, 100.0)
-            ?.toInt()
         val promote = data?.get("promote") as? Boolean ?: false
 
         // 提升请求只在 API 36+ 且有权限时发出；是否具备结构条件在 build 后再校验。
@@ -72,14 +68,8 @@ internal class LiveNotification(private val context: Context) {
             builder.setShortCriticalText(shortText)
         }
 
-        if (percent != null) {
-            // API 36 使用 ProgressStyle；AndroidX 在旧版本自动回退到标准进度条。
-            builder.setStyle(
-                NotificationCompat.ProgressStyle()
-                    .setProgress(percent)
-                    .setProgressIndeterminate(false),
-            )
-        } else if (body.isNotBlank()) {
+        // 工具百分比只属于状态数据。通知始终按卡片正文和原始操作渲染。
+        if (body.isNotBlank()) {
             builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
         }
 
