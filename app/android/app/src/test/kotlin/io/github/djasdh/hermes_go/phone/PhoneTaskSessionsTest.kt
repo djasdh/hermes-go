@@ -112,6 +112,19 @@ class PhoneTaskSessionsTest {
     private fun journalTokens(): List<Any?> = journalBytes?.let { bytes ->
         ((Json.parse(bytes) as Map<*, *>)["records"] as List<*>).map { (it as Map<*, *>)["token"] } } ?: emptyList()
 
+    @Test fun detachedMascotCallsRespectRunFencesWithoutCreatingPhoneTask() {
+        val caller = PhoneCaller("sess-mascot", "run-mascot", "call-1", runLifecycle = 1)
+        assertNull(sessions.detachedRefusal(caller))
+        assertTrue(sessions.all().none { it.sessionId == "sess-mascot" })
+        assertNotNull(sessions.detachedRefusal(PhoneCaller("sess-mascot", "run-mascot", "call-1", runLifecycle = 0)))
+        // 精确 run 结束后，该会话/回合的吉祥物调用被拒绝；其他会话仍可用。
+        end("sess-mascot", "run-mascot")
+        assertEquals(PhoneTasks.RUN_ENDED_MESSAGE, sessions.detachedRefusal(caller))
+        assertNull(sessions.detachedRefusal(PhoneCaller("other", "run-other", "call-2", runLifecycle = 1)))
+        // 不占任务配额、不产生任务记录。
+        assertTrue(sessions.all().none { it.sessionId == "sess-mascot" })
+    }
+
     @Test fun interruptingTheCallerDuringAnAppQueryDoesNotReportAUserStopOrRetryTheQuery() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

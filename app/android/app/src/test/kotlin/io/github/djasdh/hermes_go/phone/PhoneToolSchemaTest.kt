@@ -68,7 +68,7 @@ class PhoneToolSchemaTest {
 
     @Test fun sdkSchemaKeepsIntegerFieldsAndMovesBoundsIntoDescriptions() {
         val listed = PhoneToolCatalog.listJson()
-        assertEquals(listOf("android_shell", "apps", "open", "intent", "notify", "clipboard", "screen", "collect", "tap", "type", "scroll", "key", "tap_xy", "handoff", "calendar_list", "run"),
+        assertEquals(listOf("android_shell", "apps", "open", "mascot", "intent", "notify", "clipboard", "screen", "collect", "tap", "type", "scroll", "key", "tap_xy", "handoff", "calendar_list", "run"),
             listed.map { (it as Map<*, *>)["name"] })
         for (tool in listed) {
             val schema = (tool as Map<*, *>)["inputSchema"] as Map<*, *>
@@ -77,7 +77,7 @@ class PhoneToolSchemaTest {
         val json = Json.write(listed)
         assertFalse(json.contains("\"minimum\""))
         assertFalse(json.contains("\"maximum\""))
-        assertEquals(16, PhoneToolCatalog.tools.size)
+        assertEquals(17, PhoneToolCatalog.tools.size)
         val tap = PhoneToolCatalog.tools.single { it.name == PhoneToolCatalog.TAP_XY }
         assertEquals(listOf("observation", "x", "y"), tap.required)
         assertEquals(listOf("observation", "x", "y", "action", "x2", "y2", "duration_ms"), tap.properties.keys.toList())

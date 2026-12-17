@@ -200,6 +200,7 @@ internal object PhoneBridgeProtocol {
         val meta = params["_meta"] as? Map<*, *> ?: return error(id, INVALID_PARAMS, "Missing call metadata")
         val caller = PhoneCaller.parse(meta[CALLER_META_KEY] ?: meta[PhoneCaller.META_KEY])
             ?.takeIf { it.runLifecycle == 1 } ?: return error(id, INVALID_PARAMS, "Invalid phone caller context")
+        if (name == PhoneToolCatalog.MASCOT) return mascotCall(id, caller, args, host, maxFrameBytes)
         val admission = try {
             host.admit(caller)
         } catch (_: Exception) {
@@ -221,6 +222,19 @@ internal object PhoneBridgeProtocol {
             }, nativeReplyCommit = ticket).run())
         } catch (_: Exception) {
             error(id, INTERNAL_ERROR, "手机操控内部错误，结果未确认")
+        }
+    }
+
+    /** 吉祥物调用不占任务/屏幕租约，也不经过 PhoneReplyCommit；结果仍按同一帧上限校验。 */
+    private fun mascotCall(id: Any?, caller: PhoneCaller, args: Map<String, Any?>, host: PhoneCallHost, maxFrameBytes: Int): String {
+        return try {
+            val output = host.mascot(caller, args)
+            val line = result(id, toolResult(output))
+            if (line.toByteArray(Charsets.UTF_8).size > maxFrameBytes) {
+                error(id, INTERNAL_ERROR, "手机桥接响应超过长度上限")
+            } else line
+        } catch (_: Exception) {
+            error(id, INTERNAL_ERROR, "吉祥物调用失败")
         }
     }
 

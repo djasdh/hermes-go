@@ -24,7 +24,7 @@ import hermes_plugin  # noqa: E402
 
 PLUGIN_DIR = TOOLS_DIR / "hermes_plugin"
 
-# 与 Kotlin PhoneToolCatalog 一致的 16 个对模型工具（排除 diagnostics）。
+# 与 Kotlin PhoneToolCatalog 一致的 17 个对模型工具（排除 diagnostics）。
 RAW_TOOL_NAMES = {
     "apps",
     "open",
@@ -42,6 +42,7 @@ RAW_TOOL_NAMES = {
     "run",
     "handoff",
     "android_shell",
+    "mascot",
 }
 EXPECTED_TOOLS = {f"phone_{name}" for name in RAW_TOOL_NAMES}
 
@@ -93,7 +94,7 @@ def parse_json(text: str) -> dict[str, Any]:
 
 
 class ManifestTests(unittest.TestCase):
-    def test_manifest_declares_exactly_the_sixteen_prefixed_tools(self) -> None:
+    def test_manifest_declares_exactly_the_seventeen_prefixed_tools(self) -> None:
         manifest = (PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8")
         self.assertRegex(manifest, r"(?m)^name:\s*hermes-phone\s*$")
         self.assertRegex(manifest, r"(?m)^version:\s*\S+")
@@ -106,19 +107,19 @@ class ManifestTests(unittest.TestCase):
             if match is None:
                 break
             declared.append(match.group(1))
-        self.assertEqual(len(declared), 16)
+        self.assertEqual(len(declared), 17)
         self.assertEqual(set(declared), EXPECTED_TOOLS)
         self.assertNotIn("phone_diagnostics", manifest)
         self.assertNotIn("diagnostics", declared)
 
 
 class RegistrationTests(unittest.TestCase):
-    def test_register_lifecycle_and_sixteen_tools(self) -> None:
+    def test_register_lifecycle_and_seventeen_tools(self) -> None:
         lifecycle = FakeLifecycle()
         ctx, tools = register_with(lifecycle)
 
         self.assertEqual(lifecycle.registered, [ctx])
-        self.assertEqual(len(ctx.tools), 16)
+        self.assertEqual(len(ctx.tools), 17)
         self.assertEqual(set(tools), EXPECTED_TOOLS)
         self.assertNotIn("phone_diagnostics", tools)
         self.assertEqual(len(tools), len(ctx.tools))
@@ -178,7 +179,7 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(len(created), 1)
         lifecycle = created[0]
         self.assertEqual(lifecycle.registered, [ctx])
-        self.assertEqual(len(ctx.tools), 16)
+        self.assertEqual(len(ctx.tools), 17)
         tools = {item["name"]: item for item in ctx.tools}
         result = parse_json(tools["phone_screen"]["handler"]({"mode": "image"}))
         self.assertEqual(result, {"success": True, "data": {"name": "screen"}})

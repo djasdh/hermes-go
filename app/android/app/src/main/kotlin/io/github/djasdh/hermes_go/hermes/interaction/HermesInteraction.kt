@@ -71,6 +71,35 @@ internal class HermesInteraction private constructor(
         )
     }
 
+    /**
+     * 吉祥物反问卡片使用的答案规范化：仅允许单题（含单选多选），复用既有授权边界，
+     * 不改变通知/应用内 `answerParams` 的保守规则。多选返回选项原顺序的 JSON 字符串数组。
+     */
+    fun mascotClarifyAnswer(raw: String): String? {
+        if (kind != KIND_CLARIFY) return null
+        if (raw.length > MAX_ANSWER_CHARS || raw.indexOf('\u0000') >= 0) return null
+        if (multiSelect) {
+            if (questions.size != 1 || choices.isEmpty() || freeForm) return null
+            val parsed = try {
+                io.github.djasdh.hermes_go.phone.Json.parse(raw) as? List<*>
+            } catch (_: Exception) {
+                null
+            } ?: return null
+            if (parsed.isEmpty() || parsed.size > choices.size) return null
+            val selected = LinkedHashSet<String>()
+            for (item in parsed) {
+                val value = item as? String ?: return null
+                if (value !in choices || !selected.add(value)) return null
+            }
+            return io.github.djasdh.hermes_go.phone.Json.write(choices.filter { it in selected })
+        }
+        if (needsReview || questions.size != 1) return null
+        if (raw.isEmpty()) return if (freeForm) raw else null
+        if (raw.isBlank()) return null
+        if (choices.isNotEmpty()) return raw.takeIf { it in choices }
+        return raw.takeIf { freeForm }
+    }
+
     override fun toString(): String =
         "HermesInteraction(kind=$kind, sessionId=$sessionId, promptId=$promptId, requestId=$requestId, generation=$generation)"
 

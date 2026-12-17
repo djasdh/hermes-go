@@ -48,6 +48,7 @@ mcp_servers:
 | --- | --- |
 | 应用和系统 | `apps`、`open`、`intent`、`calendar_list`、`notify`、`clipboard`、`android_shell`、`diagnostics` |
 | 屏幕与操作 | `screen`、`tap`、`tap_xy`、`type`、`scroll`、`key`、`collect`、`run`、`handoff` |
+| 吉祥物 | `mascot`（显示/隐藏、说话/Live、反问、状态、收起；无手机操控任务时也可主动召唤） |
 | 手机助理 | `photos_recent`、`photo_view`、`notify_user`、`recent_notices`、`map_open`、`reminder`、`public_lookup` |
 | 媒体任务 | `get_media_result`、`resume_media` |
 
@@ -59,7 +60,7 @@ mcp_servers:
 
 如果设备上已有兼容 `PhoneBridge` 的宿主，可在 Hermes 的 `env` 中指定 `HERMES_PHONE_BRIDGE_CONFIG`，指向该宿主写入的私有 `bridge.json`。这是本机连接，进程需要能读到该文件并访问同一台设备上的套接字。Python 服务不会启动 APK、开启手机控制或授予 Android 权限。**只有 `hermes/phone` Flutter 通道的 APK 没有这个套接字**，这时需另外提供下面的授权执行器。兼容桥使用原生工具名和参数，保留 Android 侧的审批与截图有效期限制。原生工具只提供文字的场景，`data.text` 保留原始回执，不从文字推断未确认的操作结果。
 
-需要使用自己的设备执行器时，设置 `HERMES_DEVICE_COMMAND` 为 JSON 格式的 argv 数组，例如 `["/absolute/path/to/host"]`。它接管 17 个手机工具和 7 个个人助理工具，不影响媒体查询。每次调用启动一次宿主程序，向其 stdin 写一行 JSON。宿主输出一行 JSON 并退出；需要跨调用保存的观测应由设备持有。
+需要使用自己的设备执行器时，设置 `HERMES_DEVICE_COMMAND` 为 JSON 格式的 argv 数组，例如 `["/absolute/path/to/host"]`。它接管 18 个手机工具和 7 个个人助理工具，不影响媒体查询。每次调用启动一次宿主程序，向其 stdin 写一行 JSON。宿主输出一行 JSON 并退出；需要跨调用保存的观测应由设备持有。
 
 ```json
 {"name":"notify_user","arguments":{"text":"会议即将开始"}}

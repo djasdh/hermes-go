@@ -12,10 +12,21 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import io.github.djasdh.hermes_go.MainActivity
+import io.github.djasdh.hermes_go.R
 import io.github.djasdh.hermes_go.hermes.interaction.HermesInteraction
 import io.github.djasdh.hermes_go.hermes.notification.LiveNotification
 import io.github.djasdh.hermes_go.hermes.phone.PhoneActions
+import io.github.djasdh.hermes_go.i18n.AppStrings
 import io.github.djasdh.hermes_go.phone.PhoneControl
+import io.github.djasdh.hermes_go.phone.PhoneRegistry
+import io.github.djasdh.hermes_go.phone.mascot.MascotNoticeKind
+import io.github.djasdh.hermes_go.phone.mascot.MascotPromptChoice
+import io.github.djasdh.hermes_go.phone.mascot.MascotPromptPriority
+import io.github.djasdh.hermes_go.phone.mascot.MascotPromptQuestion
+import io.github.djasdh.hermes_go.phone.mascot.MascotPromptRequest
+import io.github.djasdh.hermes_go.phone.mascot.MascotPromptResponse
+import io.github.djasdh.hermes_go.phone.mascot.MascotTiming
+import io.github.djasdh.hermes_go.runtime.HermesRuntimeController
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -38,6 +49,10 @@ internal class HermesNotifications(
     private var binding: Binding? = null
     private var offline = false
     private var lifecycle = 0
+    private var lastMascotFeedSignature: String? = null
+    private var lastMascotSessionId: String? = null
+    private var lastMascotPromptKey: String? = null
+    private var mascotPromptDismissed: String? = null
 
     // 界面文字允许流式更新，只有动作所指的对象发生变化才换票。
     private class Binding(val turn: Any, val prompt: HermesInteraction?, val task: Long?, val actions: List<String>) {
@@ -48,6 +63,7 @@ internal class HermesNotifications(
         active = this
         manager.cancel(ID)
         phone.addSink(phoneSink)
+        PhoneRegistry.mascotHost?.let { handler.post { publishMascot() } }
     }
 
     fun close() {
@@ -57,6 +73,7 @@ internal class HermesNotifications(
     }
 
     fun clear() {
+        resetMascot()
         handler.removeCallbacksAndMessages(null)
         scheduled = false
         lifecycle++
@@ -69,6 +86,38 @@ internal class HermesNotifications(
         manager.cancel(ID)
     }
 
+    /**
+     * 吉祥物宿主注册/重连后重新发布当前会话的授权/反问与实时气泡。
+     * [resetHost] 为 true 时清空本地"已展示"记录（无障碍服务重连换了新宿主），但不取消别的来源。
+     */
+    internal fun republishMascot(resetHost: Boolean = false) {
+        val run = Runnable {
+            if (resetHost) {
+                lastMascotPromptKey = null
+                lastMascotFeedSignature = null
+                lastMascotSessionId = null
+                mascotPromptDismissed = null
+            }
+            publishMascot()
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) run.run() else handler.post(run)
+    }
+
+    private fun resetMascot() {
+        val host = PhoneRegistry.mascotHost
+        val promptKey = lastMascotPromptKey
+        val session = lastMascotSessionId
+        lastMascotPromptKey = null
+        lastMascotFeedSignature = null
+        lastMascotSessionId = null
+        mascotPromptDismissed = null
+        if (host != null) {
+            if (promptKey != null) host.dismissPrompt(promptKey, "session-ended")
+            // 只撤回该 Hermes 会话的气泡/授权反问；不误伤同进程的手机确认卡片或其他会话的工具反问。
+            if (session != null) host.clearSession(session) else host.clearFeed(null)
+        }
+    }
+
     fun bridge(name: String, data: Fields) {
         when (name) {
             "connection.state" -> when (data["state"]) {
@@ -79,6 +128,7 @@ internal class HermesNotifications(
                         return
                     }
                     if (previous != null && previous != state.connectionEpoch) {
+                        resetMascot()
                         lifecycle++
                         binding = null
                         last = null
@@ -103,6 +153,7 @@ internal class HermesNotifications(
     }
 
     private fun disconnect() {
+        resetMascot()
         offline = true
         lifecycle++
         binding = null
@@ -141,7 +192,15 @@ internal class HermesNotifications(
         val card = state.card
         val turn = state.turn
         val key = state.shownKey
-        if (offline || card == null || turn == null || key in resyncing || !manager.areNotificationsEnabled()) {
+        // 吉祥物独立于系统通知权限; 通知被用户关闭时仍可在无障碍浮层展示会话气泡/授权反问。
+        publishMascot()
+        if (offline || card == null || turn == null || key in resyncing) {
+            if (last != null) manager.cancel(ID)
+            last = null
+            binding = null
+            return
+        }
+        if (!manager.areNotificationsEnabled()) {
             if (last != null) manager.cancel(ID)
             last = null
             binding = null
@@ -177,6 +236,142 @@ internal class HermesNotifications(
             // 构建期间系统通知权限可能被撤销。
             binding = null
             last = null
+        }
+    }
+
+    private fun promptKeyFor(port: HermesMascotPrompt): String =
+        "hermes:${port.sessionId}:${port.prompt.kind}:${port.prompt.promptId}"
+
+    private fun buildMascotRequest(port: HermesMascotPrompt, key: String): MascotPromptRequest? {
+        val prompt = port.prompt
+        val direct = port.directQuestion
+        if (direct != null) {
+            return MascotPromptRequest(
+                key = key,
+                title = AppStrings.get(context, R.string.mascot_title_ask),
+                body = "",
+                priority = MascotPromptPriority.QUESTION,
+                questions = listOf(
+                    MascotPromptQuestion(
+                        qid = prompt.promptId,
+                        text = direct.text,
+                        choices = direct.choices.map { MascotPromptChoice(it, it) },
+                        freeForm = direct.freeForm,
+                        multiSelect = direct.multiSelect,
+                    ),
+                ),
+                timeoutMs = MascotTiming.PROMPT_MAX_MS,
+                sessionId = port.sessionId,
+            )
+        }
+        val actions = when (prompt.kind) {
+            "approval" -> port.actions.filter {
+                it.first.startsWith("approve:") || it.first.startsWith("reject:") || it.first == "open"
+            }
+            else -> port.actions.filter { it.first == "open" }
+        }.map { (id, label) -> MascotPromptChoice(id, label) }
+        val resolved = actions.ifEmpty {
+            listOf(MascotPromptChoice("open", AppStrings.get(context, R.string.phone_prompt_open)))
+        }
+        val approval = prompt.kind == "approval"
+        return MascotPromptRequest(
+            key = key,
+            title = AppStrings.get(context, if (approval) R.string.phone_prompt_approval_title else R.string.mascot_title_ask),
+            body = prompt.text,
+            priority = if (approval) MascotPromptPriority.AUTHORIZATION else MascotPromptPriority.QUESTION,
+            actions = resolved,
+            timeoutMs = MascotTiming.PROMPT_MAX_MS,
+            sessionId = port.sessionId,
+        )
+    }
+
+    /**
+     * 把当前会话同步到吉祥物：待处理授权/反问优先保持并替换通知里的简单操作；
+     * 否则发布最近回复/流式文本/工具进度，内容或签名变化才刷新（避免无意义重置 5 秒计时）。
+     * 通知路径不删除：吉祥物不可用/忙/锁屏时仍由系统通知降级承载。
+     */
+    private fun publishMascot() {
+        val host = PhoneRegistry.mascotHost ?: return
+        val port = state.mascotPrompt()
+        val prompt = port?.prompt
+        if (prompt == null) {
+            mascotPromptDismissed = null
+        } else if (mascotPromptDismissed != null && mascotPromptDismissed != prompt.promptId) {
+            mascotPromptDismissed = null
+        }
+        val showPrompt = port != null && prompt != null && prompt !in inFlight && prompt.promptId != mascotPromptDismissed
+        if (port != null && showPrompt) {
+            val key = promptKeyFor(port)
+            val oldKey = lastMascotPromptKey
+            if (oldKey != key) {
+                if (oldKey != null) host.dismissPrompt(oldKey, "replaced")
+                val request = buildMascotRequest(port, key) ?: return
+                val accepted = host.presentPrompt(request) { response -> onMascotAnswer(port, request, response) }
+                lastMascotPromptKey = if (accepted) key else null
+                if (accepted) {
+                    lastMascotSessionId = port.sessionId
+                    lastMascotFeedSignature = null
+                }
+            }
+            return
+        }
+        lastMascotPromptKey?.let { old ->
+            host.dismissPrompt(old, "settled")
+            lastMascotPromptKey = null
+        }
+        val feed = state.mascotFeed()
+        if (feed != null) {
+            lastMascotSessionId = feed.sessionId
+            if (lastMascotFeedSignature != feed.signature) {
+                val kind = if (feed.kind == "tool") MascotNoticeKind.TOOL else MascotNoticeKind.REPLY
+                if (host.publishFeed(feed.sessionId, feed.text, kind)) {
+                    lastMascotFeedSignature = feed.signature
+                }
+            }
+        } else {
+            lastMascotFeedSignature = null
+            host.clearFeed(lastMascotSessionId)
+            lastMascotSessionId = state.sessionId
+        }
+    }
+
+    /** 吉祥物卡片回答/取消：经 HermesCoordinator 再次核对当前 prompt 后才生成回执并发送。 */
+    private fun onMascotAnswer(port: HermesMascotPrompt, request: MascotPromptRequest, response: MascotPromptResponse) {
+        if (lastMascotPromptKey == request.key) lastMascotPromptKey = null
+        // 同一 prompt 在状态结算前不再反复弹出；通知继续展示，避免重复打扰。
+        mascotPromptDismissed = port.prompt.promptId
+        when (response) {
+            is MascotPromptResponse.Cancelled -> Unit
+            is MascotPromptResponse.Action -> {
+                if (response.value == "open") {
+                    openSession(port.sessionId)
+                    return
+                }
+                val call = state.answerMascotPrompt(
+                    port.sessionId, port.prompt.promptId, port.prompt.kind, actionId = response.value,
+                ) ?: return
+                send(port.prompt, call) {}
+            }
+            is MascotPromptResponse.Answers -> {
+                val answer = response.answers[request.questions.firstOrNull()?.qid ?: port.prompt.promptId]
+                    ?: response.answers.values.firstOrNull() ?: return
+                val call = state.answerMascotPrompt(
+                    port.sessionId, port.prompt.promptId, port.prompt.kind, actionId = null, answer = answer,
+                ) ?: return
+                send(port.prompt, call) {}
+            }
+        }
+    }
+
+    private fun openSession(sessionId: String) {
+        runCatching { HermesRuntimeController.get(context).focus(sessionId) }
+        if (PhoneControl.peek()?.reopen() != true) {
+            runCatching {
+                context.startActivity(
+                    Intent(context, MainActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                )
+            }
         }
     }
 
