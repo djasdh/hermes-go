@@ -215,7 +215,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
       await showHermesCommandSheet(context, _controller, initialQuery: token);
       return;
     }
-    final smartCanvas = ref.read(smartCanvasProvider);
+    final smartCanvas = ref.read(smartCanvasProvider) && shouldOfferSmartCanvas(text);
     final prompt = text.trim().isEmpty || !smartCanvas ? text : '$text\n\n$hermesCanvasPromptHint';
     final shown = smartCanvas && text.trim().isNotEmpty ? text : null;
     if (_controller.turnRunning) {
@@ -746,6 +746,33 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                                 child: const Text('打开命令面板'),
                               ),
                             ],
+                          ),
+                        ),
+                      if (_controller.queuedPrompts.isNotEmpty && !_controller.turnRunning)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
+                          child: GlassSurface(
+                            tier: GlassTier.card,
+                            borderRadius: BorderRadius.circular(14),
+                            padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+                            child: Row(
+                              children: [
+                                Icon(Icons.error_outline_rounded, size: 17, color: scheme.error),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    '会话已中断，排队消息未执行',
+                                    style: TextStyle(fontSize: 12.5, color: scheme.onSurface),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: _controller.sessionBusy || _controller.starting
+                                      ? null
+                                      : () => unawaited(_controller.runNewConversation()),
+                                  child: const Text('新建会话'),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       if (_controller.queuedPrompts.isNotEmpty)

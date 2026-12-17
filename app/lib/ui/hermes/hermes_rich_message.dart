@@ -5,11 +5,49 @@ import 'hermes_canvas.dart';
 import 'hermes_markdown.dart';
 
 /// 追加在用户消息末尾（仅发给模型，`display` 隐藏）的智能画布协议提示。
-/// 简单问题模型可以忽略；需要可视化讲解时输出一个 `hermes-canvas` 代码块，
-/// 内容为纯 HTML/SVG 片段（允许内联 CSS/JS，不能访问外网）。
+/// 只对明确需要可视化/交互的消息附加；强调直接输出代码块，禁止工具验证循环。
 const String hermesCanvasPromptHint =
-    '[可选：当用可视化图解、动画或交互演示更易讲解时，请在回答末尾附一个 ```hermes-canvas 代码块，'
-    '内容为纯 HTML/SVG 片段（允许内联 CSS/JS，不能访问外网）。简单问题不要使用。]';
+    '[智能画布任务：请直接输出一个 ```hermes-canvas 代码块作为回答结尾，内容为单文件、自包含的 HTML/SVG'
+    '（允许内联 CSS/JS；可用 CSS 变量 --h-fg、--h-primary、--h-primary-container、--h-on-primary-container、'
+    '--h-surface、--h-surface-high、--h-muted、--h-border 适配明暗主题；不能访问外网）。'
+    '禁止调用 terminal、browser、vision_analyze、execute_code 等工具做渲染或截图验证，'
+    '不要创建或修改任何文件，不要输出多个画布块；文字说明放在代码块之前。]';
+
+/// 只有消息明确涉及可视化解图/交互界面时才附加画布提示，避免普通对话被拖慢。
+bool shouldOfferSmartCanvas(String text) {
+  final lower = text.toLowerCase();
+  const keywords = <String>[
+    'hermes-canvas',
+    '画布',
+    'svg',
+    'html',
+    '动画',
+    '交互',
+    '交互式',
+    '可调',
+    '滑块',
+    '图解',
+    '示意图',
+    '图表',
+    '流程图',
+    '可视化',
+    '数据看板',
+    '看板',
+    '仪表盘',
+    '计算器',
+    '演示',
+    'canvas',
+    'interactive',
+    'diagram',
+    'animation',
+    'chart',
+    'visual',
+  ];
+  for (final keyword in keywords) {
+    if (lower.contains(keyword)) return true;
+  }
+  return false;
+}
 
 // ═══════════════════════════════════════════════════════════════════════
 // 解析：Markdown 段落 + hermes-canvas 自由画布代码块

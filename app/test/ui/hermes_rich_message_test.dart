@@ -144,4 +144,22 @@ void main() {
       expect(find.text('只有普通 **Markdown** 文本', findRichText: true), findsNothing);
     });
   });
+
+  group('smart canvas prompt gating', () {
+    test('offers canvas only for visual/interactive requests', () {
+      expect(shouldOfferSmartCanvas('用svg画齿轮转动示意图，提供转速滑块'), isTrue);
+      expect(shouldOfferSmartCanvas('做一个可交互的电路动画'), isTrue);
+      expect(shouldOfferSmartCanvas('Please render an interactive diagram'), isTrue);
+      expect(shouldOfferSmartCanvas('你好，今天天气怎么样？'), isFalse);
+      expect(shouldOfferSmartCanvas('帮我总结这段文字'), isFalse);
+    });
+
+    test('prompt forbids tool verification loops and keeps hermes-canvas tag', () {
+      expect(hermesCanvasPromptHint, contains('```hermes-canvas'));
+      expect(hermesCanvasPromptHint, contains('禁止调用 terminal'));
+      expect(hermesCanvasPromptHint, contains('browser'));
+      expect(hermesCanvasPromptHint, contains('vision_analyze'));
+      expect(hermesCanvasPromptHint, contains('不要创建或修改任何文件'));
+    });
+  });
 }
