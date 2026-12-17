@@ -4,6 +4,7 @@ import { toLiveHistory } from '../../third_party/hermes-desktop/src/lib/voice-li
 import { createLiveHook } from './live-hook.ts'
 import { withLiveMedia, type LiveMedia } from './live-media.ts'
 import { OpenAIRealtimeWire } from './live-openai-wire.ts'
+import { realtimeTarget } from './live-openai.ts'
 import type { LiveSettings } from './live-settings.ts'
 import { BridgeError, isRecord } from './protocol.ts'
 
@@ -56,10 +57,12 @@ export class DesktopLive implements LiveMedia {
     consume()
     this.publish()
     withLiveMedia(this, () => {
-      if (this.host.settings.provider === 'openai') {
+      if (this.host.settings.provider !== 'gateway') {
+        const target = realtimeTarget(this.host.settings)
         this.wire = new OpenAIRealtimeWire(
           frame => this.media('send', { text: frame }),
           frame => this.forward?.({ type: 'message', text: frame }),
+          { dialect: target.dialect, voice: target.voice },
         )
         this.wire.seed(seedHistory())
       }

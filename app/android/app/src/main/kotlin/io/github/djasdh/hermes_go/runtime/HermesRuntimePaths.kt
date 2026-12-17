@@ -65,7 +65,10 @@ data class HermesRuntimePaths(
      * null when it is safe to select, otherwise an explicit failure explaining
      * why the version must be rejected.
      */
-    fun selectableVersionFailure(version: String): HermesRuntimeInstaller.Failure? {
+    fun selectableVersionFailure(
+        version: String,
+        requiredCapabilities: Collection<String> = emptySet(),
+    ): HermesRuntimeInstaller.Failure? {
         if (!isSafeVersion(version)) {
             return HermesRuntimeInstaller.Failure(
                 "RUNTIME_VERSION_INVALID",
@@ -87,6 +90,7 @@ data class HermesRuntimePaths(
             )
         }
         val manifestVersion: String
+        val capabilities: Set<String>
         try {
             val json = JSONObject(manifestFile.readText(Charsets.UTF_8))
             val runtime = json.optString("runtime")
@@ -118,6 +122,14 @@ data class HermesRuntimePaths(
                 )
             }
             manifestVersion = json.optString("runtimeVersion")
+            val declared = json.optJSONArray("capabilities")
+            capabilities = buildSet {
+                if (declared != null) {
+                    for (index in 0 until declared.length()) {
+                        declared.optString(index).takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+            }
         } catch (error: Exception) {
             if (error is HermesRuntimeInstaller.Failure) return error
             return HermesRuntimeInstaller.Failure(
@@ -129,6 +141,13 @@ data class HermesRuntimePaths(
             return HermesRuntimeInstaller.Failure(
                 "RUNTIME_MANIFEST_MISMATCH",
                 "Runtime manifest version '$manifestVersion' does not match directory '$version'",
+            )
+        }
+        val missingCapability = requiredCapabilities.firstOrNull { it !in capabilities }
+        if (missingCapability != null) {
+            return HermesRuntimeInstaller.Failure(
+                "RUNTIME_CAPABILITY_MISSING",
+                "Runtime version $version is missing required capability '$missingCapability'",
             )
         }
         val rootfs = File(directory, "rootfs")

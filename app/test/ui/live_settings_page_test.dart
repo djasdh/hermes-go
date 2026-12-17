@@ -24,6 +24,13 @@ class _FakeLiveBinding implements LiveBinding {
     bool hasApiKey = true,
   }) => {'provider': 'openai', 'baseUrl': baseUrl, 'model': model, 'voice': voice, 'hasApiKey': hasApiKey};
 
+  static Map<String, dynamic> aliyunSettings({
+    String baseUrl = 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    String model = 'qwen3.8-omni-flash-realtime',
+    String voice = 'Tina',
+    bool hasApiKey = true,
+  }) => {'provider': 'aliyun', 'baseUrl': baseUrl, 'model': model, 'voice': voice, 'hasApiKey': hasApiKey};
+
   Map<String, dynamic> loadResult;
   Object? loadError;
   Object? saveError;
@@ -127,7 +134,7 @@ void main() {
     expect(find.byKey(const ValueKey<String>('live-settings-notice')), findsOneWidget);
     expect(find.textContaining('下次通话生效'), findsWidgets);
     expect(find.byKey(const ValueKey<String>('live-settings-gateway-info')), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('live-settings-openai-fields')), findsNothing);
+    expect(find.byKey(const ValueKey<String>('live-settings-provider-fields')), findsNothing);
 
     await _tapSave(tester);
 
@@ -179,7 +186,7 @@ void main() {
     );
     await _openPage(tester, live);
 
-    expect(find.byKey(const ValueKey<String>('live-settings-openai-fields')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('live-settings-provider-fields')), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('live-settings-gateway-info')), findsNothing);
     expect(_fieldText(tester, 'live-settings-base-url'), 'https://gateway.example.com:8443/openai/v1');
     expect(_fieldText(tester, 'live-settings-model'), 'gpt-realtime');
@@ -217,8 +224,8 @@ void main() {
     await _enterKey(tester, 'live-settings-base-url', 'https://new.example.com:9443/v2');
     await _tapSave(tester);
     expect(live.saveCalls, isEmpty);
-    expect(find.textContaining('服务地址已变更，请重新填写 API Key'), findsOneWidget);
-    expect(find.textContaining('旧密钥不会发送到新地址'), findsOneWidget);
+    expect(find.textContaining('语音服务已变更，请重新填写 API Key'), findsOneWidget);
+    expect(find.textContaining('旧密钥不会发送到新服务'), findsOneWidget);
 
     await _enterKey(tester, 'live-settings-api-key', 'sk-new-secret');
     await _tapSave(tester);
@@ -266,7 +273,7 @@ void main() {
     await _openPage(tester, live);
 
     await _selectProvider(tester, 'OpenAI 兼容');
-    expect(find.byKey(const ValueKey<String>('live-settings-openai-fields')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('live-settings-provider-fields')), findsOneWidget);
     expect(_fieldText(tester, 'live-settings-base-url'), 'https://api.openai.com/v1');
     expect(_fieldText(tester, 'live-settings-model'), 'gpt-realtime');
     expect(_fieldText(tester, 'live-settings-voice'), 'marin');
@@ -309,6 +316,72 @@ void main() {
       'voice': 'custom-voice',
     });
     expect(find.byKey(const ValueKey<String>('live-settings-saved')), findsOneWidget);
+  });
+
+  testWidgets('阿里云百炼作为独立提供商预填默认值、使用业务空间地址并保存密钥', (tester) async {
+    _usePhoneSurface(tester);
+    final live = _FakeLiveBinding();
+    await _openPage(tester, live);
+
+    await _selectProvider(tester, '阿里云百炼');
+    expect(find.text('阿里云百炼 Realtime WebRTC'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('live-settings-provider-fields')), findsOneWidget);
+    expect(_fieldText(tester, 'live-settings-base-url'), 'https://dashscope.aliyuncs.com/compatible-mode/v1');
+    expect(_fieldText(tester, 'live-settings-model'), 'qwen3.8-omni-flash-realtime');
+    expect(_fieldText(tester, 'live-settings-voice'), 'Tina');
+
+    await _enterKey(
+      tester,
+      'live-settings-base-url',
+      'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    );
+    await _enterKey(tester, 'live-settings-api-key', 'sk-aliyun-secret');
+    await _tapSave(tester);
+
+    expect(live.saveCalls, hasLength(1));
+    expect(live.saveCalls.single, {
+      'provider': 'aliyun',
+      'baseUrl': 'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      'model': 'qwen3.8-omni-flash-realtime',
+      'voice': 'Tina',
+      'apiKey': 'sk-aliyun-secret',
+    });
+    expect(find.text('sk-aliyun-secret'), findsNothing);
+    expect(find.byKey(const ValueKey<String>('live-settings-saved')), findsOneWidget);
+  });
+
+  testWidgets('已配置的阿里云百炼设置回填字段，留空保存保留已保存密钥', (tester) async {
+    _usePhoneSurface(tester);
+    final live = _FakeLiveBinding(
+      initial: _FakeLiveBinding.aliyunSettings(
+        baseUrl: 'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+        hasApiKey: true,
+      ),
+    );
+    await _openPage(tester, live);
+
+    expect(find.text('阿里云百炼 Realtime WebRTC'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('live-settings-gateway-info')), findsNothing);
+    expect(
+      _fieldText(tester, 'live-settings-base-url'),
+      'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    );
+    expect(_fieldText(tester, 'live-settings-model'), 'qwen3.8-omni-flash-realtime');
+    expect(_fieldText(tester, 'live-settings-voice'), 'Tina');
+    expect(_fieldText(tester, 'live-settings-api-key'), isEmpty);
+    expect(find.byKey(const ValueKey<String>('live-settings-clear-key')), findsOneWidget);
+
+    await _enterKey(tester, 'live-settings-model', 'qwen3.5-omni-plus-realtime');
+    await _enterKey(tester, 'live-settings-voice', 'Cherry');
+    await _tapSave(tester);
+
+    expect(live.saveCalls.single, {
+      'provider': 'aliyun',
+      'baseUrl': 'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      'model': 'qwen3.5-omni-plus-realtime',
+      'voice': 'Cherry',
+    });
+    expect(live.saveCalls.single.containsKey('apiKey'), isFalse);
   });
 
   testWidgets('保存失败保留输入并可重试', (tester) async {

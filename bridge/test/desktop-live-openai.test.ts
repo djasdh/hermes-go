@@ -12,7 +12,8 @@ const target = { session_id: 'r1', profile: 'work' }
 const stamp = { ...target, replay_epoch: 'replay-1', execution_generation: 5, authority_epoch: 1 }
 type Row = Record<string, any>
 
-async function openAiFixture(t: TestContext) {
+async function openAiFixture(t: TestContext, options: { provider?: 'openai' | 'aliyun' } = {}) {
+  const provider = options.provider ?? 'openai'
   const dataDirectory = mkdtempSync(path.join(tmpdir(), 'desktop-live-openai-'))
   const gateway = new FakeHermesGateway()
   await gateway.start()
@@ -50,10 +51,15 @@ async function openAiFixture(t: TestContext) {
       ] }
     if (method === 'prompt.submit') return { ref: target, status: 'started', admission_id: 'a1', user_row_id: 3 }
   }
-  await h.call('desktop.live.settings.set', {
-    provider: 'openai', baseUrl: `http://127.0.0.1:${port}/v1/`, model: 'test-realtime', voice: 'test-voice',
-    apiKey: 'sk-live-secret',
-  })
+  await h.call('desktop.live.settings.set', provider === 'aliyun'
+    ? {
+        provider: 'aliyun', baseUrl: `http://127.0.0.1:${port}/compatible-mode/v1`,
+        model: 'qwen3.8-omni-flash-realtime', voice: 'Tina', apiKey: 'sk-live-secret',
+      }
+    : {
+        provider: 'openai', baseUrl: `http://127.0.0.1:${port}/v1/`, model: 'test-realtime', voice: 'test-voice',
+        apiKey: 'sk-live-secret',
+      })
   await h.call('connect', { mode: 'direct', url: `${gateway.url}?token=secret` })
   await h.call('desktop.request', { method: 'session.resume', params: target })
   const media = async (op: string, match?: (data: Row) => boolean) => (await h.waitForEvent('desktop.live.media',
@@ -166,6 +172,39 @@ test('Live OpenAI：历史、字幕、函数工具委托和结果朗读经标准
   await media('close', data => data.callId === callId)
   await t.waitFor(() => assert.equal(posts.length, 2))
   assert.equal(posts[1].url, '/v1/realtime/calls/call_test_123/hangup')
+  assert.equal(JSON.stringify(h.messages).includes('sk-live-secret'), false)
+})
+
+test('Live 阿里云百炼：独立提供商走原始 SDP 与 DataChannel 会话配置', async t => {
+  const { h, posts, media } = await openAiFixture(t, { provider: 'aliyun' })
+  const { callId } = await h.call('desktop.live.start', target) as Row
+  await media('open')
+  const signal = (type: string, fields: Row = {}) => h.call('desktop.live.signal', { type, callId, ...fields })
+  await signal('offer', { sdp: 'v=0\r\no=offer\r\ns=offer\r\n' })
+  const answer = await media('answer')
+  assert.equal(answer.sdp.includes('s=answer'), true)
+
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].method, 'POST')
+  assert.equal(posts[0].url, '/api/v1/webrtc/realtime?model=qwen3.8-omni-flash-realtime')
+  assert.equal(posts[0].headers['content-type'], 'application/sdp')
+  assert.equal(posts[0].headers.authorization, 'Bearer sk-live-secret')
+  assert.match(posts[0].body, /o=offer/)
+
+  await signal('answered')
+  await signal('open')
+  await signal('message', { text: JSON.stringify({ type: 'session.created', session: { id: 'sess_aliyun' } }) })
+  const update = await h.waitForEvent('desktop.live.media', (data: any) => {
+    if (data.op !== 'send' || typeof data.text !== 'string') return false
+    try { return data.callId === callId && JSON.parse(data.text).type === 'session.update' } catch { return false }
+  }, { label: 'aliyun session.update', timeoutMs: 9000 })
+  const frame = JSON.parse(String((update.data as Row).text))
+  assert.equal(frame.session.voice, 'Tina')
+  assert.equal(frame.session.tools[0].function.name, 'hermes_delegate')
+
+  await h.call('desktop.live.end', target)
+  await media('close', data => data.callId === callId)
+  await t.waitFor(() => assert.equal(posts.length, 1))
   assert.equal(JSON.stringify(h.messages).includes('sk-live-secret'), false)
 })
 

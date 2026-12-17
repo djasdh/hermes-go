@@ -218,7 +218,7 @@ export class DesktopRuntime {
         const snapshot = state.peek(profile, session_id)
         return { messages: snapshot?.messages ?? [], busy: !!snapshot?.busy, executionGeneration: snapshot?.executionGeneration }
       },
-      http: settings.provider === 'openai'
+      http: settings.provider !== 'gateway'
         ? openAIRealtimeHttp(settings, new AbortController().signal)
         : (path, body) => history.liveRequest(profile, path, body),
       request: async (method, params) => {

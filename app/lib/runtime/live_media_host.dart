@@ -100,6 +100,7 @@ class LiveMediaHost {
           iceComplete.complete();
         }
       };
+      activePc.onDataChannel = (channel) => _bindDataChannel(activeCall, channel);
       activePc.onTrack = (event) => _attachRemoteTrack(activeCall, event.track);
       activePc.onAddStream = (remote) {
         for (final track in remote.getAudioTracks()) {
@@ -126,22 +127,7 @@ class LiveMediaHost {
         await dataChannel.close();
         return;
       }
-      activeCall.dataChannel = dataChannel;
-      dataChannel.onDataChannelState = (state) {
-        if (activeCall.closed) return;
-        if (state == RTCDataChannelState.RTCDataChannelOpen) {
-          if (!activeCall.opened) {
-            activeCall.opened = true;
-            unawaited(_signal(callId, 'open'));
-          }
-        } else if (state == RTCDataChannelState.RTCDataChannelClosed) {
-          _failCall(activeCall);
-        }
-      };
-      dataChannel.onMessage = (message) {
-        if (activeCall.closed || message.isBinary) return;
-        unawaited(_signal(callId, 'message', text: message.text));
-      };
+      _bindDataChannel(activeCall, dataChannel);
 
       final offer = await activePc.createOffer(<String, dynamic>{
         'offerToReceiveAudio': true,
@@ -197,17 +183,64 @@ class LiveMediaHost {
     await _signal(callId, 'answered');
   }
 
+  void _bindDataChannel(_LiveCall call, RTCDataChannel channel) {
+    if (call.closed) {
+      unawaited(channel.close());
+      return;
+    }
+    if (call.dataChannels.any((item) => identical(item, channel))) return;
+    call.dataChannels.add(channel);
+    channel.onDataChannelState = (state) {
+      if (call.closed) return;
+      if (state == RTCDataChannelState.RTCDataChannelOpen) {
+        _markOpened(call);
+      } else if (state == RTCDataChannelState.RTCDataChannelClosed) {
+        final anyOpen = call.dataChannels.any((item) => item.state == RTCDataChannelState.RTCDataChannelOpen);
+        if (call.eventChannel == channel || !anyOpen) _failCall(call);
+      }
+    };
+    channel.onMessage = (message) {
+      if (call.closed || message.isBinary) return;
+      _markOpened(call);
+      // 百炼会通过服务端创建的 txt 通道推送事件；后续指令也沿收到事件的通道发送。
+      call.eventChannel = channel;
+      final opening = call.openSignal;
+      unawaited(
+        (opening ?? Future<void>.value()).then((_) {
+          if (!call.closed) return _signal(call.callId, 'message', text: message.text);
+        }),
+      );
+    };
+    if (channel.state == RTCDataChannelState.RTCDataChannelOpen) {
+      _markOpened(call);
+    }
+  }
+
+  void _markOpened(_LiveCall call) {
+    if (call.opened || call.closed) return;
+    call.opened = true;
+    call.openSignal = _signal(call.callId, 'open');
+  }
+
   Future<void> _send(String callId, Object? rawText) async {
     final call = _calls[callId];
     if (call == null || call.closed) return;
     if (rawText is! String) {
       throw StateError('send 缺少 text');
     }
-    final dataChannel = call.dataChannel;
-    if (dataChannel == null || dataChannel.state != RTCDataChannelState.RTCDataChannelOpen) {
+    RTCDataChannel? channel = call.eventChannel;
+    if (channel == null || channel.state != RTCDataChannelState.RTCDataChannelOpen) {
+      for (final item in call.dataChannels) {
+        if (item.state == RTCDataChannelState.RTCDataChannelOpen) {
+          channel = item;
+          break;
+        }
+      }
+    }
+    if (channel == null || channel.state != RTCDataChannelState.RTCDataChannelOpen) {
       throw StateError('DataChannel 尚未打开');
     }
-    await dataChannel.send(RTCDataChannelMessage(rawText));
+    await channel.send(RTCDataChannelMessage(rawText));
   }
 
   Future<void> _mute(String callId, Object? rawMuted) async {
@@ -367,14 +400,15 @@ class LiveMediaHost {
     pc.onConnectionState = null;
     pc.onIceConnectionState = null;
     pc.onDataChannel = null;
-    final dataChannel = call.dataChannel;
-    dataChannel?.onDataChannelState = null;
-    dataChannel?.onMessage = null;
-    if (dataChannel != null) {
+    for (final dataChannel in call.dataChannels) {
+      dataChannel.onDataChannelState = null;
+      dataChannel.onMessage = null;
       try {
         await dataChannel.close();
       } catch (_) {}
     }
+    call.dataChannels.clear();
+    call.eventChannel = null;
     await _disposeStream(call.localStream);
     await _disposePeerConnection(pc);
     await closedSignal;
@@ -424,7 +458,9 @@ class _LiveCall {
   final MediaStream localStream;
   final MediaStreamTrack localTrack;
 
-  RTCDataChannel? dataChannel;
+  final List<RTCDataChannel> dataChannels = <RTCDataChannel>[];
+  RTCDataChannel? eventChannel;
+  Future<void>? openSignal;
   final List<MediaStreamTrack> remoteTracks = <MediaStreamTrack>[];
   final Map<String, _EnergySample> remoteEnergy = <String, _EnergySample>{};
   final Map<String, _EnergySample> localEnergy = <String, _EnergySample>{};

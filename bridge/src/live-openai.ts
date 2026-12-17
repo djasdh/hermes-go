@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto'
 
 import type { LiveMedia } from './live-media.ts'
+import type { LiveProvider } from './live-settings.ts'
 import { isRecord } from './protocol.ts'
 
 const LIVE_TIMEOUT_MS = 45_000
@@ -13,7 +14,7 @@ const DEFAULT_GREETING = 'Hey, what can I do?'
 
 // 标准 Realtime 会话的初始化指令。前半段逐字取自 Hermes Desktop 的 LIVE_PERSONA；
 // 后半段把原生 client delegation 换成标准 Realtime function tool `hermes_delegate`。
-const SESSION_INSTRUCTIONS = `You are Hermes, a calm and friendly voice assistant. Speak naturally at an unhurried pace. Be clear and direct, not overly cheerful. If the user is frustrated, acknowledge it briefly and focus on the next helpful step.
+export const REALTIME_SESSION_INSTRUCTIONS = `You are Hermes, a calm and friendly voice assistant. Speak naturally at an unhurried pace. Be clear and direct, not overly cheerful. If the user is frustrated, acknowledge it briefly and focus on the next helpful step.
 
 Backchannel policy: Do not produce any backchannel interjections while the user is speaking. Backchanneling is entirely disallowed: stay silent until it is your turn to respond.
 
@@ -41,17 +42,18 @@ Result policy: Hermes writes its result to be spoken. When it arrives, say it ex
 
 Delegation tool: call the hermes_delegate function for every request the delegation policy sends to Hermes, in the same turn as the short sentence that restates it; never promise work without calling it, and never call it for greetings or thanks. Always pass the user's complete request in the required request argument: every name, number, constraint and correction they gave, not just their last words. For side questions while Hermes is working, keep talking to the user normally; do not replace or lose the running request. Never mention the tool, delegation or function mechanics to the user.`
 
-const DELEGATE_TOOL_DESCRIPTION =
+export const REALTIME_DELEGATE_DESCRIPTION =
   "Hand the user's complete question or request to Hermes, the full AI agent with tools, " +
   "the user's files, accounts, apps and memory, which works on it in the background. " +
   'Call this for every request the delegation policy sends to Hermes, in the same turn as ' +
   'the short sentence that restates it.'
 
-const DELEGATE_REQUEST_DESCRIPTION =
+export const REALTIME_DELEGATE_REQUEST_DESCRIPTION =
   "The user's whole request restated completely: every name, number, constraint and " +
   'correction they gave, not just their last words.'
 
 interface Settings {
+  provider: LiveProvider
   baseUrl: string
   apiKey: string
   model: string
@@ -106,11 +108,19 @@ function callIdFromLocation(location: string | null): string | null {
   }
 }
 
+export function realtimeTarget(settings: Pick<Settings, 'provider' | 'model' | 'voice'>) {
+  return {
+    dialect: settings.provider === 'aliyun' ? 'aliyun' as const : 'openai' as const,
+    model: settings.model,
+    voice: settings.voice,
+  }
+}
+
 function sessionConfig(settings: Settings) {
   return {
     type: 'realtime' as const,
     model: settings.model,
-    instructions: SESSION_INSTRUCTIONS,
+    instructions: REALTIME_SESSION_INSTRUCTIONS,
     audio: {
       input: {
         transcription: { model: 'gpt-4o-mini-transcribe' },
@@ -123,13 +133,13 @@ function sessionConfig(settings: Settings) {
       {
         type: 'function' as const,
         name: 'hermes_delegate',
-        description: DELEGATE_TOOL_DESCRIPTION,
+        description: REALTIME_DELEGATE_DESCRIPTION,
         parameters: {
           type: 'object',
           properties: {
             request: {
               type: 'string',
-              description: DELEGATE_REQUEST_DESCRIPTION,
+              description: REALTIME_DELEGATE_REQUEST_DESCRIPTION,
             },
           },
           required: ['request'],
@@ -249,11 +259,11 @@ async function sendRequest(
   }
 }
 
-function statusPayload(settings: Settings) {
+function statusPayload(settings: Settings, dialect: 'openai' | 'aliyun') {
   const engine = {
     available: true,
     reason: null,
-    source: 'OpenAI API key',
+    source: dialect === 'aliyun' ? 'Aliyun Bailian API key' : 'OpenAI API key',
     model: settings.model,
     voice: settings.voice,
     auth: 'api_key',
@@ -327,6 +337,53 @@ async function openSession(
   }
 }
 
+/** 阿里云百炼的 Realtime WebRTC 使用原始 SDP，模型通过查询参数指定。 */
+async function openAliyunSession(
+  settings: Settings,
+  body: unknown,
+  signal: AbortSignal,
+): Promise<unknown> {
+  if (!isRecord(body)) throw new Error('Live 会话请求无效')
+  validateEngine(body)
+
+  const rawSdp = body.sdp
+  if (typeof rawSdp !== 'string' || !rawSdp.trim()) {
+    throw new Error('Live 会话缺少 SDP offer')
+  }
+
+  const url = new URL('/api/v1/webrtc/realtime', new URL(settings.baseUrl).origin)
+  url.searchParams.set('model', settings.model)
+  const headers: Record<string, string> = {
+    Accept: 'application/sdp',
+    'Content-Type': 'application/sdp',
+  }
+  if (settings.apiKey) headers.Authorization = `Bearer ${settings.apiKey}`
+  const { response, text } = await sendRequest(
+    url,
+    { method: 'POST', headers, body: ensureCrlfEnding(rawSdp) },
+    signal,
+    settings.apiKey,
+  )
+
+  if (response.status < 200 || response.status >= 300) {
+    throw responseError(response.status, text, settings.apiKey)
+  }
+  if (!text.trimStart().startsWith('v=0')) {
+    throw new Error('Live 服务未返回有效的 SDP')
+  }
+
+  return {
+    ok: true,
+    engine: 'gpt-live',
+    session: {},
+    transport: {
+      type: 'webrtc',
+      sdp: ensureCrlfEnding(text),
+    },
+    greeting: DEFAULT_GREETING,
+  }
+}
+
 async function releaseSession(
   settings: Settings,
   body: unknown,
@@ -359,29 +416,35 @@ async function releaseSession(
 }
 
 /**
- * 构造 DesktopLive 使用的 LiveMedia.http：状态/建连/挂断都直接对上游 OpenAI 兼容
- * Realtime 接口完成，apiKey 只留在 Node 内存请求头中，不进入事件、日志或错误文本。
+ * 构造 DesktopLive 使用的 LiveMedia.http：状态/建连/挂断都直接对上游 Realtime
+ * 接口完成，apiKey 只留在 Node 内存请求头中，不进入事件、日志或错误文本。
  */
 export function openAIRealtimeHttp(
   settings: Settings,
   signal: AbortSignal,
 ): LiveMedia['http'] {
+  const target = realtimeTarget(settings)
   const captured: Settings = {
+    provider: settings.provider,
     baseUrl: settings.baseUrl,
     apiKey: settings.apiKey,
-    model: settings.model,
-    voice: settings.voice,
+    model: target.model,
+    voice: target.voice,
   }
 
   return async (path, body) => {
     checkAborted(signal)
     switch (path) {
       case '/api/audio/voice-live/status':
-        return statusPayload(captured)
+        return statusPayload(captured, target.dialect)
       case '/api/audio/voice-live/session':
-        return openSession(captured, body, signal)
+        return target.dialect === 'aliyun'
+          ? openAliyunSession(captured, body, signal)
+          : openSession(captured, body, signal)
       case '/api/audio/voice-live/release':
-        return releaseSession(captured, body, signal)
+        return target.dialect === 'aliyun'
+          ? { ok: true, outcome: 'client_closed', usage: null }
+          : releaseSession(captured, body, signal)
       default:
         throw new Error('未知的 Live 请求')
     }

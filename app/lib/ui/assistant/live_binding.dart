@@ -143,7 +143,7 @@ class LiveBinding extends ChangeNotifier with WidgetsBindingObserver {
     try {
       return _parseSettings(await _client.bridgeCall('desktop.live.settings.get', const {}));
     } on Object catch (failure) {
-      throw StateError(_describe(failure));
+      throw _LiveSettingsException(_describe(failure));
     }
   }
 
@@ -164,7 +164,7 @@ class LiveBinding extends ChangeNotifier with WidgetsBindingObserver {
     try {
       return _parseSettings(await _client.bridgeCall('desktop.live.settings.set', params));
     } on Object catch (failure) {
-      throw StateError(_describe(failure));
+      throw _LiveSettingsException(_describe(failure));
     }
   }
 
@@ -201,4 +201,13 @@ class LiveBinding extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
   }
+}
+
+class _LiveSettingsException implements Exception {
+  const _LiveSettingsException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
 }

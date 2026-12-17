@@ -76,6 +76,65 @@ test('Live 设置：改地址清除旧密钥，显式空串清除，禁用明文
   assert.equal(store.get().provider, 'openai')
 })
 
+test('Live 设置：百炼是独立提供商，切换时使用自己的地址、模型和音色默认值', t => {
+  const store = new LiveSettingsStore(tempDirectory(t))
+  const saved = store.set({
+    provider: 'aliyun',
+    baseUrl: 'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/',
+    apiKey: 'sk-aliyun-test',
+  })
+  assert.deepEqual(saved, {
+    provider: 'aliyun', baseUrl: 'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen3.8-omni-flash-realtime', voice: 'Tina', hasApiKey: true,
+  })
+  assert.equal(store.runtime().provider, 'aliyun')
+  assert.equal(store.runtime().model, 'qwen3.8-omni-flash-realtime')
+  assert.equal(store.runtime().voice, 'Tina')
+
+  const custom = store.set({ model: 'qwen3.5-omni-plus-realtime', voice: 'Cherry' })
+  assert.equal(custom.model, 'qwen3.5-omni-plus-realtime')
+  assert.equal(custom.voice, 'Cherry')
+  // 同一提供商下修改地址仍保留自定义模型/音色。
+  const moved = store.set({ baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' })
+  assert.equal(moved.baseUrl, 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+  assert.equal(moved.model, 'qwen3.5-omni-plus-realtime')
+  assert.equal(moved.voice, 'Cherry')
+
+  // 切换到 OpenAI 兼容时使用 OpenAI 默认值，旧密钥不会带到新服务提供商。
+  const switched = store.set({ provider: 'openai' })
+  assert.deepEqual(switched, {
+    provider: 'openai', baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-realtime', voice: 'marin', hasApiKey: false,
+  })
+  assert.equal(store.runtime().apiKey, '')
+
+  const freshAliyun = new LiveSettingsStore(path.join(tempDirectory(t), 'aliyun'))
+  assert.deepEqual(freshAliyun.set({ provider: 'aliyun' }), {
+    provider: 'aliyun', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen3.8-omni-flash-realtime', voice: 'Tina', hasApiKey: false,
+  })
+})
+
+test('Live 设置：旧版 openai + 百炼地址读取时迁移为阿里云百炼并保留地址和密钥', t => {
+  const dir = tempDirectory(t)
+  writeFileSync(path.join(dir, 'live-settings.json'), JSON.stringify({
+    provider: 'openai',
+    baseUrl: 'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    model: 'gpt-realtime',
+    voice: 'marin',
+    apiKey: 'sk-legacy-aliyun',
+  }))
+  const store = new LiveSettingsStore(dir)
+  assert.deepEqual(store.get(), {
+    provider: 'aliyun',
+    baseUrl: 'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen3.8-omni-flash-realtime',
+    voice: 'Tina',
+    hasApiKey: true,
+  })
+  assert.equal(store.runtime().apiKey, 'sk-legacy-aliyun')
+})
+
 test('Live 设置：损坏文件回退 Gateway 且不保留密钥', t => {
   const dir = tempDirectory(t)
   const store = new LiveSettingsStore(dir)

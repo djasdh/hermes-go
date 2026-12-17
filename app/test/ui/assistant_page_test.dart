@@ -9,6 +9,7 @@ import 'package:hermes_go/runtime/hermes_runtime_client.dart';
 import 'package:hermes_go/runtime/live_media_host.dart';
 import 'package:hermes_go/ui/assistant/hermes_assistant_page.dart';
 import 'package:hermes_go/ui/assistant/live_binding.dart';
+import 'package:hermes_go/ui/assistant/live_settings_page.dart';
 import 'package:hermes_go/ui/hermes/hermes_home_page.dart';
 import 'package:hermes_go/ui/theme/theme.dart';
 
@@ -26,6 +27,7 @@ class _FakeRuntime extends HermesRuntimeClient {
   final calls = <_RuntimeCall>[];
   final desktopAnswers = <Map<String, Object?>>[];
   bool denyNextLiveStart = false;
+  Object? settingsError;
   int _version = 0;
 
   @override
@@ -61,6 +63,7 @@ class _FakeRuntime extends HermesRuntimeClient {
       return true;
     }
     if (method == 'desktop.live.settings.get') {
+      if (settingsError != null) throw settingsError!;
       return {
         'provider': 'gateway',
         'baseUrl': 'https://api.openai.com/v1',
@@ -237,6 +240,25 @@ Widget _app(Widget home) {
 }
 
 void main() {
+  testWidgets('Live 设置遇到旧运行时显示可读错误而不带 Bad state 前缀', (tester) async {
+    final runtime = _FakeRuntime()
+      ..settingsError = const HermesRuntimeException(
+        'UNKNOWN_METHOD',
+        'Unknown bridge method: desktop.live.settings.get',
+      );
+    final controller = HermesChatController(client: runtime);
+    final live = LiveBinding(controller, client: runtime);
+    addTearDown(() async {
+      live.dispose();
+      controller.dispose();
+      await runtime.close();
+    });
+    await tester.pumpWidget(_app(LiveSettingsPage(live: live)));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Unknown bridge method: desktop.live.settings.get'), findsOneWidget);
+    expect(find.textContaining('Bad state'), findsNothing);
+  });
+
   testWidgets('首页 Live 与系统助理共享同一通话，最后一个页面退出才释放媒体', (tester) async {
     final runtime = _FakeRuntime();
     final controller = HermesChatController(client: runtime);
