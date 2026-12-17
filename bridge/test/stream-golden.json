@@ -1,0 +1,3842 @@
+{
+  "source": {
+    "repository": "NousResearch/hermes-agent",
+    "commit": "446e305fe5508432c6980f06e43d92dab74d0ba0",
+    "root": "apps/desktop/src"
+  },
+  "receiptUserRows": {
+    "isRowId": {
+      "values": [
+        1,
+        "1",
+        0,
+        -1,
+        1.5,
+        9007199254740991,
+        9007199254740992,
+        null
+      ],
+      "results": [
+        true,
+        false,
+        false,
+        false,
+        false,
+        true,
+        false,
+        false
+      ],
+      "undefinedResult": false
+    },
+    "receiptUserRowIds": [
+      {
+        "label": "steered incomplete receipt lists prompt + steer rows (transcript-receipt-turns.test.ts)",
+        "input": {
+          "row_ids": [
+            71,
+            72,
+            73,
+            74
+          ],
+          "user_row_id": 71,
+          "user_row_ids": [
+            71,
+            73
+          ],
+          "final_assistant_row_id": 74,
+          "complete": false,
+          "submission_id": "sub-1"
+        },
+        "output": [
+          71,
+          73
+        ]
+      },
+      {
+        "label": "local-rows steered receipt (transcript-receipt-turns.local-rows.test.ts)",
+        "input": {
+          "row_ids": [
+            13,
+            14,
+            15,
+            16,
+            17
+          ],
+          "complete": false,
+          "user_row_ids": [
+            13,
+            16
+          ],
+          "submission_id": "sub-steer"
+        },
+        "output": [
+          13,
+          16
+        ]
+      },
+      {
+        "label": "single complete receipt with user_row_id (switch-back-receipt-race.test.tsx)",
+        "input": {
+          "row_ids": [
+            3,
+            4
+          ],
+          "complete": true,
+          "user_row_id": 3,
+          "user_row_ids": [
+            3
+          ],
+          "final_assistant_row_id": 4,
+          "submission_id": "sub-b"
+        },
+        "output": [
+          3
+        ]
+      },
+      {
+        "label": "no listed rows falls back only when complete vouches for the prompt",
+        "input": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": true,
+          "user_row_id": 71
+        },
+        "output": [
+          71
+        ]
+      },
+      {
+        "label": "no listed rows and incomplete receipt names no user row",
+        "input": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": false,
+          "user_row_id": 71
+        },
+        "output": []
+      },
+      {
+        "label": "mixed invalid listed ids fall back to complete user_row_id",
+        "input": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": true,
+          "user_row_id": 71,
+          "user_row_ids": [
+            71,
+            0
+          ]
+        },
+        "output": [
+          71
+        ]
+      },
+      {
+        "label": "empty receipt has no user rows",
+        "input": {
+          "row_ids": []
+        },
+        "output": []
+      }
+    ],
+    "isTurnUserBubble": [
+      {
+        "input": {
+          "id": "user-1",
+          "role": "user",
+          "parts": [
+            {
+              "type": "text",
+              "text": "prompt"
+            }
+          ]
+        },
+        "output": true
+      },
+      {
+        "input": {
+          "id": "user-queued-1",
+          "role": "user",
+          "parts": [
+            {
+              "type": "text",
+              "text": "next"
+            }
+          ]
+        },
+        "output": false
+      },
+      {
+        "input": {
+          "id": "hidden-user",
+          "role": "user",
+          "parts": [
+            {
+              "type": "text",
+              "text": "hidden"
+            }
+          ],
+          "hidden": true
+        },
+        "output": false
+      },
+      {
+        "input": {
+          "id": "assistant-1",
+          "role": "assistant",
+          "parts": [
+            {
+              "type": "text",
+              "text": "reply"
+            }
+          ]
+        },
+        "output": false
+      }
+    ],
+    "bindReceiptUserRows": [
+      {
+        "label": "anchored prompt + steer of incomplete multi-row receipt (completion-boundaries.test.tsx)",
+        "receipt": {
+          "row_ids": [
+            71,
+            72,
+            73,
+            74
+          ],
+          "user_row_id": 71,
+          "user_row_ids": [
+            71,
+            73
+          ],
+          "final_assistant_row_id": 74,
+          "complete": false,
+          "submission_id": "sub-1"
+        },
+        "messages": [
+          {
+            "id": "user-sub-1",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Give the answer."
+              }
+            ]
+          },
+          {
+            "id": "assistant-stream-1",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Partial"
+              }
+            ]
+          },
+          {
+            "id": "user-steer",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "change course"
+              }
+            ]
+          },
+          {
+            "id": "assistant-stream-2",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Revised."
+              }
+            ]
+          }
+        ],
+        "output": [
+          {
+            "id": "user-sub-1",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Give the answer."
+              }
+            ],
+            "rowId": 71
+          },
+          {
+            "id": "assistant-stream-1",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Partial"
+              }
+            ]
+          },
+          {
+            "id": "user-steer",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "change course"
+              }
+            ],
+            "rowId": 73
+          },
+          {
+            "id": "assistant-stream-2",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Revised."
+              }
+            ]
+          }
+        ],
+        "sameReference": false,
+        "rowIds": [
+          71,
+          null,
+          73,
+          null
+        ]
+      },
+      {
+        "label": "unanchored viewer binds only when it shows exactly the receipt rows (completion-boundaries.test.tsx)",
+        "receipt": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "user_row_id": 71,
+          "user_row_ids": [
+            71
+          ],
+          "final_assistant_row_id": 72,
+          "complete": true,
+          "submission_id": "sent-from-another-window"
+        },
+        "messages": [
+          {
+            "id": "earlier-user",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Earlier."
+              }
+            ],
+            "rowId": 60
+          },
+          {
+            "id": "earlier-assistant",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Before."
+              }
+            ],
+            "rowId": 61
+          },
+          {
+            "id": "user-peer",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Give the answer."
+              }
+            ]
+          }
+        ],
+        "output": [
+          {
+            "id": "earlier-user",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Earlier."
+              }
+            ],
+            "rowId": 60
+          },
+          {
+            "id": "earlier-assistant",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Before."
+              }
+            ],
+            "rowId": 61
+          },
+          {
+            "id": "user-peer",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Give the answer."
+              }
+            ],
+            "rowId": 71
+          }
+        ],
+        "sameReference": false,
+        "rowIds": [
+          60,
+          61,
+          71
+        ]
+      },
+      {
+        "label": "unanchored two-message steer receipt pairs positionally (transcript-receipt-turns.local-rows.test.ts)",
+        "receipt": {
+          "row_ids": [
+            13,
+            14,
+            15,
+            16,
+            17
+          ],
+          "complete": false,
+          "user_row_ids": [
+            13,
+            16
+          ],
+          "submission_id": "sub-steer"
+        },
+        "messages": [
+          {
+            "id": "older-user",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Older prompt."
+              }
+            ],
+            "rowId": 10
+          },
+          {
+            "id": "older-assistant",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Older answer."
+              }
+            ],
+            "rowId": 11
+          },
+          {
+            "id": "user-someone",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "steered prompt"
+              }
+            ]
+          },
+          {
+            "id": "assistant-stream-1",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "live look"
+              }
+            ]
+          },
+          {
+            "id": "user-steer-2",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "change course"
+              }
+            ]
+          },
+          {
+            "id": "assistant-stream-2",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "steered answer"
+              }
+            ],
+            "rowId": 17,
+            "persistedTurn": {
+              "row_ids": [
+                13,
+                14,
+                15,
+                16,
+                17
+              ],
+              "complete": false,
+              "user_row_ids": [
+                13,
+                16
+              ],
+              "submission_id": "sub-steer"
+            }
+          }
+        ],
+        "output": [
+          {
+            "id": "older-user",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Older prompt."
+              }
+            ],
+            "rowId": 10
+          },
+          {
+            "id": "older-assistant",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Older answer."
+              }
+            ],
+            "rowId": 11
+          },
+          {
+            "id": "user-someone",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "steered prompt"
+              }
+            ],
+            "rowId": 13
+          },
+          {
+            "id": "assistant-stream-1",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "live look"
+              }
+            ]
+          },
+          {
+            "id": "user-steer-2",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "change course"
+              }
+            ],
+            "rowId": 16
+          },
+          {
+            "id": "assistant-stream-2",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "steered answer"
+              }
+            ],
+            "rowId": 17,
+            "persistedTurn": {
+              "row_ids": [
+                13,
+                14,
+                15,
+                16,
+                17
+              ],
+              "complete": false,
+              "user_row_ids": [
+                13,
+                16
+              ],
+              "submission_id": "sub-steer"
+            }
+          }
+        ],
+        "sameReference": false,
+        "rowIds": [
+          10,
+          11,
+          13,
+          null,
+          16,
+          17
+        ]
+      },
+      {
+        "label": "unanchored count mismatch leaves every bubble untouched",
+        "receipt": {
+          "row_ids": [
+            13,
+            14,
+            15,
+            16,
+            17
+          ],
+          "complete": false,
+          "user_row_ids": [
+            13,
+            16
+          ],
+          "submission_id": "sub-steer"
+        },
+        "messages": [
+          {
+            "id": "older-user",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Older prompt."
+              }
+            ],
+            "rowId": 10
+          },
+          {
+            "id": "older-assistant",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Older answer."
+              }
+            ],
+            "rowId": 11
+          },
+          {
+            "id": "user-someone",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "steered prompt"
+              }
+            ]
+          },
+          {
+            "id": "assistant-stream-1",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "live look"
+              }
+            ]
+          },
+          {
+            "id": "assistant-stream-2",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "steered answer"
+              }
+            ],
+            "rowId": 17,
+            "persistedTurn": {
+              "row_ids": [
+                13,
+                14,
+                15,
+                16,
+                17
+              ],
+              "complete": false,
+              "user_row_ids": [
+                13,
+                16
+              ],
+              "submission_id": "sub-steer"
+            }
+          }
+        ],
+        "output": [
+          {
+            "id": "older-user",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Older prompt."
+              }
+            ],
+            "rowId": 10
+          },
+          {
+            "id": "older-assistant",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Older answer."
+              }
+            ],
+            "rowId": 11
+          },
+          {
+            "id": "user-someone",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "steered prompt"
+              }
+            ]
+          },
+          {
+            "id": "assistant-stream-1",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "live look"
+              }
+            ]
+          },
+          {
+            "id": "assistant-stream-2",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "steered answer"
+              }
+            ],
+            "rowId": 17,
+            "persistedTurn": {
+              "row_ids": [
+                13,
+                14,
+                15,
+                16,
+                17
+              ],
+              "complete": false,
+              "user_row_ids": [
+                13,
+                16
+              ],
+              "submission_id": "sub-steer"
+            }
+          }
+        ],
+        "sameReference": true,
+        "rowIds": [
+          10,
+          11,
+          null,
+          null,
+          17
+        ]
+      },
+      {
+        "label": "anchored prompt still binds when a later steer bubble is absent",
+        "receipt": {
+          "row_ids": [
+            71,
+            72,
+            73,
+            74
+          ],
+          "user_row_id": 71,
+          "user_row_ids": [
+            71,
+            73
+          ],
+          "final_assistant_row_id": 74,
+          "complete": false,
+          "submission_id": "sub-1"
+        },
+        "messages": [
+          {
+            "id": "user-sub-1",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Give the answer."
+              }
+            ]
+          },
+          {
+            "id": "assistant-stream-1",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Partial"
+              }
+            ]
+          }
+        ],
+        "output": [
+          {
+            "id": "user-sub-1",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Give the answer."
+              }
+            ],
+            "rowId": 71
+          },
+          {
+            "id": "assistant-stream-1",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Partial"
+              }
+            ]
+          }
+        ],
+        "sameReference": false,
+        "rowIds": [
+          71,
+          null
+        ]
+      },
+      {
+        "label": "queued and hidden user bubbles do not take receipt rows",
+        "receipt": {
+          "row_ids": [
+            71,
+            72,
+            73,
+            74
+          ],
+          "user_row_id": 71,
+          "user_row_ids": [
+            71,
+            73
+          ],
+          "final_assistant_row_id": 74,
+          "complete": false,
+          "submission_id": "sub-1"
+        },
+        "messages": [
+          {
+            "id": "user-sub-1",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Give the answer."
+              }
+            ]
+          },
+          {
+            "id": "user-queued-followup",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "next"
+              }
+            ]
+          },
+          {
+            "id": "hidden-user",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "hidden"
+              }
+            ],
+            "hidden": true
+          },
+          {
+            "id": "user-steer-2",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "change course"
+              }
+            ]
+          }
+        ],
+        "output": [
+          {
+            "id": "user-sub-1",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Give the answer."
+              }
+            ],
+            "rowId": 71
+          },
+          {
+            "id": "user-queued-followup",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "next"
+              }
+            ]
+          },
+          {
+            "id": "hidden-user",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "hidden"
+              }
+            ],
+            "hidden": true
+          },
+          {
+            "id": "user-steer-2",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "change course"
+              }
+            ],
+            "rowId": 73
+          }
+        ],
+        "sameReference": false,
+        "rowIds": [
+          71,
+          null,
+          null,
+          73
+        ]
+      },
+      {
+        "label": "conflicting existing steer rowId aborts the whole pairing without partial writes",
+        "receipt": {
+          "row_ids": [
+            71,
+            72,
+            73,
+            74
+          ],
+          "user_row_id": 71,
+          "user_row_ids": [
+            71,
+            73
+          ],
+          "final_assistant_row_id": 74,
+          "complete": false,
+          "submission_id": "sub-1"
+        },
+        "messages": [
+          {
+            "id": "user-sub-1",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Give the answer."
+              }
+            ]
+          },
+          {
+            "id": "user-steer-2",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "change course"
+              }
+            ],
+            "rowId": 88
+          }
+        ],
+        "output": [
+          {
+            "id": "user-sub-1",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Give the answer."
+              }
+            ]
+          },
+          {
+            "id": "user-steer-2",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "change course"
+              }
+            ],
+            "rowId": 88
+          }
+        ],
+        "sameReference": true,
+        "rowIds": [
+          null,
+          88
+        ]
+      },
+      {
+        "label": "already bound receipt is idempotent and returns the same array",
+        "receipt": {
+          "row_ids": [
+            71,
+            72,
+            73,
+            74
+          ],
+          "user_row_id": 71,
+          "user_row_ids": [
+            71,
+            73
+          ],
+          "final_assistant_row_id": 74,
+          "complete": false,
+          "submission_id": "sub-1"
+        },
+        "messages": [
+          {
+            "id": "user-sub-1",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Give the answer."
+              }
+            ],
+            "rowId": 71
+          },
+          {
+            "id": "user-steer-2",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "change course"
+              }
+            ],
+            "rowId": 73
+          }
+        ],
+        "output": [
+          {
+            "id": "user-sub-1",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Give the answer."
+              }
+            ],
+            "rowId": 71
+          },
+          {
+            "id": "user-steer-2",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "change course"
+              }
+            ],
+            "rowId": 73
+          }
+        ],
+        "sameReference": true,
+        "rowIds": [
+          71,
+          73
+        ]
+      },
+      {
+        "label": "null receipt returns the same array",
+        "receipt": null,
+        "messages": [
+          {
+            "id": "user-1",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "prompt"
+              }
+            ]
+          }
+        ],
+        "output": [
+          {
+            "id": "user-1",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "prompt"
+              }
+            ]
+          }
+        ],
+        "sameReference": true,
+        "rowIds": [
+          null
+        ]
+      }
+    ]
+  },
+  "pendingTurnIdentity": {
+    "transcriptRowIds": [
+      {
+        "label": "folded occurrence keeps rowId then sourceRowId (transcript-fold-identity.test.ts / utils.test.ts)",
+        "input": {
+          "id": "stored-answer",
+          "role": "assistant",
+          "rowId": 20,
+          "parts": [
+            {
+              "type": "text",
+              "text": "Completed.",
+              "sourceRowId": 30
+            }
+          ]
+        },
+        "output": [
+          20,
+          30
+        ]
+      },
+      {
+        "label": "multiple source rows without rowId (transcript-fold-identity.test.ts)",
+        "input": {
+          "id": "local",
+          "role": "assistant",
+          "parts": [
+            {
+              "type": "text",
+              "text": "Same words",
+              "sourceRowId": 4
+            },
+            {
+              "type": "text",
+              "text": "Another reply",
+              "sourceRowId": 6
+            }
+          ]
+        },
+        "output": [
+          4,
+          6
+        ]
+      },
+      {
+        "label": "rowId only",
+        "input": {
+          "id": "stored-user",
+          "role": "user",
+          "rowId": 4,
+          "parts": [
+            {
+              "type": "text",
+              "text": "q"
+            }
+          ]
+        },
+        "output": [
+          4
+        ]
+      }
+    ],
+    "conflictingTranscriptIdentity": [
+      {
+        "label": "disjoint known identities conflict",
+        "local": {
+          "id": "local",
+          "role": "assistant",
+          "rowId": 20,
+          "parts": []
+        },
+        "authoritative": {
+          "id": "stored",
+          "role": "assistant",
+          "rowId": 30,
+          "parts": []
+        },
+        "output": true
+      },
+      {
+        "label": "same durable identity does not conflict",
+        "local": {
+          "id": "local",
+          "role": "assistant",
+          "rowId": 4,
+          "parts": []
+        },
+        "authoritative": {
+          "id": "stored",
+          "role": "assistant",
+          "rowId": 4,
+          "parts": []
+        },
+        "output": false
+      },
+      {
+        "label": "unknown local identity is eligible for legacy projection",
+        "local": {
+          "id": "local",
+          "role": "assistant",
+          "parts": []
+        },
+        "authoritative": {
+          "id": "stored",
+          "role": "assistant",
+          "rowId": 4,
+          "parts": []
+        },
+        "output": false
+      },
+      {
+        "label": "overlapping folded source rows do not conflict",
+        "local": {
+          "id": "local",
+          "role": "assistant",
+          "rowId": 4,
+          "parts": [
+            {
+              "type": "text",
+              "text": "x",
+              "sourceRowId": 6
+            }
+          ]
+        },
+        "authoritative": {
+          "id": "stored",
+          "role": "assistant",
+          "rowId": 4,
+          "parts": []
+        },
+        "output": false
+      }
+    ],
+    "persistedTurnsEquivalent": [
+      {
+        "label": "same object reference",
+        "a": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": true,
+          "user_row_id": 71,
+          "user_row_ids": [
+            71
+          ],
+          "final_assistant_row_id": 72,
+          "submission_id": "sub-a"
+        },
+        "b": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": true,
+          "user_row_id": 71,
+          "user_row_ids": [
+            71
+          ],
+          "final_assistant_row_id": 72,
+          "submission_id": "sub-a"
+        },
+        "output": true
+      },
+      {
+        "label": "both absent",
+        "output": true
+      },
+      {
+        "label": "one absent",
+        "a": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": true,
+          "user_row_id": 71,
+          "user_row_ids": [
+            71
+          ],
+          "final_assistant_row_id": 72,
+          "submission_id": "sub-a"
+        },
+        "output": false
+      },
+      {
+        "label": "equal receipt fields and ordered rows",
+        "a": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": true,
+          "user_row_id": 71,
+          "user_row_ids": [
+            71
+          ],
+          "final_assistant_row_id": 72,
+          "submission_id": "sub-a"
+        },
+        "b": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": true,
+          "user_row_id": 71,
+          "user_row_ids": [
+            71
+          ],
+          "final_assistant_row_id": 72,
+          "submission_id": "sub-a"
+        },
+        "output": true
+      },
+      {
+        "label": "rows order matters",
+        "a": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": true,
+          "user_row_id": 71,
+          "user_row_ids": [
+            71
+          ],
+          "final_assistant_row_id": 72,
+          "submission_id": "sub-a"
+        },
+        "b": {
+          "row_ids": [
+            72,
+            71
+          ],
+          "complete": true,
+          "user_row_id": 71,
+          "user_row_ids": [
+            71
+          ],
+          "final_assistant_row_id": 72,
+          "submission_id": "sub-a"
+        },
+        "output": false
+      },
+      {
+        "label": "complete flag matters",
+        "a": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": true,
+          "user_row_id": 71,
+          "user_row_ids": [
+            71
+          ],
+          "final_assistant_row_id": 72,
+          "submission_id": "sub-a"
+        },
+        "b": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": false,
+          "user_row_id": 71,
+          "user_row_ids": [
+            71
+          ],
+          "final_assistant_row_id": 72,
+          "submission_id": "sub-a"
+        },
+        "output": false
+      },
+      {
+        "label": "user_row_id matters",
+        "a": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": true,
+          "user_row_id": 71,
+          "user_row_ids": [
+            71
+          ],
+          "final_assistant_row_id": 72,
+          "submission_id": "sub-a"
+        },
+        "b": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": true,
+          "user_row_id": 70,
+          "user_row_ids": [
+            71
+          ],
+          "final_assistant_row_id": 72,
+          "submission_id": "sub-a"
+        },
+        "output": false
+      },
+      {
+        "label": "final_assistant_row_id matters",
+        "a": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": true,
+          "user_row_id": 71,
+          "user_row_ids": [
+            71
+          ],
+          "final_assistant_row_id": 72,
+          "submission_id": "sub-a"
+        },
+        "b": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": true,
+          "user_row_id": 71,
+          "user_row_ids": [
+            71
+          ],
+          "final_assistant_row_id": 73,
+          "submission_id": "sub-a"
+        },
+        "output": false
+      },
+      {
+        "label": "submission_id and user_row_ids are not compared",
+        "a": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": true,
+          "user_row_id": 71,
+          "user_row_ids": [
+            71
+          ],
+          "final_assistant_row_id": 72,
+          "submission_id": "sub-a"
+        },
+        "b": {
+          "row_ids": [
+            71,
+            72
+          ],
+          "complete": true,
+          "user_row_id": 71,
+          "user_row_ids": [
+            71,
+            73
+          ],
+          "final_assistant_row_id": 72,
+          "submission_id": "sub-b"
+        },
+        "output": true
+      }
+    ],
+    "acknowledgedTranscriptBoundary": [
+      {
+        "label": "finds acknowledged boundary by durable row after page shift (utils.test.ts)",
+        "next": [
+          {
+            "id": "stored-answer",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Completed."
+              }
+            ],
+            "rowId": 30,
+            "timestamp": 5
+          }
+        ],
+        "previous": [
+          {
+            "id": "user-first",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Original request"
+              }
+            ],
+            "timestamp": 1
+          },
+          {
+            "id": "assistant-stream-first",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Working."
+              }
+            ],
+            "pending": false,
+            "timestamp": 2
+          },
+          {
+            "id": "user-followup",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Follow-up request"
+              }
+            ],
+            "timestamp": 3
+          },
+          {
+            "id": "assistant-stream-final",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Completed."
+              }
+            ],
+            "pending": false,
+            "rowId": 30,
+            "durableComplete": true,
+            "timestamp": 4
+          }
+        ],
+        "output": {
+          "localIndex": 3,
+          "storedIndex": 0
+        }
+      },
+      {
+        "label": "folds via sourceRowId occurrence as well (utils.test.ts)",
+        "next": [
+          {
+            "id": "stored-answer",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Completed.",
+                "sourceRowId": 30
+              }
+            ],
+            "rowId": 20,
+            "timestamp": 5
+          }
+        ],
+        "previous": [
+          {
+            "id": "user-first",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Original request"
+              }
+            ],
+            "timestamp": 1
+          },
+          {
+            "id": "assistant-stream-first",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Working."
+              }
+            ],
+            "pending": false,
+            "timestamp": 2
+          },
+          {
+            "id": "user-followup",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Follow-up request"
+              }
+            ],
+            "timestamp": 3
+          },
+          {
+            "id": "assistant-stream-final",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Completed."
+              }
+            ],
+            "pending": false,
+            "rowId": 30,
+            "durableComplete": true,
+            "timestamp": 4
+          }
+        ],
+        "output": {
+          "localIndex": 3,
+          "storedIndex": 0
+        }
+      },
+      {
+        "label": "skips pending live assistant and finds earlier committed prompt",
+        "next": [
+          {
+            "id": "stored-user",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "q"
+              }
+            ],
+            "rowId": 1
+          },
+          {
+            "id": "stored-assistant",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "partial"
+              }
+            ],
+            "rowId": 2
+          }
+        ],
+        "previous": [
+          {
+            "id": "1-user",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "q"
+              }
+            ],
+            "rowId": 1
+          },
+          {
+            "id": "2-assistant",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "partial"
+              }
+            ],
+            "rowId": 2,
+            "pending": true
+          }
+        ],
+        "output": {
+          "localIndex": 0,
+          "storedIndex": 0
+        }
+      },
+      {
+        "label": "equal prose without identity is not an acknowledged boundary (transcript-fold-identity.test.ts)",
+        "next": [
+          {
+            "id": "stored",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Same words"
+              }
+            ]
+          }
+        ],
+        "previous": [
+          {
+            "id": "local",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Same words"
+              }
+            ]
+          }
+        ],
+        "output": {
+          "localIndex": -1,
+          "storedIndex": -1
+        }
+      },
+      {
+        "label": "conflicting row identities skip (transcript-fold-identity.test.ts)",
+        "next": [
+          {
+            "id": "stored",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Done."
+              }
+            ],
+            "rowId": 30
+          }
+        ],
+        "previous": [
+          {
+            "id": "local",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "Done.",
+                "sourceRowId": 50
+              }
+            ],
+            "persistedTurn": {
+              "row_ids": [
+                30
+              ],
+              "complete": false,
+              "final_assistant_row_id": 30
+            }
+          }
+        ],
+        "output": {
+          "localIndex": -1,
+          "storedIndex": -1
+        }
+      }
+    ]
+  },
+  "turnEndReport": {
+    "TURN_END_REPORT_WAIT_MS": 30000,
+    "oweTurnEndReport": [
+      {
+        "label": "live turn completion owes one report",
+        "state": {
+          "turnLive": true,
+          "interrupted": false,
+          "turnEndReportsOwed": [],
+          "sessionId": "chat-1"
+        },
+        "now": 1000,
+        "output": {
+          "turnLive": true,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            1000
+          ],
+          "sessionId": "chat-1"
+        },
+        "sameReference": false
+      },
+      {
+        "label": "stopped but interrupted turn completion still owes (late-turn-end-report.test.tsx)",
+        "state": {
+          "turnLive": false,
+          "interrupted": true,
+          "turnEndReportsOwed": []
+        },
+        "now": 1200,
+        "output": {
+          "turnLive": false,
+          "interrupted": true,
+          "turnEndReportsOwed": [
+            1200
+          ]
+        },
+        "sameReference": false
+      },
+      {
+        "label": "settled turn owes nothing",
+        "state": {
+          "turnLive": false,
+          "interrupted": false,
+          "turnEndReportsOwed": []
+        },
+        "now": 1300,
+        "output": {
+          "turnLive": false,
+          "interrupted": false,
+          "turnEndReportsOwed": []
+        },
+        "sameReference": true
+      },
+      {
+        "label": "two short completions each owe a report",
+        "state": {
+          "turnLive": true,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            100,
+            200
+          ]
+        },
+        "now": 1000,
+        "output": {
+          "turnLive": true,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            100,
+            200,
+            1000
+          ]
+        },
+        "sameReference": false
+      },
+      {
+        "label": "old mark lapses at 30 seconds (late-turn-end-report.test.tsx)",
+        "state": {
+          "turnLive": true,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            0
+          ]
+        },
+        "now": 30000,
+        "output": {
+          "turnLive": true,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            30000
+          ]
+        },
+        "sameReference": false
+      },
+      {
+        "label": "mark just inside 30 seconds is kept",
+        "state": {
+          "turnLive": true,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            0
+          ]
+        },
+        "now": 29999,
+        "output": {
+          "turnLive": true,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            0,
+            29999
+          ]
+        },
+        "sameReference": false
+      }
+    ],
+    "payTurnEndReport": [
+      {
+        "label": "busy session leaves owed marks untouched",
+        "state": {
+          "turnLive": false,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            100,
+            200
+          ]
+        },
+        "busy": true,
+        "now": 1010,
+        "output": {
+          "turnLive": false,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            100,
+            200
+          ]
+        },
+        "sameReference": true
+      },
+      {
+        "label": "not busy pays exactly one owed report",
+        "state": {
+          "turnLive": false,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            100,
+            200
+          ]
+        },
+        "busy": false,
+        "now": 1010,
+        "output": {
+          "turnLive": false,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            200
+          ]
+        },
+        "sameReference": false
+      },
+      {
+        "label": "nothing owed is a no-op returning same state",
+        "state": {
+          "turnLive": false,
+          "interrupted": false,
+          "turnEndReportsOwed": []
+        },
+        "busy": false,
+        "now": 1010,
+        "output": {
+          "turnLive": false,
+          "interrupted": false,
+          "turnEndReportsOwed": []
+        },
+        "sameReference": true
+      },
+      {
+        "label": "lapsed marks are discarded and none paid",
+        "state": {
+          "turnLive": false,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            0,
+            100
+          ]
+        },
+        "busy": false,
+        "now": 60000,
+        "output": {
+          "turnLive": false,
+          "interrupted": false,
+          "turnEndReportsOwed": []
+        },
+        "sameReference": false
+      },
+      {
+        "label": "expired prefix discarded while one fresh report is paid",
+        "state": {
+          "turnLive": false,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            0,
+            59990
+          ]
+        },
+        "busy": false,
+        "now": 60000,
+        "output": {
+          "turnLive": false,
+          "interrupted": false,
+          "turnEndReportsOwed": []
+        },
+        "sameReference": false
+      }
+    ],
+    "runningEdge": [
+      {
+        "label": "late report from completed first turn does not settle next live turn (late-turn-end-report.test.tsx)",
+        "knownState": {
+          "turnLive": true,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            1000
+          ]
+        },
+        "payload": {
+          "running": false,
+          "stored_session_id": "stored-chat"
+        },
+        "runningChanged": true,
+        "now": 1500,
+        "sessionId": null,
+        "result": false,
+        "updates": [
+          {
+            "sessionId": "runtime-1",
+            "scope": "stored-chat",
+            "state": {
+              "turnLive": true,
+              "interrupted": false,
+              "turnEndReportsOwed": []
+            }
+          }
+        ]
+      },
+      {
+        "label": "running=true heartbeat never pays an owed report",
+        "knownState": {
+          "turnLive": true,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            1000
+          ]
+        },
+        "payload": {
+          "running": true,
+          "stored_session_id": "stored-chat"
+        },
+        "runningChanged": true,
+        "now": 2000,
+        "sessionId": null,
+        "result": true,
+        "updates": []
+      },
+      {
+        "label": "report after reconnect with no live turn is a normal running edge",
+        "knownState": {
+          "turnLive": false,
+          "interrupted": false,
+          "turnEndReportsOwed": []
+        },
+        "payload": {
+          "running": false,
+          "stored_session_id": "stored-chat"
+        },
+        "runningChanged": true,
+        "now": 2100,
+        "sessionId": null,
+        "result": true,
+        "updates": []
+      },
+      {
+        "label": "expired owed report does not block own report settling next turn (late-turn-end-report.test.tsx)",
+        "knownState": {
+          "turnLive": true,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            0
+          ]
+        },
+        "payload": {
+          "running": false,
+          "stored_session_id": "stored-chat"
+        },
+        "runningChanged": true,
+        "now": 60000,
+        "sessionId": null,
+        "result": true,
+        "updates": []
+      },
+      {
+        "label": "ended turn report without session id still suppresses the edge but pays nothing",
+        "knownState": {
+          "turnLive": true,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            1000
+          ]
+        },
+        "payload": {
+          "running": false
+        },
+        "runningChanged": true,
+        "now": 1500,
+        "sessionId": null,
+        "result": false,
+        "updates": [
+          {
+            "sessionId": "runtime-1",
+            "scope": null,
+            "state": {
+              "turnLive": true,
+              "interrupted": false,
+              "turnEndReportsOwed": []
+            }
+          }
+        ]
+      }
+    ],
+    "twoOwedReports": [
+      {
+        "now": 2500,
+        "knownState": {
+          "turnLive": true,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            1000,
+            2000
+          ]
+        },
+        "result": false,
+        "updates": [
+          {
+            "sessionId": "runtime-1",
+            "scope": "stored-chat",
+            "state": {
+              "turnLive": true,
+              "interrupted": false,
+              "turnEndReportsOwed": [
+                2000
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "now": 2600,
+        "knownState": {
+          "turnLive": true,
+          "interrupted": false,
+          "turnEndReportsOwed": [
+            2000
+          ]
+        },
+        "result": false,
+        "updates": [
+          {
+            "sessionId": "runtime-1",
+            "scope": "stored-chat",
+            "state": {
+              "turnLive": true,
+              "interrupted": false,
+              "turnEndReportsOwed": []
+            }
+          }
+        ]
+      },
+      {
+        "now": 3000,
+        "knownState": {
+          "turnLive": true,
+          "interrupted": false,
+          "turnEndReportsOwed": []
+        },
+        "result": true,
+        "updates": []
+      }
+    ],
+    "reportAheadOfCompletion": {
+      "report": {
+        "now": 1000,
+        "knownState": {
+          "turnLive": true,
+          "interrupted": false,
+          "turnEndReportsOwed": []
+        },
+        "result": true,
+        "updates": []
+      },
+      "completion": {
+        "state": {
+          "turnLive": false,
+          "interrupted": false,
+          "turnEndReportsOwed": []
+        },
+        "now": 1100,
+        "output": {
+          "turnLive": false,
+          "interrupted": false,
+          "turnEndReportsOwed": []
+        },
+        "sameReference": true
+      }
+    }
+  },
+  "toolMerge": {
+    "callTimeThroughProgress": [
+      {
+        "payload": {
+          "name": "read_file",
+          "tool_id": "call-1"
+        },
+        "phase": "running",
+        "at": 100.125,
+        "parts": [
+          {
+            "type": "tool-call",
+            "toolCallId": "call-1",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}",
+            "timestamp": 100.125
+          }
+        ]
+      },
+      {
+        "payload": {
+          "name": "read_file",
+          "preview": "still reading",
+          "tool_id": "call-1"
+        },
+        "phase": "running",
+        "at": 101.5,
+        "parts": [
+          {
+            "type": "tool-call",
+            "toolCallId": "call-1",
+            "toolName": "read_file",
+            "args": {
+              "preview": "still reading"
+            },
+            "argsText": "{\"preview\":\"still reading\"}",
+            "timestamp": 100.125
+          }
+        ]
+      },
+      {
+        "payload": {
+          "name": "read_file",
+          "result": {
+            "content": "done"
+          },
+          "tool_id": "call-1"
+        },
+        "phase": "complete",
+        "at": 102.875,
+        "parts": [
+          {
+            "type": "tool-call",
+            "toolCallId": "call-1",
+            "toolName": "read_file",
+            "args": {
+              "preview": "still reading"
+            },
+            "argsText": "{\"preview\":\"still reading\"}",
+            "timestamp": 100.125,
+            "completedAt": 102.875,
+            "result": {
+              "content": "done"
+            },
+            "toolResultMetadata": {},
+            "isError": false
+          }
+        ]
+      }
+    ],
+    "closesCommentaryOnTool": {
+      "running": [
+        {
+          "type": "text",
+          "text": "Checking first.",
+          "timestamp": 20,
+          "completedAt": 21
+        },
+        {
+          "type": "tool-call",
+          "toolCallId": "call-2",
+          "toolName": "read_file",
+          "args": {},
+          "argsText": "{}",
+          "timestamp": 21
+        }
+      ],
+      "complete": [
+        {
+          "type": "text",
+          "text": "Checking first.",
+          "timestamp": 20,
+          "completedAt": 21
+        },
+        {
+          "type": "tool-call",
+          "toolCallId": "call-2",
+          "toolName": "read_file",
+          "args": {},
+          "argsText": "{}",
+          "timestamp": 21,
+          "completedAt": 21,
+          "toolResultMetadata": {},
+          "isError": false
+        }
+      ]
+    },
+    "parallelMissingVsEmptyResult": {
+      "parts": [
+        {
+          "type": "tool-call",
+          "toolCallId": "a",
+          "toolName": "terminal",
+          "args": {
+            "command": "echo a"
+          },
+          "argsText": "{\"command\":\"echo a\"}",
+          "timestamp": 1,
+          "completedAt": 3,
+          "toolResultMetadata": {
+            "summary": "done"
+          },
+          "isError": false
+        },
+        {
+          "type": "tool-call",
+          "toolCallId": "b",
+          "toolName": "terminal",
+          "args": {
+            "command": "echo b"
+          },
+          "argsText": "{\"command\":\"echo b\"}",
+          "timestamp": 1,
+          "completedAt": 2,
+          "result": "",
+          "toolResultMetadata": {},
+          "isError": false
+        }
+      ],
+      "summary": [
+        {
+          "toolCallId": "a",
+          "timestamp": 1,
+          "completedAt": 3,
+          "hasOwnResult": true,
+          "resultMetadata": {
+            "summary": "done"
+          }
+        },
+        {
+          "toolCallId": "b",
+          "timestamp": 1,
+          "completedAt": 2,
+          "result": "",
+          "hasOwnResult": true,
+          "resultMetadata": {}
+        }
+      ]
+    },
+    "redelivery": {
+      "startAndComplete": {
+        "payloads": {
+          "start": {
+            "args": {
+              "tasks": [
+                {
+                  "goal": "review packet 1"
+                },
+                {
+                  "goal": "review packet 2"
+                },
+                {
+                  "goal": "review packet 3"
+                },
+                {
+                  "goal": "review packet 4"
+                },
+                {
+                  "goal": "review packet 5"
+                }
+              ]
+            },
+            "context": "review packet 1",
+            "name": "delegate_task",
+            "tool_id": "toolu_delegate"
+          },
+          "complete": {
+            "name": "delegate_task",
+            "result": "{\"count\":5,\"goals\":[\"review packet 1\",\"review packet 2\",\"review packet 3\",\"review packet 4\",\"review packet 5\"],\"mode\":\"background\",\"status\":\"dispatched\"}",
+            "tool_id": "toolu_delegate"
+          }
+        },
+        "parts": [
+          {
+            "type": "tool-call",
+            "toolCallId": "toolu_delegate",
+            "toolName": "delegate_task",
+            "args": {
+              "tasks": [
+                {
+                  "goal": "review packet 1"
+                },
+                {
+                  "goal": "review packet 2"
+                },
+                {
+                  "goal": "review packet 3"
+                },
+                {
+                  "goal": "review packet 4"
+                },
+                {
+                  "goal": "review packet 5"
+                }
+              ],
+              "context": "review packet 1"
+            },
+            "argsText": "{\"tasks\":[{\"goal\":\"review packet 1\"},{\"goal\":\"review packet 2\"},{\"goal\":\"review packet 3\"},{\"goal\":\"review packet 4\"},{\"goal\":\"review packet 5\"}],\"context\":\"review packet 1\"}",
+            "timestamp": 103,
+            "completedAt": 104.5,
+            "result": "{\"count\":5,\"goals\":[\"review packet 1\",\"review packet 2\",\"review packet 3\",\"review packet 4\",\"review packet 5\"],\"mode\":\"background\",\"status\":\"dispatched\"}",
+            "toolResultMetadata": {},
+            "isError": false
+          }
+        ]
+      },
+      "duplicateStart": true,
+      "duplicateComplete": true,
+      "differentArgsStart": false,
+      "laterTurnSameCall": false,
+      "queuedPromptAwaitsNextTurn": true,
+      "queuedPromptDefaultNotSkipped": false,
+      "queuedPromptSkippedWhenNextTurn": true,
+      "queuedPromptAfterMarkStarted": {
+        "messages": [
+          {
+            "id": "assistant-stream-1",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "tool-call",
+                "toolCallId": "toolu_delegate",
+                "toolName": "delegate_task",
+                "args": {
+                  "tasks": [
+                    {
+                      "goal": "review packet 1"
+                    },
+                    {
+                      "goal": "review packet 2"
+                    },
+                    {
+                      "goal": "review packet 3"
+                    },
+                    {
+                      "goal": "review packet 4"
+                    },
+                    {
+                      "goal": "review packet 5"
+                    }
+                  ],
+                  "context": "review packet 1"
+                },
+                "argsText": "{\"tasks\":[{\"goal\":\"review packet 1\"},{\"goal\":\"review packet 2\"},{\"goal\":\"review packet 3\"},{\"goal\":\"review packet 4\"},{\"goal\":\"review packet 5\"}],\"context\":\"review packet 1\"}",
+                "timestamp": 103,
+                "completedAt": 104.5,
+                "result": "{\"count\":5,\"goals\":[\"review packet 1\",\"review packet 2\",\"review packet 3\",\"review packet 4\",\"review packet 5\"],\"mode\":\"background\",\"status\":\"dispatched\"}",
+                "toolResultMetadata": {},
+                "isError": false
+              }
+            ]
+          },
+          {
+            "id": "user-queued-session",
+            "role": "user",
+            "parts": [
+              {
+                "type": "text",
+                "text": "next"
+              }
+            ],
+            "timestamp": 106,
+            "queuedTurnStarted": true
+          }
+        ],
+        "awaitsNextTurn": false
+      }
+    },
+    "ownerRouting": {
+      "sealedPriorMessages": [
+        {
+          "id": "first-turn",
+          "role": "assistant",
+          "parts": [
+            {
+              "type": "tool-call",
+              "toolCallId": "call_lost",
+              "toolName": "terminal",
+              "args": {
+                "command": "echo A"
+              },
+              "argsText": "{\"command\":\"echo A\"}",
+              "timestamp": 601,
+              "completedAt": 601
+            }
+          ]
+        }
+      ],
+      "currentRunningParts": [
+        {
+          "type": "tool-call",
+          "toolCallId": "call_lost",
+          "toolName": "terminal",
+          "args": {
+            "command": "echo B"
+          },
+          "argsText": "{\"command\":\"echo B\"}",
+          "timestamp": 701
+        }
+      ],
+      "completePayload": {
+        "name": "terminal",
+        "tool_id": "call_lost",
+        "result": "B out"
+      },
+      "completeOwner": "second-turn",
+      "eventOwnerTurnLive": "second-turn",
+      "duplicateCompleteBeforeUpsert": false,
+      "duplicateCompleteAfterUpsert": true,
+      "runningOwnerOnSealedPriorTurn": null,
+      "eventOwnerRunningOnSealedPriorTurn": null,
+      "completedParts": [
+        {
+          "type": "tool-call",
+          "toolCallId": "call_lost",
+          "toolName": "terminal",
+          "args": {
+            "command": "echo B"
+          },
+          "argsText": "{\"command\":\"echo B\"}",
+          "timestamp": 701,
+          "completedAt": 702,
+          "result": "B out",
+          "toolResultMetadata": {},
+          "isError": false
+        }
+      ]
+    },
+    "sealOpenToolParts": {
+      "d1Input": [
+        {
+          "id": "d1",
+          "role": "assistant",
+          "parts": [
+            {
+              "type": "tool-call",
+              "toolCallId": "missing",
+              "toolName": "terminal",
+              "args": {},
+              "argsText": "{}",
+              "timestamp": 1
+            }
+          ]
+        }
+      ],
+      "d1Output": [
+        {
+          "id": "d1",
+          "role": "assistant",
+          "parts": [
+            {
+              "type": "tool-call",
+              "toolCallId": "missing",
+              "toolName": "terminal",
+              "args": {},
+              "argsText": "{}",
+              "timestamp": 1,
+              "completedAt": 1
+            }
+          ]
+        }
+      ],
+      "d1IdempotentSameReference": true,
+      "pendingInput": [
+        {
+          "id": "pending",
+          "role": "assistant",
+          "pending": true,
+          "parts": [
+            {
+              "type": "tool-call",
+              "toolCallId": "p1",
+              "toolName": "terminal",
+              "args": {},
+              "argsText": "{}",
+              "timestamp": 5
+            }
+          ]
+        }
+      ],
+      "pendingOutput": [
+        {
+          "id": "pending",
+          "role": "assistant",
+          "pending": true,
+          "parts": [
+            {
+              "type": "tool-call",
+              "toolCallId": "p1",
+              "toolName": "terminal",
+              "args": {},
+              "argsText": "{}",
+              "timestamp": 5
+            }
+          ]
+        }
+      ],
+      "pendingSameReference": true,
+      "completedInput": [
+        {
+          "id": "done",
+          "role": "assistant",
+          "parts": [
+            {
+              "type": "tool-call",
+              "toolCallId": "done-1",
+              "toolName": "terminal",
+              "args": {},
+              "argsText": "{}",
+              "timestamp": 6,
+              "completedAt": 6,
+              "result": {
+                "code": 0
+              },
+              "toolResultMetadata": {},
+              "isError": false
+            }
+          ]
+        }
+      ],
+      "completedOutput": [
+        {
+          "id": "done",
+          "role": "assistant",
+          "parts": [
+            {
+              "type": "tool-call",
+              "toolCallId": "done-1",
+              "toolName": "terminal",
+              "args": {},
+              "argsText": "{}",
+              "timestamp": 6,
+              "completedAt": 6,
+              "result": {
+                "code": 0
+              },
+              "toolResultMetadata": {},
+              "isError": false
+            }
+          ]
+        }
+      ],
+      "completedSameReference": true
+    },
+    "withUniqueToolCallIdsWithinMessage": {
+      "duplicateInput": {
+        "id": "m1",
+        "role": "assistant",
+        "parts": [
+          {
+            "type": "tool-call",
+            "toolCallId": "call_x",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}"
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "call_x",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}"
+          }
+        ]
+      },
+      "duplicateOutput": {
+        "id": "m1",
+        "role": "assistant",
+        "parts": [
+          {
+            "type": "tool-call",
+            "toolCallId": "call_x",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}"
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "call_x-dup-1",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}"
+          }
+        ]
+      },
+      "duplicateIds": [
+        "call_x",
+        "call_x-dup-1"
+      ],
+      "duplicateSameReference": false,
+      "uniqueInput": {
+        "id": "m1",
+        "role": "assistant",
+        "parts": [
+          {
+            "type": "tool-call",
+            "toolCallId": "call_a",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}"
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "call_b",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}"
+          }
+        ]
+      },
+      "uniqueOutput": {
+        "id": "m1",
+        "role": "assistant",
+        "parts": [
+          {
+            "type": "tool-call",
+            "toolCallId": "call_a",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}"
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "call_b",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}"
+          }
+        ]
+      },
+      "uniqueSameReference": true
+    }
+  },
+  "textMerge": {
+    "interleave": {
+      "textReasoningText": [
+        {
+          "type": "text",
+          "text": "Let me ",
+          "timestamp": 1,
+          "completedAt": 2
+        },
+        {
+          "type": "reasoning",
+          "text": "checking the file...",
+          "timestamp": 2,
+          "completedAt": 3
+        },
+        {
+          "type": "text",
+          "text": "verify the full file is correct:",
+          "timestamp": 3
+        }
+      ],
+      "reasoningTextReasoning": [
+        {
+          "type": "reasoning",
+          "text": "first thought ",
+          "timestamp": 1,
+          "completedAt": 2
+        },
+        {
+          "type": "text",
+          "text": "Working on it.",
+          "timestamp": 2,
+          "completedAt": 3
+        },
+        {
+          "type": "reasoning",
+          "text": "second thought",
+          "timestamp": 3
+        }
+      ],
+      "toolBoundary": [
+        {
+          "type": "text",
+          "text": "Let me check.",
+          "timestamp": 10.125,
+          "completedAt": 11.25
+        },
+        {
+          "type": "tool-call",
+          "toolCallId": "tc-1",
+          "toolName": "read_file",
+          "args": {},
+          "argsText": "{}",
+          "timestamp": 11.25
+        },
+        {
+          "type": "text",
+          "text": "Now editing.",
+          "timestamp": 12.5
+        }
+      ],
+      "reasoningAcrossTool": [
+        {
+          "type": "reasoning",
+          "text": "before tool",
+          "completedAt": 1.2345
+        },
+        {
+          "type": "tool-call",
+          "toolCallId": "tc-1",
+          "toolName": "read_file",
+          "args": {},
+          "argsText": "{}",
+          "timestamp": 1.2345
+        },
+        {
+          "type": "reasoning",
+          "text": "after tool"
+        }
+      ]
+    },
+    "mediaSplit": {
+      "chunks": [
+        "ready\nMEDIA:/tmp/AI",
+        " Brain/re",
+        "port.pdf",
+        "\nall done"
+      ],
+      "parts": [
+        {
+          "type": "text",
+          "text": "ready\n[File: report.pdf](#media:%2Ftmp%2FAI%20Brain%2Freport.pdf)\nall done",
+          "mediaSource": "ready\nMEDIA:/tmp/AI Brain/report.pdf\nall done"
+        }
+      ],
+      "steps": [
+        [
+          {
+            "type": "text",
+            "text": "ready\n[File: AI](#media:%2Ftmp%2FAI)",
+            "mediaSource": "ready\nMEDIA:/tmp/AI"
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "ready\n[File: AI](#media:%2Ftmp%2FAI) Brain/re",
+            "mediaSource": "ready\nMEDIA:/tmp/AI Brain/re"
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "ready\n[File: report.pdf](#media:%2Ftmp%2FAI%20Brain%2Freport.pdf)",
+            "mediaSource": "ready\nMEDIA:/tmp/AI Brain/report.pdf"
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "ready\n[File: report.pdf](#media:%2Ftmp%2FAI%20Brain%2Freport.pdf)\nall done",
+            "mediaSource": "ready\nMEDIA:/tmp/AI Brain/report.pdf\nall done"
+          }
+        ]
+      ],
+      "text": "ready\n[File: report.pdf](#media:%2Ftmp%2FAI%20Brain%2Freport.pdf)\nall done",
+      "voiceParts": [
+        {
+          "type": "text",
+          "text": "ok\n[Audio: voice.mp3](#media:%2Ftmp%2Fvoice.mp3)",
+          "mediaSource": "ok\nMEDIA:/tmp/voice.mp3"
+        }
+      ],
+      "voiceText": "ok\n[Audio: voice.mp3](#media:%2Ftmp%2Fvoice.mp3)"
+    },
+    "mergeFinal": {
+      "confirmedBoundaries": {
+        "parts": [
+          {
+            "type": "text",
+            "text": "First. ",
+            "timestamp": 1,
+            "completedAt": 2
+          },
+          {
+            "type": "reasoning",
+            "text": "Think.",
+            "timestamp": 2,
+            "completedAt": 3
+          },
+          {
+            "type": "text",
+            "text": "Last.",
+            "timestamp": 3
+          }
+        ],
+        "output": [
+          {
+            "type": "text",
+            "text": "First. ",
+            "timestamp": 1,
+            "completedAt": 2
+          },
+          {
+            "type": "reasoning",
+            "text": "Think.",
+            "timestamp": 2,
+            "completedAt": 3
+          },
+          {
+            "type": "text",
+            "text": "Last.",
+            "timestamp": 3
+          }
+        ],
+        "sameReference": true
+      },
+      "completionOnly": [
+        {
+          "type": "text",
+          "text": "final answer",
+          "timestamp": 12.5
+        }
+      ],
+      "preservesPreToolText": {
+        "input": [
+          {
+            "type": "text",
+            "text": "streamed delta 1"
+          },
+          {
+            "type": "text",
+            "text": "streamed delta 2"
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "tc1",
+            "toolName": "terminal",
+            "args": {},
+            "argsText": "{}"
+          }
+        ],
+        "output": [
+          {
+            "type": "text",
+            "text": "streamed delta 1"
+          },
+          {
+            "type": "text",
+            "text": "streamed delta 2"
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "tc1",
+            "toolName": "terminal",
+            "args": {},
+            "argsText": "{}"
+          },
+          {
+            "type": "text",
+            "text": "final answer"
+          }
+        ]
+      },
+      "dropsCoveredReasoning": {
+        "input": [
+          {
+            "type": "reasoning",
+            "text": "Let me check the files."
+          },
+          {
+            "type": "text",
+            "text": "streamed"
+          }
+        ],
+        "output": [
+          {
+            "type": "text",
+            "text": "Let me check the files. Everything looks good."
+          }
+        ]
+      },
+      "keepsLongerReasoning": {
+        "input": [
+          {
+            "type": "reasoning",
+            "text": "Done. The root cause was a bare catch block swallowing Stripe errors. The fix adds proper error logging."
+          },
+          {
+            "type": "text",
+            "text": "streamed"
+          }
+        ],
+        "output": [
+          {
+            "type": "reasoning",
+            "text": "Done. The root cause was a bare catch block swallowing Stripe errors. The fix adds proper error logging."
+          },
+          {
+            "type": "text",
+            "text": "Done."
+          }
+        ]
+      },
+      "keepsNonRestatingReasoning": {
+        "input": [
+          {
+            "type": "reasoning",
+            "text": "I analyzed the issue and found a race condition in the event loop."
+          },
+          {
+            "type": "text",
+            "text": "streamed"
+          }
+        ],
+        "output": [
+          {
+            "type": "reasoning",
+            "text": "I analyzed the issue and found a race condition in the event loop."
+          },
+          {
+            "type": "text",
+            "text": "Fixed the race condition."
+          }
+        ]
+      },
+      "emptyFinal": {
+        "input": [
+          {
+            "type": "text",
+            "text": "streamed"
+          },
+          {
+            "type": "reasoning",
+            "text": "some reasoning"
+          }
+        ],
+        "output": [
+          {
+            "type": "text",
+            "text": "streamed"
+          },
+          {
+            "type": "reasoning",
+            "text": "some reasoning"
+          }
+        ],
+        "sameReference": true
+      },
+      "whitespaceFinal": {
+        "input": [
+          {
+            "type": "text",
+            "text": "streamed"
+          },
+          {
+            "type": "reasoning",
+            "text": "some reasoning"
+          }
+        ],
+        "output": [
+          {
+            "type": "text",
+            "text": "streamed"
+          },
+          {
+            "type": "reasoning",
+            "text": "some reasoning"
+          }
+        ],
+        "sameReference": true
+      },
+      "toolDelimitedCommentary": {
+        "input": [
+          {
+            "type": "text",
+            "text": "Checking the repository.",
+            "timestamp": 1,
+            "completedAt": 2
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "call-1",
+            "toolName": "terminal",
+            "args": {
+              "command": "pwd"
+            },
+            "argsText": "{\"command\":\"pwd\"}",
+            "timestamp": 2,
+            "completedAt": 2,
+            "result": "ok",
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Partial final",
+            "timestamp": 3
+          }
+        ],
+        "output": [
+          {
+            "type": "text",
+            "text": "Checking the repository.",
+            "timestamp": 1,
+            "completedAt": 2
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "call-1",
+            "toolName": "terminal",
+            "args": {
+              "command": "pwd"
+            },
+            "argsText": "{\"command\":\"pwd\"}",
+            "timestamp": 2,
+            "completedAt": 2,
+            "result": "ok",
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Final answer.",
+            "timestamp": 3
+          }
+        ],
+        "inputUnchanged": true,
+        "textParts": [
+          "Checking the repository.",
+          "Final answer."
+        ]
+      },
+      "allEarlierUpdates": {
+        "input": [
+          {
+            "type": "text",
+            "text": "First update.",
+            "timestamp": 1,
+            "completedAt": 2
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "call-1",
+            "toolName": "terminal",
+            "args": {
+              "command": "pwd"
+            },
+            "argsText": "{\"command\":\"pwd\"}",
+            "timestamp": 2,
+            "completedAt": 2,
+            "result": "ok",
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Second update.",
+            "timestamp": 3,
+            "completedAt": 4
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "call-2",
+            "toolName": "terminal",
+            "args": {
+              "command": "pwd"
+            },
+            "argsText": "{\"command\":\"pwd\"}",
+            "timestamp": 4,
+            "completedAt": 4,
+            "result": "ok",
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Draft",
+            "timestamp": 5
+          }
+        ],
+        "output": [
+          {
+            "type": "text",
+            "text": "First update.",
+            "timestamp": 1,
+            "completedAt": 2
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "call-1",
+            "toolName": "terminal",
+            "args": {
+              "command": "pwd"
+            },
+            "argsText": "{\"command\":\"pwd\"}",
+            "timestamp": 2,
+            "completedAt": 2,
+            "result": "ok",
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Second update.",
+            "timestamp": 3,
+            "completedAt": 4
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "call-2",
+            "toolName": "terminal",
+            "args": {
+              "command": "pwd"
+            },
+            "argsText": "{\"command\":\"pwd\"}",
+            "timestamp": 4,
+            "completedAt": 4,
+            "result": "ok",
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Done.",
+            "timestamp": 5
+          }
+        ],
+        "textParts": [
+          "First update.",
+          "Second update.",
+          "Done."
+        ],
+        "toolCount": 2
+      },
+      "cumulativePrefix": {
+        "input": [
+          {
+            "type": "text",
+            "text": "Earlier update.",
+            "timestamp": 1,
+            "completedAt": 2
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "call-1",
+            "toolName": "terminal",
+            "args": {
+              "command": "pwd"
+            },
+            "argsText": "{\"command\":\"pwd\"}",
+            "timestamp": 2,
+            "completedAt": 2,
+            "result": "ok",
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Partial",
+            "timestamp": 3
+          }
+        ],
+        "output": [
+          {
+            "type": "text",
+            "text": "Earlier update.",
+            "timestamp": 1,
+            "completedAt": 2
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "call-1",
+            "toolName": "terminal",
+            "args": {
+              "command": "pwd"
+            },
+            "argsText": "{\"command\":\"pwd\"}",
+            "timestamp": 2,
+            "completedAt": 2,
+            "result": "ok",
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Final answer.",
+            "timestamp": 3
+          }
+        ],
+        "textParts": [
+          "Earlier update.",
+          "Final answer."
+        ]
+      }
+    },
+    "dedupe": {
+      "sameRow": {
+        "input": [
+          {
+            "type": "text",
+            "text": "Same paragraph.",
+            "sourceRowId": 5
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "tc-1",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}",
+            "timestamp": 1,
+            "completedAt": 1,
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Same  paragraph.",
+            "sourceRowId": 5
+          }
+        ],
+        "output": [
+          {
+            "type": "tool-call",
+            "toolCallId": "tc-1",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}",
+            "timestamp": 1,
+            "completedAt": 1,
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Same  paragraph.",
+            "sourceRowId": 5
+          }
+        ]
+      },
+      "acrossTool": {
+        "input": [
+          {
+            "type": "text",
+            "text": "Checking."
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "tc-1",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}",
+            "timestamp": 1,
+            "completedAt": 1,
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Checking."
+          }
+        ],
+        "output": [
+          {
+            "type": "tool-call",
+            "toolCallId": "tc-1",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}",
+            "timestamp": 1,
+            "completedAt": 1,
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Checking."
+          }
+        ]
+      },
+      "earlierRounds": {
+        "input": [
+          {
+            "type": "text",
+            "text": "Checking."
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "tc-1",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}",
+            "timestamp": 1,
+            "completedAt": 1,
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Checking."
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "tc-2",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}",
+            "timestamp": 2,
+            "completedAt": 2,
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Checking."
+          }
+        ],
+        "output": [
+          {
+            "type": "text",
+            "text": "Checking."
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "tc-1",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}",
+            "timestamp": 1,
+            "completedAt": 1,
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "tc-2",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}",
+            "timestamp": 2,
+            "completedAt": 2,
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Checking."
+          }
+        ]
+      },
+      "whitespaceNormalized": {
+        "input": [
+          {
+            "type": "text",
+            "text": "Checking  the path"
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "tc-1",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}",
+            "timestamp": 1,
+            "completedAt": 1,
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": " Checking the path "
+          }
+        ],
+        "output": [
+          {
+            "type": "tool-call",
+            "toolCallId": "tc-1",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}",
+            "timestamp": 1,
+            "completedAt": 1,
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": " Checking the path "
+          }
+        ]
+      },
+      "noDuplicates": {
+        "input": [
+          {
+            "type": "text",
+            "text": "Unique."
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "tc-1",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}",
+            "timestamp": 1,
+            "completedAt": 1,
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Other."
+          }
+        ],
+        "output": [
+          {
+            "type": "text",
+            "text": "Unique."
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "tc-1",
+            "toolName": "read_file",
+            "args": {},
+            "argsText": "{}",
+            "timestamp": 1,
+            "completedAt": 1,
+            "toolResultMetadata": {},
+            "isError": false
+          },
+          {
+            "type": "text",
+            "text": "Other."
+          }
+        ],
+        "sameReference": true
+      }
+    },
+    "finalized": {
+      "stoppedPartial": [
+        {
+          "id": "assistant-live",
+          "role": "assistant",
+          "parts": [
+            {
+              "type": "text",
+              "text": "partial answer",
+              "timestamp": 10,
+              "completedAt": 11.25
+            }
+          ],
+          "pending": false,
+          "timestamp": 10,
+          "completedAt": 11.25
+        }
+      ],
+      "stoppedToolOnly": [
+        {
+          "id": "assistant-tool",
+          "role": "assistant",
+          "parts": [
+            {
+              "args": {},
+              "argsText": "{}",
+              "timestamp": 10,
+              "toolCallId": "call-1",
+              "toolName": "terminal",
+              "type": "tool-call",
+              "completedAt": 11.25
+            }
+          ],
+          "pending": false,
+          "timestamp": 10,
+          "completedAt": 11.25
+        }
+      ],
+      "withEmptyPlaceholder": [
+        {
+          "id": "settled-user",
+          "role": "user",
+          "parts": [
+            {
+              "type": "text",
+              "text": "prompt"
+            }
+          ],
+          "timestamp": 2
+        }
+      ],
+      "stoppedPartialText": "partial answer"
+    },
+    "responseParts": {
+      "currentResponseParts": {
+        "input": [
+          {
+            "type": "text",
+            "text": "Earlier update.",
+            "timestamp": 1
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "tc-1",
+            "toolName": "read_file",
+            "args": {
+              "path": "a.ts"
+            },
+            "argsText": "{\"path\":\"a.ts\"}",
+            "timestamp": 2
+          },
+          {
+            "type": "text",
+            "text": "Draft",
+            "timestamp": 3
+          }
+        ],
+        "output": [
+          {
+            "type": "text",
+            "text": "Draft",
+            "timestamp": 3
+          }
+        ]
+      },
+      "mergeCurrentResponseText": {
+        "input": [
+          {
+            "type": "text",
+            "text": "Earlier update.",
+            "timestamp": 1
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "tc-1",
+            "toolName": "read_file",
+            "args": {
+              "path": "a.ts"
+            },
+            "argsText": "{\"path\":\"a.ts\"}",
+            "timestamp": 2
+          },
+          {
+            "type": "text",
+            "text": "Draft",
+            "timestamp": 3
+          }
+        ],
+        "text": "Final answer.",
+        "timestamp": 4,
+        "output": [
+          {
+            "type": "text",
+            "text": "Earlier update.",
+            "timestamp": 1
+          },
+          {
+            "type": "tool-call",
+            "toolCallId": "tc-1",
+            "toolName": "read_file",
+            "args": {
+              "path": "a.ts"
+            },
+            "argsText": "{\"path\":\"a.ts\"}",
+            "timestamp": 2
+          },
+          {
+            "type": "text",
+            "text": "Final answer.",
+            "timestamp": 3
+          }
+        ]
+      },
+      "noToolBoundary": {
+        "input": [
+          {
+            "type": "text",
+            "text": "Draft",
+            "timestamp": 1
+          }
+        ],
+        "output": [
+          {
+            "type": "text",
+            "text": "Draft",
+            "timestamp": 1
+          }
+        ]
+      }
+    },
+    "collapse": {
+      "identicalInterimSiblingIndex": {
+        "reply": "The Chinese posts all point at one third-party directory: it claims 1081 Meta Muse use cases across 28 pages, and the invite-code replies are the bulk of the chatter.",
+        "found": 0,
+        "afterMessageStartBoundary": -1,
+        "toolCallInterimDisqualified": -1
+      },
+      "collapseDuplicateFinalOntoIdenticalInterim": {
+        "input": [
+          {
+            "id": "assistant-stream-1",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "The Chinese posts all point at one third-party directory: it claims 1081 Meta Muse use cases across 28 pages, and the invite-code replies are the bulk of the chatter.",
+                "timestamp": 1
+              }
+            ],
+            "interim": true,
+            "pending": false
+          },
+          {
+            "id": "assistant-stream-2",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "The Chinese posts all point at one third-party directory: it claims 1081 Meta Muse use cases across 28 pages, and the invite-code replies are the bulk of the chatter.",
+                "timestamp": 2
+              }
+            ],
+            "pending": true
+          }
+        ],
+        "finalText": "The Chinese posts all point at one third-party directory: it claims 1081 Meta Muse use cases across 28 pages, and the invite-code replies are the bulk of the chatter.",
+        "output": {
+          "keptId": "assistant-stream-1",
+          "messages": [
+            {
+              "id": "assistant-stream-1",
+              "role": "assistant",
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "The Chinese posts all point at one third-party directory: it claims 1081 Meta Muse use cases across 28 pages, and the invite-code replies are the bulk of the chatter.",
+                  "timestamp": 1
+                }
+              ],
+              "interim": true,
+              "pending": false
+            }
+          ]
+        }
+      },
+      "collapseDuplicateFinalAfterToolInterim": {
+        "input": [
+          {
+            "id": "assistant-stream-1",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "text",
+                "text": "same reply",
+                "timestamp": 1,
+                "completedAt": 2
+              },
+              {
+                "type": "tool-call",
+                "toolCallId": "call",
+                "toolName": "terminal",
+                "args": {
+                  "command": "pwd"
+                },
+                "argsText": "{\"command\":\"pwd\"}",
+                "timestamp": 2,
+                "completedAt": 2,
+                "result": "first result",
+                "toolResultMetadata": {},
+                "isError": false
+              }
+            ],
+            "interim": true,
+            "pending": false
+          },
+          {
+            "id": "assistant-stream-2",
+            "role": "assistant",
+            "parts": [
+              {
+                "type": "tool-call",
+                "toolCallId": "call",
+                "toolName": "terminal",
+                "args": {
+                  "command": "date"
+                },
+                "argsText": "{\"command\":\"date\"}",
+                "timestamp": 3,
+                "completedAt": 3,
+                "result": "second result",
+                "toolResultMetadata": {},
+                "isError": false
+              }
+            ],
+            "pending": true
+          }
+        ],
+        "finalText": "same reply",
+        "output": {
+          "keptId": "assistant-stream-1",
+          "messages": [
+            {
+              "id": "assistant-stream-1",
+              "role": "assistant",
+              "parts": [
+                {
+                  "type": "text",
+                  "text": "same reply",
+                  "timestamp": 1,
+                  "completedAt": 2
+                },
+                {
+                  "type": "tool-call",
+                  "toolCallId": "call",
+                  "toolName": "terminal",
+                  "args": {
+                    "command": "pwd"
+                  },
+                  "argsText": "{\"command\":\"pwd\"}",
+                  "timestamp": 2,
+                  "completedAt": 2,
+                  "result": "first result",
+                  "toolResultMetadata": {},
+                  "isError": false
+                },
+                {
+                  "type": "tool-call",
+                  "toolCallId": "call-dup-2",
+                  "toolName": "terminal",
+                  "args": {
+                    "command": "date"
+                  },
+                  "argsText": "{\"command\":\"date\"}",
+                  "timestamp": 3,
+                  "completedAt": 3,
+                  "result": "second result",
+                  "toolResultMetadata": {},
+                  "isError": false
+                }
+              ],
+              "interim": true,
+              "pending": false
+            }
+          ]
+        },
+        "toolIds": [
+          "call",
+          "call-dup-2"
+        ],
+        "toolResults": [
+          "first result",
+          "second result"
+        ]
+      }
+    }
+  }
+}
