@@ -1,9 +1,26 @@
-// 承接 Kotlin/Flutter 原生交互队列：只维护移动端展示/回执所需的待处理审批与澄清，
-// 不复制官方协议转换。canonical 回复通过注入的 request 走已经接入的
-// CanonicalDesktopProtocol（approval.respond / clarify.respond），真实 server→client
-// 请求通过注入的 respond 走传输层应答。
+// 承接 Kotlin/Flutter 原生交互队列：只维护移动端展示/回执所需的待处理审批与澄清。
+// 判定/投影/组装复用锁定版官方 Desktop store（clarify / prompts / server-requests）：
+// canonical 回复走注入的 request（CanonicalDesktopProtocol），真实 server→client 请求
+// 走注入的 respond 并复用官方 server-requests 的打开/过期/失败保留语义。
 
-import { canonicalProfile } from '../../third_party/hermes-desktop/canonical-protocol.ts'
+import { canonicalProfile, canonicalPromptParams } from '../../third_party/hermes-desktop/canonical-protocol.ts'
+import {
+  MAX_CHOICE_CHARS,
+  normalizeChoices,
+  normalizeQuestions,
+} from '../../third_party/hermes-desktop/src/store/clarify.ts'
+import {
+  answerApproval,
+  approvalKindFields,
+  approvalNamesNothing,
+  isCommandApproval,
+} from '../../third_party/hermes-desktop/src/store/prompts.ts'
+import {
+  forgetServerRequest,
+  hasOpenServerRequest,
+  rememberServerRequest,
+  respondToServerRequest,
+} from '../../third_party/hermes-desktop/src/store/server-requests.ts'
 import { isRecord } from './protocol.ts'
 
 type Fields = Record<string, unknown>
@@ -63,16 +80,14 @@ export interface DesktopServerRequest {
 }
 
 const MAX_ID_CHARS = 512
-const MAX_CHOICE_CHARS = 8000
 const MAX_QUESTION_CHARS = 32768
 const MAX_ANSWER_CHARS = 16384
-const MAX_CHOICES = 64
-const MAX_QUESTIONS = 16
 const MAX_SESSIONS_PER_PROFILE = 32
 const MAX_PROMPTS_PER_SESSION = 32
 const MAX_RETIRED_EPOCHS = 32
 const APPROVAL_CHOICES = new Set(['once', 'session', 'always', 'deny'])
-const TERMINAL_PROMPT_TYPES = new Set(['approval.settled', 'clarify.settled'])
+
+let nextInteractionScope = 0
 
 const fields = (value: unknown): Fields | null => (isRecord(value) ? value : null)
 
@@ -96,41 +111,20 @@ const validQuestionText = (value: unknown): value is string =>
 const validAnswerText = (value: string): boolean =>
   value.length <= MAX_ANSWER_CHARS && !value.includes('\0')
 
-const summarize = (value: string): string => {
-  if (value.length <= 240) return value
-  let end = 239
-  const code = value.charCodeAt(end - 1)
-  if (code >= 0xd800 && code <= 0xdbff) end -= 1
-  return `${value.slice(0, end)}…`
-}
-
 const cloneFields = (value: Fields): Fields => ({ ...value })
 
-function parseChoices(raw: unknown): string[] | null {
-  if (!Array.isArray(raw) || raw.length > MAX_CHOICES) return null
-  const out: string[] = []
-  for (const entry of raw) {
-    if (typeof entry !== 'string') return null
-    if (entry.trim().length === 0 || entry.length > MAX_CHOICE_CHARS || entry.includes('\0')) return null
-    out.push(entry)
-  }
-  return out
-}
-
 function parseApprovalChoices(data: Fields): string[] | null {
-  const choices = parseChoices(data.choices)
-  if (!choices) return null
+  if (!Array.isArray(data.choices)) return null
+  const choices = normalizeChoices(data.choices)
   if (choices.some(choice => !APPROVAL_CHOICES.has(choice))) return null
   const smartDenied = data.smart_denied
   const unrestricted =
     data.edit == null && (smartDenied == null || smartDenied === false)
   const allowSession = data.allow_session == null || data.allow_session === true
   const allowPermanent = data.allow_permanent == null || data.allow_permanent === true
-  const seen = new Set<string>()
   const out: string[] = []
   for (const choice of choices) {
-    if (seen.has(choice)) continue
-    seen.add(choice)
+    if (out.includes(choice)) continue
     if (choice === 'session' && !(unrestricted && allowSession)) continue
     if (choice === 'always' && !(unrestricted && allowPermanent)) continue
     out.push(choice)
@@ -138,70 +132,31 @@ function parseApprovalChoices(data: Fields): string[] | null {
   return out.length > 0 ? out : null
 }
 
+/** 复用官方 clarify normalizeQuestions，并投影为移动端 Question 形状。 */
 function parseQuestions(raw: unknown): Question[] | null {
-  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_QUESTIONS) return null
-  const out: Question[] = []
-  const seen = new Set<string>()
-  for (const entry of raw) {
-    const map = fields(entry)
-    if (!map) return null
-    const qid = map.qid
-    if (!validId(qid) || seen.has(qid)) return null
-    seen.add(qid)
-    const question = map.question
-    if (!validQuestionText(question)) return null
-    const choices = map.choices == null ? [] : parseChoices(map.choices)
-    if (!choices) return null
-    const rawMulti = map.multi_select
-    let multi: boolean
-    if (rawMulti == null) multi = false
-    else if (typeof rawMulti === 'boolean') multi = rawMulti
-    else return null
-    out.push({
-      qid,
-      question,
-      choices,
-      freeForm: choices.length === 0,
-      multiSelect: multi && choices.length > 0,
-    })
-  }
-  return out
+  const normalized = normalizeQuestions(raw)
+  if (normalized.length === 0) return null
+  return normalized.map(question => ({
+    qid: question.qid,
+    question: question.question,
+    choices: question.choices ?? [],
+    freeForm: question.choices === null,
+    multiSelect: question.multiSelect,
+  }))
 }
 
-function parseCanonicalQuestion(payload: Fields, promptId: string): Question | null {
-  const question = payload.question
-  if (!validQuestionText(question)) return null
-  const choices = payload.choices == null ? [] : parseChoices(payload.choices)
-  if (!choices) return null
-  const rawMulti = payload.multi_select
-  let multi: boolean
-  if (rawMulti == null) multi = false
-  else if (typeof rawMulti === 'boolean') multi = rawMulti
-  else return null
-  return {
-    qid: promptId,
-    question,
-    choices,
-    freeForm: choices.length === 0,
-    multiSelect: multi && choices.length > 0,
-  }
-}
-
-function parseLockedAnswers(raw: unknown, questions: Question[]): Map<string, string | null> | null {
-  if (raw == null) return new Map()
-  const map = fields(raw)
-  if (!map) return null
-  const known = new Set(questions.map(question => question.qid))
+/** 与官方 gateway-event/clarify 处理器一致：只保留 null/string 已锁定答案。 */
+function parseLockedAnswers(raw: unknown, _questions: Question[]): Map<string, string | null> | null {
   const out = new Map<string, string | null>()
+  if (raw == null) return out
+  const map = fields(raw)
+  if (!map) return out
   for (const [qid, value] of Object.entries(map)) {
-    if (!known.has(qid)) return null
-    if (value === null || value === undefined) {
+    if (value === null) {
       out.set(qid, null)
     } else if (typeof value === 'string') {
-      if (value.length > MAX_ANSWER_CHARS || value.includes('\0')) return null
+      if (!validAnswerText(value)) return null
       out.set(qid, value)
-    } else {
-      return null
     }
   }
   return out
@@ -271,18 +226,11 @@ function parseCanonicalEvent(event: Fields): Pending | null {
     }
   }
 
-  const rawQuestions = payload.questions
-  let questions: Question[]
-  if (rawQuestions != null) {
-    const parsed = parseQuestions(rawQuestions)
-    if (!parsed) return null
-    questions = parsed
-  } else {
-    const parsed = parseCanonicalQuestion(payload, promptId)
-    if (!parsed) return null
-    questions = [parsed]
-  }
-  const lockedAnswers = parseLockedAnswers(payload.answers, questions)
+  // 与官方 canonicalPromptParams 一致：有 questions[] 用批量形状，否则用顶层单题兜底。
+  const canonical = canonicalPromptParams('clarify', sessionId, payload) as Fields
+  const questions = parseQuestions(canonical.questions)
+  if (!questions) return null
+  const lockedAnswers = parseLockedAnswers(canonical.answers, questions)
   if (!lockedAnswers) return null
   const first = questions[0]
   return {
@@ -320,23 +268,13 @@ function parseServerRequest(request: DesktopServerRequest): Pending | null {
     if (!validId(promptId)) return null
     const choices = parseApprovalChoices(params)
     if (!choices) return null
-    const rawKind = params.kind
-    let cardKind: 'command' | 'access' | 'network'
-    if (rawKind == null) cardKind = 'command'
-    else if (rawKind === 'command' || rawKind === 'access' || rawKind === 'network') cardKind = rawKind
-    else return null
-    if (cardKind === 'access') {
-      const path = params.path
-      if (typeof path !== 'string' || path.trim().length === 0 || path.length > MAX_QUESTION_CHARS) return null
-    }
-    if (cardKind === 'network') {
-      const host = params.host
-      if (typeof host !== 'string' || host.trim().length === 0 || host.length > MAX_QUESTION_CHARS) return null
-    }
+    // 官方 approvalKindFields/approvalNamesNothing 判定文件夹/站点目标；命名缺失或空白则拒绝。
+    const kindFields = approvalKindFields(params)
+    if (approvalNamesNothing(kindFields)) return null
     const hasEdit = params.edit != null
     const needsReview =
       choices.some(choice => choice !== 'once' && choice !== 'deny') ||
-      cardKind !== 'command' ||
+      !isCommandApproval(kindFields) ||
       hasEdit
     return {
       kind: 'approval',
@@ -470,15 +408,6 @@ const promptProjectionKey = (prompts: Iterable<Pending>): string => {
   return JSON.stringify(projected)
 }
 
-const isTimeoutError = (error: unknown): boolean =>
-  error instanceof Error && /request timed out/i.test(error.message)
-
-const retryTimeout = <T>(run: () => Promise<T>): Promise<T> =>
-  run().catch(error => {
-    if (!isTimeoutError(error)) throw error
-    return run()
-  })
-
 /**
  * 一个实例对应一个后端连接/后端实例；Profile 与会话在实例内部再隔离。
  * close 后不再接受任何事件或回执，并清空计时器与待处理队列。
@@ -487,6 +416,10 @@ export class DesktopInteractions {
   private readonly profiles = new Map<string, Map<string, SessionState>>()
   private readonly inFlight = new Set<Pending>()
   private readonly inFlightKeys = new Set<string>()
+  private readonly instanceId = ++nextInteractionScope
+  /** 每个实例在官方 server-requests 全局表中使用独立命名空间，跨连接/Profile 不串号。 */
+  private readonly serverResponses = new Map<string, Promise<unknown>>()
+  private readonly serverKeys = new Set<string>()
   private closed = false
 
   constructor(private readonly deps: DesktopInteractionsDeps) {}
@@ -528,7 +461,7 @@ export class DesktopInteractions {
       if (victim) {
         sessions.delete(victim.id)
         const hadPrompts = victim.prompts.size > 0
-        this.clearPrompts(victim)
+        this.clearPrompts(profile, victim)
         if (!this.closed && hadPrompts) this.deps.publish(profile, victim.id, [])
       }
     }
@@ -560,8 +493,47 @@ export class DesktopInteractions {
     }
   }
 
-  private clearPrompts(session: SessionState): void {
-    for (const pending of session.prompts.values()) this.clearTimer(pending)
+  private serverKey(profile: string, pending: Pending): string {
+    return JSON.stringify([this.instanceId, profile, pending.sessionId, pending.requestId])
+  }
+
+  /** 把真实 server→client 请求登记进官方 server-requests 表（按实例命名空间隔离）。 */
+  private rememberServer(profile: string, pending: Pending): void {
+    if (pending.origin !== 'server' || pending.requestId === null) return
+    const key = this.serverKey(profile, pending)
+    this.serverKeys.add(key)
+    const record = {
+      id: key,
+      method: pending.kind,
+      params: pending.source,
+      respond: (result: Fields) => {
+        if (this.closed) return false
+        try {
+          const reply = Promise.resolve(this.deps.respond({ requestId: pending.requestId, result }))
+          this.serverResponses.set(key, reply)
+          return true
+        } catch {
+          return false
+        }
+      },
+      fail: () => false,
+    }
+    rememberServerRequest(record as never)
+  }
+
+  private forgetServer(profile: string, pending: Pending): void {
+    if (pending.origin !== 'server' || pending.requestId === null) return
+    const key = this.serverKey(profile, pending)
+    forgetServerRequest(key)
+    this.serverResponses.delete(key)
+    this.serverKeys.delete(key)
+  }
+
+  private clearPrompts(profile: string, session: SessionState): void {
+    for (const pending of session.prompts.values()) {
+      this.clearTimer(pending)
+      this.forgetServer(profile, pending)
+    }
     session.prompts.clear()
   }
 
@@ -675,7 +647,7 @@ export class DesktopInteractions {
       authorityEpoch !== session.authorityEpoch
     const generationChanged =
       generation !== undefined && session.generation !== undefined && generation !== session.generation
-    if (epochChanged || generationChanged) this.clearPrompts(session)
+    if (epochChanged || generationChanged) this.clearPrompts(profile, session)
 
     if (epochChanged) this.retire(session.retiredEpochs, session.authorityEpoch)
     if (authorityEpoch !== undefined) session.authorityEpoch = authorityEpoch
@@ -754,6 +726,7 @@ export class DesktopInteractions {
           next.set(key, replacement)
         } else {
           this.clearTimer(existing)
+          this.forgetServer(profile, existing)
         }
       } else if (keepCanonical || canonicalPrompts.has(key)) {
         const replacement = canonicalPrompts.get(key)
@@ -774,7 +747,10 @@ export class DesktopInteractions {
       if (!next.has(key)) next.set(key, pending)
     }
     session.prompts = next
-    for (const pending of next.values()) this.scheduleTimeout(profile, session, pending)
+    for (const pending of next.values()) {
+      if (pending.origin === 'server') this.rememberServer(profile, pending)
+      this.scheduleTimeout(profile, session, pending)
+    }
     this.touch(profile, session)
     this.emit(profile, session, beforeKey)
   }
@@ -840,7 +816,7 @@ export class DesktopInteractions {
 
     const beforeKey = promptProjectionKey(session.prompts.values())
     const changed = newEpoch || newGeneration
-    if (changed) this.clearPrompts(session)
+    if (changed) this.clearPrompts(profile, session)
 
     if (newEpoch) {
       this.retire(session.retiredEpochs, session.authorityEpoch)
@@ -869,10 +845,19 @@ export class DesktopInteractions {
       if (this.putPrompt(session, canonicalPrompt)) {
         this.scheduleTimeout(profile, session, canonicalPrompt)
       }
-    } else if (TERMINAL_PROMPT_TYPES.has(type)) {
+    } else if (type === 'approval.settled' || type === 'clarify.settled') {
+      const settledPromptId = payload.prompt_id
       for (const [key, pending] of [...session.prompts]) {
         if (matchesSettled(pending, rawEvent)) {
           this.clearTimer(pending)
+          session.prompts.delete(key)
+        } else if (
+          pending.origin === 'server' &&
+          validId(settledPromptId) &&
+          (pending.requestId === settledPromptId || pending.promptId === settledPromptId)
+        ) {
+          this.clearTimer(pending)
+          this.forgetServer(profile, pending)
           session.prompts.delete(key)
         }
       }
@@ -890,6 +875,7 @@ export class DesktopInteractions {
             (pending.requestId === null && pending.promptId === id)
           ) {
             this.clearTimer(pending)
+            this.forgetServer(profile, pending)
             session.prompts.delete(key)
           }
         }
@@ -917,32 +903,33 @@ export class DesktopInteractions {
           (pending.requestId !== null && ids.has(pending.requestId))
         if (matches) {
           this.clearTimer(pending)
+          this.forgetServer(profile, pending)
           session.prompts.delete(key)
         }
       }
     } else if (type === 'message.start') {
       const turn = typeof payload.turn_id === 'string' ? payload.turn_id : undefined
       if (!session.running || turn === undefined || turn !== session.turn) {
-        this.clearPrompts(session)
+        this.clearPrompts(profile, session)
       }
       session.running = true
       session.turn = turn
     } else if (type === 'session.info') {
       if (payload.running === true) {
         if (!session.running) {
-          this.clearPrompts(session)
+          this.clearPrompts(profile, session)
           session.turn = undefined
         }
         session.running = true
       } else if (payload.running === false) {
         if (session.running) {
-          this.clearPrompts(session)
+          this.clearPrompts(profile, session)
           session.turn = undefined
         }
         session.running = false
       }
     } else if (type === 'message.complete' || type === 'error' || type === 'message.error') {
-      this.clearPrompts(session)
+      this.clearPrompts(profile, session)
       session.running = false
       session.turn = undefined
     }
@@ -958,6 +945,7 @@ export class DesktopInteractions {
     const session = this.getSession(profile, pending.sessionId, true)!
     const beforeKey = promptProjectionKey(session.prompts.values())
     if (this.putPrompt(session, pending)) {
+      this.rememberServer(profile, pending)
       this.scheduleTimeout(profile, session, pending)
     }
     this.touch(profile, session)
@@ -996,19 +984,19 @@ export class DesktopInteractions {
     const answerMap = isRecord(params.answers) ? params.answers : null
     if (answerMap) {
       if (pending.kind !== 'clarify') return null
-      const answers: Record<string, string> = {}
-      for (const [qid, value] of Object.entries(answerMap)) {
-        if (typeof value !== 'string' || !validAnswerText(value)) return null
-        answers[qid] = value
+      const entries = Object.entries(answerMap)
+      if (entries.length === 0) return null
+      for (const [, value] of entries) {
+        if (value !== null && typeof value !== 'string') return null
       }
       if (pending.origin === 'event') {
         if (pending.questions.length !== 1) return null
-        const entries = Object.entries(answers)
         if (entries.length !== 1) return null
         const [qid, value] = entries[0]
         const question = pending.questions[0]
         if (qid !== question.qid && qid !== pending.promptId) return null
-        if (!validAnswer(question, value, true)) return null
+        const text = typeof value === 'string' ? value : value === null ? '' : null
+        if (text === null || !validAnswer(question, text, true)) return null
         const generation = pending.generation
         if (generation == null) return null
         return {
@@ -1018,24 +1006,31 @@ export class DesktopInteractions {
             session_id: pending.sessionId,
             execution_generation: generation,
             prompt_id: pending.promptId,
-            answer: value,
+            answer: text,
             profile,
           },
         }
       }
       if (pending.requestId === null || pending.questions.length === 0) return null
-      if (Object.keys(answers).length !== pending.questions.length) return null
+      if (entries.length !== pending.questions.length) return null
       const questionById = new Map(pending.questions.map(question => [question.qid, question]))
-      for (const [qid, value] of Object.entries(answers)) {
+      const answers: Record<string, string | null> = {}
+      for (const [qid, value] of entries) {
         const question = questionById.get(qid)
         if (!question) return null
-        if (!validAnswer(question, value, true)) return null
+        if (value === null) {
+          answers[qid] = null
+        } else if (typeof value === 'string' && validAnswer(question, value, true)) {
+          answers[qid] = value
+        } else {
+          return null
+        }
       }
       return {
         type: 'respond',
         params: {
           requestId: pending.requestId,
-          result: { answers: { ...answers } },
+          result: { answers },
         },
       }
     }
@@ -1107,18 +1102,94 @@ export class DesktopInteractions {
     ])
   }
 
+  private assertActive(profile: string, session: SessionState, pending: Pending): void {
+    if (this.closed) throw new Error('Desktop interactions closed')
+    const sessions = this.profiles.get(profile)
+    if (!sessions || sessions.get(session.id) !== session) throw new Error('Prompt session is stale')
+    if (session.prompts.get(promptKey(pending)) !== pending) throw new Error('Prompt is stale or unavailable')
+  }
+
   private accepted(pending: Pending, result: unknown): boolean {
     if (pending.origin === 'event') {
       if (result === undefined) return true
       if (!isRecord(result)) return false
-      return (
-        result.prompt_id === pending.promptId &&
-        (result.status === 'resolved' || result.status === 'already_resolved')
-      )
+      const promptMatches = result.prompt_id === undefined || result.prompt_id === pending.promptId
+      return promptMatches && (result.status === 'resolved' || result.status === 'already_resolved')
     }
     if (result === undefined || result === true) return true
     if (!isRecord(result)) return false
     return result.delivered === true
+  }
+
+  /**
+   * canonical 审批复用官方 answerApproval：覆盖 330s 审批窗口的 deadline，并在
+   * “request timed out” 时重试一次。重试前必须再次确认实例仍打开且该审批仍是当前
+   * 会话里的同一条；已结算/取消/换代或连接关闭/切后端后绝不重发。
+   */
+  private async answerCanonicalApproval(
+    profile: string,
+    session: SessionState,
+    pending: Pending,
+    method: string,
+    callParams: Fields,
+    answer: string,
+    reason: string | undefined,
+  ): Promise<boolean> {
+    let lastResult: unknown
+    const gateway = {
+      request: async (_method: string, _params: Record<string, unknown>) => {
+        this.assertActive(profile, session, pending)
+        lastResult = await this.deps.request(method, { ...callParams })
+        return lastResult
+      },
+    }
+    try {
+      await answerApproval(
+        gateway as never,
+        { requestId: pending.promptId, sessionId: pending.sessionId },
+        answer,
+        false,
+        reason,
+      )
+    } catch {
+      return false
+    }
+    if (this.closed) return false
+    return this.accepted(pending, lastResult)
+  }
+
+  /** 真实 server→client 请求走官方 server-requests 的打开/过期/失败保留语义。 */
+  private async answerServerRequest(
+    profile: string,
+    session: SessionState,
+    pending: Pending,
+    result: Fields,
+  ): Promise<boolean> {
+    const key = this.serverKey(profile, pending)
+    if (!hasOpenServerRequest(key)) return false
+    this.serverResponses.delete(key)
+    if (!respondToServerRequest(key, result)) return false
+    const reply = this.serverResponses.get(key)
+    this.serverResponses.delete(key)
+    if (!reply) {
+      if (!this.closed && session.prompts.get(promptKey(pending)) === pending) {
+        this.rememberServer(profile, pending)
+      }
+      return false
+    }
+    let outcome: unknown
+    let failed = false
+    try {
+      outcome = await reply
+    } catch {
+      failed = true
+    }
+    const ok = !failed && this.accepted(pending, outcome)
+    if (!ok && !this.closed && session.prompts.get(promptKey(pending)) === pending) {
+      // 断线/未送达：保持请求打开，卡片不消失，重连后可再次回答。
+      this.rememberServer(profile, pending)
+    }
+    return ok
   }
 
   async answer(params: Fields): Promise<boolean> {
@@ -1139,25 +1210,30 @@ export class DesktopInteractions {
     this.inFlightKeys.add(flightKey)
 
     try {
-      let result: unknown
-      try {
-        if (call.type === 'request') {
-          result = await (call.method === 'approval.respond'
-            ? retryTimeout(() => this.deps.request(call.method, call.params))
-            : this.deps.request(call.method, call.params))
+      let ok = false
+      if (call.type === 'request') {
+        if (pending.kind === 'approval' && pending.origin === 'event') {
+          const reason = typeof params.reason === 'string' ? params.reason : undefined
+          ok = await this.answerCanonicalApproval(profile, session, pending, call.method, call.params, answer, reason)
         } else {
-          result = await this.deps.respond(call.params)
+          try {
+            const result = await this.deps.request(call.method, call.params)
+            ok = this.accepted(pending, result)
+          } catch {
+            return false
+          }
         }
-      } catch {
-        return false
+        if (this.closed) return false
+      } else {
+        ok = await this.answerServerRequest(profile, session, pending, call.params.result as Fields)
+        if (this.closed) return false
       }
-      if (this.closed) return false
-      const ok = this.accepted(pending, result)
       if (ok) {
         const key = promptKey(pending)
         if (session.prompts.get(key) === pending) {
           const beforeKey = promptProjectionKey(session.prompts.values())
           this.clearTimer(pending)
+          this.forgetServer(profile, pending)
           session.prompts.delete(key)
           this.emit(profile, session, beforeKey)
         }
@@ -1174,10 +1250,13 @@ export class DesktopInteractions {
     this.closed = true
     this.inFlight.clear()
     this.inFlightKeys.clear()
+    for (const key of [...this.serverKeys]) forgetServerRequest(key)
+    this.serverKeys.clear()
+    this.serverResponses.clear()
     for (const [profile, sessions] of this.profiles) {
       for (const session of sessions.values()) {
         const hadPrompts = session.prompts.size > 0
-        this.clearPrompts(session)
+        this.clearPrompts(profile, session)
         if (hadPrompts) {
           try {
             this.deps.publish(profile, session.id, [])
