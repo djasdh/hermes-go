@@ -19,6 +19,12 @@ Future<void> _pumpToggle(WidgetTester tester) async {
   await tester.pump(const Duration(milliseconds: 250));
 }
 
+Finder _previewText(String data) {
+  return find.byWidgetPredicate(
+    (widget) => widget is Text && widget.data == data && widget.maxLines == 1 && widget.overflow == TextOverflow.ellipsis,
+  );
+}
+
 void main() {
   group('HermesThinkingPanel', () {
     testWidgets('initially expanded shows thinking text and toggles on header tap', (tester) async {
@@ -39,17 +45,23 @@ void main() {
       expect(find.text('0:04'), findsOneWidget);
       expect(find.text('23.5 tok/s'), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.byType(SelectableText), findsOneWidget);
       expect(find.textContaining('先算电压', findRichText: true), findsWidgets);
+      expect(_previewText('先算电压，再算电流。'), findsNothing);
 
       await tester.tap(find.text('Thinking'));
       await _pumpToggle(tester);
-      expect(find.textContaining('先算电压', findRichText: true), findsNothing);
+      // Collapsed: full thinking content is hidden, only single-line preview shows.
+      expect(find.byType(SelectableText), findsNothing);
+      expect(_previewText('先算电压，再算电流。'), findsOneWidget);
       // Header stays visible while collapsed.
       expect(find.text('Thinking'), findsOneWidget);
       expect(find.text('0:04'), findsOneWidget);
 
       await tester.tap(find.text('Thinking'));
       await _pumpToggle(tester);
+      expect(find.byType(SelectableText), findsOneWidget);
+      expect(_previewText('先算电压，再算电流。'), findsNothing);
       expect(find.textContaining('先算电压', findRichText: true), findsWidgets);
       expect(tester.takeException(), isNull);
     });
@@ -67,10 +79,13 @@ void main() {
       expect(find.text('Thinking'), findsNothing);
       expect(find.text('0:04'), findsOneWidget);
       expect(find.textContaining('tok/s'), findsNothing);
-      expect(find.textContaining('不应在折叠时可见', findRichText: true), findsNothing);
+      expect(find.byType(SelectableText), findsNothing);
+      expect(_previewText('不应在折叠时可见的思考内容'), findsOneWidget);
 
       await tester.tap(find.text('Thought'));
       await _pumpToggle(tester);
+      expect(find.byType(SelectableText), findsOneWidget);
+      expect(_previewText('不应在折叠时可见的思考内容'), findsNothing);
       expect(find.textContaining('不应在折叠时可见', findRichText: true), findsWidgets);
     });
 
@@ -94,16 +109,21 @@ void main() {
 
       await tester.tap(find.text('Thinking'));
       await _pumpToggle(tester);
-      expect(find.textContaining('第一段思考', findRichText: true), findsNothing);
+      expect(find.byType(SelectableText), findsNothing);
+      expect(_previewText('第一段思考'), findsOneWidget);
 
       await tester.pumpWidget(_wrap(const HermesThinkingPanel(text: '第二段思考', active: false)));
       await tester.pump();
 
       expect(find.text('Thought'), findsOneWidget);
-      expect(find.textContaining('第二段思考', findRichText: true), findsNothing);
+      expect(find.byType(SelectableText), findsNothing);
+      expect(_previewText('第一段思考'), findsNothing);
+      expect(_previewText('第二段思考'), findsOneWidget);
 
       await tester.tap(find.text('Thought'));
       await _pumpToggle(tester);
+      expect(find.byType(SelectableText), findsOneWidget);
+      expect(_previewText('第二段思考'), findsNothing);
       expect(find.textContaining('第二段思考', findRichText: true), findsWidgets);
       expect(tester.takeException(), isNull);
     });
@@ -126,6 +146,81 @@ void main() {
       expect(find.text('1:05'), findsOneWidget);
       expect(find.text('12.0 tok/s'), findsOneWidget);
       expect(find.textContaining('暗色主题下的思考内容', findRichText: true), findsWidgets);
+    });
+
+    testWidgets('collapsed preview compresses whitespace to the first line and hides with showPreview false', (tester) async {
+      await tester.pumpWidget(
+        _wrap(const HermesThinkingPanel(text: '  第一行思考    内容  \n第二行思考', initiallyExpanded: false)),
+      );
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(SelectableText), findsNothing);
+      expect(_previewText('第一行思考 内容'), findsOneWidget);
+      expect(find.textContaining('第二行思考', findRichText: true), findsNothing);
+
+      await tester.pumpWidget(
+        _wrap(
+          const HermesThinkingPanel(
+            key: ValueKey('no-preview'),
+            text: '不应显示预览的思考内容',
+            initiallyExpanded: false,
+            showPreview: false,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(SelectableText), findsNothing);
+      expect(find.textContaining('不应显示预览的思考内容', findRichText: true), findsNothing);
+
+      await tester.tap(find.text('Thought'));
+      await _pumpToggle(tester);
+      expect(find.byType(SelectableText), findsOneWidget);
+      expect(find.textContaining('不应显示预览的思考内容', findRichText: true), findsWidgets);
+    });
+
+    testWidgets('long preview stays single-line, ellipsizes and does not overflow narrow width', (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final longText = '很长的思考预览内容 ${'细节 ' * 80}';
+      await tester.pumpWidget(
+        _wrap(
+          HermesThinkingPanel(
+            text: longText,
+            active: true,
+            elapsed: const Duration(seconds: 12),
+            tokensPerSecond: 34.5,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(SelectableText), findsOneWidget);
+
+      await tester.tap(find.text('Thinking'));
+      await _pumpToggle(tester);
+      expect(tester.takeException(), isNull);
+      final previewFinder = find.byWidgetPredicate(
+        (widget) =>
+            widget is Text &&
+            widget.maxLines == 1 &&
+            widget.overflow == TextOverflow.ellipsis &&
+            (widget.data?.startsWith('很长的思考预览内容 细节 细节') ?? false),
+      );
+      expect(previewFinder, findsOneWidget);
+      final previewWidget = tester.widget<Text>(previewFinder);
+      expect(previewWidget.softWrap, isNot(false));
+
+      await tester.tap(find.text('Thinking'));
+      await _pumpToggle(tester);
+      expect(tester.takeException(), isNull);
+      expect(find.byType(SelectableText), findsOneWidget);
+      expect(previewFinder, findsNothing);
     });
   });
 
@@ -257,6 +352,111 @@ void main() {
       expect(find.text('terminal'), findsOneWidget);
       expect(find.textContaining('echo ok', findRichText: true), findsWidgets);
     });
+
+    testWidgets('collapsed preview prefers preview over detail and hides when expanded', (tester) async {
+      await tester.pumpWidget(
+        _wrap(
+          const HermesToolCard(
+            toolName: 'terminal',
+            preview: '摘要预览',
+            detail: '完整详情第一行\n完整详情第二行',
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(SelectableText), findsNothing);
+      expect(_previewText('摘要预览'), findsOneWidget);
+      expect(find.textContaining('完整详情', findRichText: true), findsNothing);
+
+      await tester.tap(find.text('terminal'));
+      await _pumpToggle(tester);
+      expect(find.byType(SelectableText), findsOneWidget);
+      expect(_previewText('摘要预览'), findsNothing);
+      expect(find.textContaining('完整详情第一行', findRichText: true), findsWidgets);
+      expect(find.textContaining('完整详情第二行', findRichText: true), findsWidgets);
+
+      await tester.tap(find.text('terminal'));
+      await _pumpToggle(tester);
+      expect(find.byType(SelectableText), findsNothing);
+      expect(_previewText('摘要预览'), findsOneWidget);
+
+      await tester.pumpWidget(
+        _wrap(
+          const HermesToolCard(
+            key: ValueKey('no-preview'),
+            toolName: 'terminal',
+            preview: '不应显示的预览',
+            detail: '完整详情',
+            showPreview: false,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(SelectableText), findsNothing);
+      expect(find.textContaining('不应显示的预览', findRichText: true), findsNothing);
+      expect(find.textContaining('完整详情', findRichText: true), findsNothing);
+    });
+
+    testWidgets('collapsed preview falls back to first line of detail and stays hidden with showPreview false', (tester) async {
+      await tester.pumpWidget(
+        _wrap(const HermesToolCard(toolName: 'read_file', detail: '  detail first   line  \nsecond line')),
+      );
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(SelectableText), findsNothing);
+      expect(_previewText('detail first line'), findsOneWidget);
+      expect(find.textContaining('second line', findRichText: true), findsNothing);
+
+      await tester.pumpWidget(
+        _wrap(
+          const HermesToolCard(
+            key: ValueKey('hidden'),
+            toolName: 'read_file',
+            detail: 'hidden detail line',
+            initiallyExpanded: false,
+            showPreview: false,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(_previewText('hidden detail line'), findsNothing);
+      expect(find.textContaining('hidden detail line', findRichText: true), findsNothing);
+
+      await tester.tap(find.text('read_file'));
+      await _pumpToggle(tester);
+      expect(find.byType(SelectableText), findsOneWidget);
+      expect(find.textContaining('hidden detail line', findRichText: true), findsWidgets);
+    });
+
+    testWidgets('long tool name and preview do not overflow narrow width', (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final longName = 'very_long_tool_name_${'segment_' * 12}';
+      final longPreview = 'summary ${'detail ' * 80}';
+      await tester.pumpWidget(
+        _wrap(HermesToolCard(toolName: longName, preview: longPreview, running: true)),
+      );
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text(longName), findsOneWidget);
+      final previewFinder = find.byWidgetPredicate(
+        (widget) =>
+            widget is Text &&
+            widget.maxLines == 1 &&
+            widget.overflow == TextOverflow.ellipsis &&
+            (widget.data?.startsWith('summary detail detail') ?? false),
+      );
+      expect(previewFinder, findsOneWidget);
+    });
   });
 
   group('thinking default expansion batches', () {
@@ -278,6 +478,38 @@ void main() {
       expect(defaultThinkingExpanded(ordinal: 1, count: 1, active: true), isTrue);
       expect(defaultThinkingExpanded(ordinal: 1, count: 1, active: true, collapseByDefault: true), isFalse);
       expect(defaultThinkingExpanded(ordinal: 1, count: 1, active: false, collapseByDefault: true), isFalse);
+    });
+
+    test('batchSize <= 0 never auto-collapses', () {
+      expect(defaultThinkingExpanded(ordinal: 1, count: 50, active: false, batchSize: 0), isTrue);
+      expect(defaultThinkingExpanded(ordinal: 1, count: 50, active: false, batchSize: -1), isTrue);
+      expect(defaultThinkingExpanded(ordinal: 1, count: 1, active: false, collapseByDefault: true, batchSize: 0), isFalse);
+      expect(defaultThinkingExpanded(ordinal: 1, count: 1, active: true, batchSize: 0), isTrue);
+    });
+
+    test('batchSize 5 collapses previous five thoughts when the 6th arrives', () {
+      for (var ordinal = 1; ordinal <= 5; ordinal++) {
+        expect(defaultThinkingExpanded(ordinal: ordinal, count: 5, active: false, batchSize: 5), isTrue);
+      }
+      for (var ordinal = 1; ordinal <= 5; ordinal++) {
+        expect(defaultThinkingExpanded(ordinal: ordinal, count: 6, active: false, batchSize: 5), isFalse);
+      }
+      expect(defaultThinkingExpanded(ordinal: 6, count: 6, active: false, batchSize: 5), isTrue);
+      expect(defaultThinkingExpanded(ordinal: 6, count: 7, active: false, batchSize: 5), isTrue);
+      expect(defaultThinkingExpanded(ordinal: 5, count: 7, active: false, batchSize: 5), isFalse);
+    });
+
+    test('batchSize 10 collapses previous ten thoughts when the 11th arrives', () {
+      for (var ordinal = 1; ordinal <= 10; ordinal++) {
+        expect(defaultThinkingExpanded(ordinal: ordinal, count: 10, active: false, batchSize: 10), isTrue);
+      }
+      for (var ordinal = 1; ordinal <= 10; ordinal++) {
+        expect(defaultThinkingExpanded(ordinal: ordinal, count: 11, active: false, batchSize: 10), isFalse);
+      }
+      expect(defaultThinkingExpanded(ordinal: 11, count: 11, active: false, batchSize: 10), isTrue);
+      expect(defaultThinkingExpanded(ordinal: 10, count: 12, active: false, batchSize: 10), isFalse);
+      expect(defaultThinkingExpanded(ordinal: 11, count: 12, active: false, batchSize: 10), isTrue);
+      expect(defaultThinkingExpanded(ordinal: 12, count: 12, active: false, batchSize: 10), isTrue);
     });
   });
 
@@ -309,7 +541,9 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.textContaining('被折叠的思考内容', findRichText: true), findsNothing);
+    // Controlled collapsed thinking shows only the single-line preview.
+    expect(_previewText('被折叠的思考内容'), findsOneWidget);
+    expect(find.byType(SelectableText), findsOneWidget); // only expanded tool detail
     expect(find.textContaining('展开的工具详情', findRichText: true), findsWidgets);
     await tester.tap(find.text('Thought'));
     await tester.pump();

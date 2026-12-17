@@ -6,20 +6,31 @@ import 'hermes_theme.dart';
 /// 思考面板的默认展开规则：
 /// - 开启「思考框默认隐藏」时一律默认折叠；
 /// - 正在生成的当前思考默认展开；
-/// - 同一回合每 3 轮思考为一批，新一批开始时自动折叠之前批次的思考，
-///   始终只默认展开最近的至多 3 轮。
+/// - 同一回合每 [batchSize] 轮思考为一批（默认 3），新一批开始时自动折叠之前
+///   批次的思考，始终只默认展开最近的至多 [batchSize] 轮；
+/// - [batchSize] <= 0 时不做自动折叠。
 bool defaultThinkingExpanded({
   required int ordinal,
   required int count,
   required bool active,
   bool collapseByDefault = false,
+  int batchSize = 3,
 }) {
   if (collapseByDefault) return false;
   if (active) return true;
+  if (batchSize <= 0) return true;
   if (count <= 0 || ordinal <= 0) return true;
-  final currentBatch = (count - 1) ~/ 3;
-  final myBatch = (ordinal - 1) ~/ 3;
+  final currentBatch = (count - 1) ~/ batchSize;
+  final myBatch = (ordinal - 1) ~/ batchSize;
   return myBatch == currentBatch;
+}
+
+/// 取文本首行并把连续空白压缩为单个空格，用于折叠态单行预览。
+String _collapsePreview(String text) {
+  final trimmed = text.trim();
+  if (trimmed.isEmpty) return '';
+  final firstLine = trimmed.split('\n').first.trim();
+  return firstLine.replaceAll(RegExp(r'\s+'), ' ');
 }
 
 /// 可折叠的思考过程面板。
@@ -38,6 +49,7 @@ class HermesThinkingPanel extends StatefulWidget {
     this.initiallyExpanded = true,
     this.expanded,
     this.onExpandedChanged,
+    this.showPreview = true,
   });
 
   /// 思考内容（可能为空字符串）。
@@ -60,6 +72,9 @@ class HermesThinkingPanel extends StatefulWidget {
 
   /// 受控模式下用户点击 header 时回调目标状态。
   final ValueChanged<bool>? onExpandedChanged;
+
+  /// 折叠态是否在 header 中显示首行单行预览。
+  final bool showPreview;
 
   @override
   State<HermesThinkingPanel> createState() => _HermesThinkingPanelState();
@@ -93,6 +108,8 @@ class _HermesThinkingPanelState extends State<HermesThinkingPanel> {
     final actionLabel = expanded ? '收起思考过程' : '展开思考过程';
     final tokens = widget.tokensPerSecond;
     final showTokens = tokens != null && tokens.isFinite && tokens > 0;
+    final preview = widget.showPreview ? _collapsePreview(widget.text) : '';
+    final showPreview = !expanded && preview.isNotEmpty;
     final borderRadius = BorderRadius.circular(16);
 
     return GlassSurface(
@@ -135,19 +152,33 @@ class _HermesThinkingPanelState extends State<HermesThinkingPanel> {
                             ),
                             const SizedBox(width: 7),
                           ],
-                          Expanded(
-                            child: Text(
-                              title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                height: 1.2,
-                                color: scheme.onSurface,
-                              ),
+                          Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              height: 1.2,
+                              color: scheme.onSurface,
                             ),
                           ),
+                          if (showPreview) ...[
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                preview,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  height: 1.2,
+                                  color: scheme.onSurfaceVariant.withValues(alpha: 0.78),
+                                ),
+                              ),
+                            ),
+                          ] else
+                            const Spacer(),
                           if (widget.elapsed != null) ...[
                             const SizedBox(width: 8),
                             Text(

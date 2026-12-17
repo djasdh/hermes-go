@@ -4,17 +4,138 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
+/// 围栏代码块（`pre`）自定义渲染：支持自动换行与左侧行号列。
+///
+/// 外层容器（背景 / 边框 / 圆角）仍由 flutter_markdown_plus 的
+/// `codeblockDecoration` 提供；这里只负责内部排版。
+class _HermesCodeBlockBuilder extends MarkdownElementBuilder {
+  _HermesCodeBlockBuilder({
+    required this.codeStyle,
+    required this.lineNumberStyle,
+    required this.wrap,
+    required this.showLineNumbers,
+    required this.selectable,
+    required this.padding,
+  });
+
+  final TextStyle codeStyle;
+  final TextStyle lineNumberStyle;
+  final bool wrap;
+  final bool showLineNumbers;
+  final bool selectable;
+  final EdgeInsets padding;
+
+  @override
+  Widget? visitElementAfterWithContext(
+    BuildContext context,
+    dynamic element,
+    TextStyle? preferredStyle,
+    TextStyle? parentStyle,
+  ) {
+    final String raw = ((element.textContent as String?) ?? '').replaceAll('\r\n', '\n');
+    var code = raw;
+    // 围栏代码块通常自带一个结尾换行，不代表额外空行。
+    if (code.endsWith('\n')) {
+      code = code.substring(0, code.length - 1);
+    }
+
+    if (!showLineNumbers) {
+      final Widget text = selectable
+          ? SelectableText(code, style: codeStyle)
+          : Text(code, softWrap: wrap, style: codeStyle);
+      if (wrap) {
+        return Padding(padding: padding, child: text);
+      }
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Padding(padding: padding, child: text),
+      );
+    }
+
+    final lines = code.split('\n');
+    final fontSize = codeStyle.fontSize ?? 13;
+    final lineHeight = fontSize * (codeStyle.height ?? 1.45);
+    final gutterWidth = lines.length.toString().length * fontSize * 0.66 + 8.0;
+    final gap = SizedBox(width: (fontSize * 0.75).clamp(6.0, 14.0));
+
+    final rows = <Widget>[];
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      final Widget codeChild;
+      if (wrap) {
+        final Widget lineWidget = selectable
+            ? SelectableText(line, style: codeStyle)
+            : Text(line, softWrap: true, style: codeStyle);
+        codeChild = Expanded(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: lineHeight),
+            child: lineWidget,
+          ),
+        );
+      } else {
+        codeChild = Text(line, softWrap: false, maxLines: 1, style: codeStyle);
+      }
+      rows.add(
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: wrap ? MainAxisSize.max : MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: gutterWidth,
+              child: Text(
+                '${i + 1}',
+                textAlign: TextAlign.right,
+                softWrap: false,
+                maxLines: 1,
+                style: lineNumberStyle,
+              ),
+            ),
+            gap,
+            codeChild,
+          ],
+        ),
+      );
+    }
+
+    final column = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: wrap ? CrossAxisAlignment.stretch : CrossAxisAlignment.start,
+      children: rows,
+    );
+    if (wrap) {
+      return Padding(padding: padding, child: column);
+    }
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Padding(padding: padding, child: column),
+    );
+  }
+}
+
 /// Markdown 渲染器（基于 flutter_markdown_plus，原 flutter_markdown 的延续）。
 ///
 /// 支持标题、段落、粗体 / 斜体 / 删除线、无序 / 有序 / 任务列表、引用、链接、
 /// 表格、分隔线、行内代码与围栏代码块；样式跟随当前莱茵主题，可选中复制。
 /// 既用于助手消息，也可作为 Markdown 文档的通用视图。
 class HermesMarkdown extends StatelessWidget {
-  const HermesMarkdown(this.text, {super.key, this.style, this.selectable = true});
+  const HermesMarkdown(
+    this.text, {
+    super.key,
+    this.style,
+    this.selectable = true,
+    this.wrapCodeBlocks = false,
+    this.showCodeLineNumbers = false,
+  });
 
   final String text;
   final TextStyle? style;
   final bool selectable;
+
+  /// 围栏代码块是否自动换行（关闭时横向滚动，不撑破页面）。
+  final bool wrapCodeBlocks;
+
+  /// 围栏代码块左侧是否显示行号列（1, 2, 3…）。
+  final bool showCodeLineNumbers;
 
   @override
   Widget build(BuildContext context) {
@@ -94,10 +215,25 @@ class HermesMarkdown extends StatelessWidget {
       checkbox: base,
     );
 
+    final builders = <String, MarkdownElementBuilder>{};
+    if (wrapCodeBlocks || showCodeLineNumbers) {
+      builders['pre'] = _HermesCodeBlockBuilder(
+        codeStyle: codeBase,
+        lineNumberStyle: codeBase.copyWith(
+          color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
+        ),
+        wrap: wrapCodeBlocks,
+        showLineNumbers: showCodeLineNumbers,
+        selectable: selectable,
+        padding: const EdgeInsets.all(12),
+      );
+    }
+
     return MarkdownBody(
       data: text,
       selectable: selectable,
       styleSheet: styleSheet,
+      builders: builders,
       onTapLink: (label, href, title) {
         if (href == null || href.isEmpty) return;
         unawaited(Clipboard.setData(ClipboardData(text: href)));

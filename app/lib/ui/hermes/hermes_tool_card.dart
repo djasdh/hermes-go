@@ -2,6 +2,16 @@ import 'package:flutter/material.dart';
 
 import '../theme/theme.dart';
 
+/// 取预览文本：优先 [preview] 的非空值，否则回退 [detail]；取首行并压缩连续空白。
+String _toolCardPreview(String? preview, String? detail) {
+  final String? source = (preview != null && preview.trim().isNotEmpty) ? preview : detail;
+  if (source == null) return '';
+  final trimmed = source.trim();
+  if (trimmed.isEmpty) return '';
+  final firstLine = trimmed.split('\n').first.trim();
+  return firstLine.replaceAll(RegExp(r'\s+'), ' ');
+}
+
 /// 可折叠的工具调用卡片。
 ///
 /// - 卡片外层使用与聊天气泡一致的 [GlassSurface] 玻璃卡片；
@@ -18,6 +28,8 @@ class HermesToolCard extends StatefulWidget {
     this.initiallyExpanded = false,
     this.expanded,
     this.onExpandedChanged,
+    this.preview,
+    this.showPreview = true,
   });
 
   /// 工具名称。
@@ -40,6 +52,12 @@ class HermesToolCard extends StatefulWidget {
 
   /// 受控模式下用户点击 header 时回调目标状态。
   final ValueChanged<bool>? onExpandedChanged;
+
+  /// 折叠态单行预览；为空时回退到 [detail] 的首行。
+  final String? preview;
+
+  /// 折叠态是否在 header 中显示单行预览。
+  final bool showPreview;
 
   @override
   State<HermesToolCard> createState() => _HermesToolCardState();
@@ -70,6 +88,8 @@ class _HermesToolCardState extends State<HermesToolCard> {
     final hasDetail = detail != null && detail.trim().isNotEmpty;
     final expanded = widget.expanded ?? _expanded;
     final actionLabel = expanded ? '收起工具详情' : '展开工具详情';
+    final preview = widget.showPreview ? _toolCardPreview(widget.preview, detail) : '';
+    final showPreview = !expanded && preview.isNotEmpty;
 
     final IconData statusIcon;
     final Color statusColor;
@@ -108,39 +128,64 @@ class _HermesToolCardState extends State<HermesToolCard> {
                     constraints: const BoxConstraints(minHeight: 44),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                      child: Row(
-                        children: [
-                          Icon(statusIcon, size: 18, color: statusColor),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              widget.toolName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                height: 1.25,
-                                color: scheme.onSurface,
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final maxNameWidth = constraints.maxWidth.isFinite
+                              ? constraints.maxWidth * 0.45
+                              : 200.0;
+                          return Row(
+                            children: [
+                              Icon(statusIcon, size: 18, color: statusColor),
+                              const SizedBox(width: 8),
+                              ConstrainedBox(
+                                constraints: BoxConstraints(maxWidth: maxNameWidth),
+                                child: Text(
+                                  widget.toolName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.25,
+                                    color: scheme.onSurface,
+                                  ),
+                                ),
                               ),
-                            ),
-                          ),
-                          if (widget.running) ...[
-                            const SizedBox(width: 8),
-                            SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary),
-                            ),
-                          ],
-                          const SizedBox(width: 4),
-                          AnimatedRotation(
-                            turns: expanded ? 0.5 : 0,
-                            duration: const Duration(milliseconds: 180),
-                            curve: Curves.easeOutCubic,
-                            child: Icon(Icons.expand_more_rounded, size: 18, color: scheme.onSurfaceVariant),
-                          ),
-                        ],
+                              Expanded(
+                                child: showPreview
+                                    ? Padding(
+                                        padding: const EdgeInsets.only(left: 8),
+                                        child: Text(
+                                          preview,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            height: 1.25,
+                                            color: scheme.onSurfaceVariant.withValues(alpha: 0.78),
+                                          ),
+                                        ),
+                                      )
+                                    : const SizedBox.shrink(),
+                              ),
+                              if (widget.running) ...[
+                                const SizedBox(width: 8),
+                                SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary),
+                                ),
+                              ],
+                              const SizedBox(width: 4),
+                              AnimatedRotation(
+                                turns: expanded ? 0.5 : 0,
+                                duration: const Duration(milliseconds: 180),
+                                curve: Curves.easeOutCubic,
+                                child: Icon(Icons.expand_more_rounded, size: 18, color: scheme.onSurfaceVariant),
+                              ),
+                            ],
+                          );
+                        },
                       ),
                     ),
                   ),

@@ -71,6 +71,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
   Timer? _turnTimer;
   DateTime? _turnStartedAt;
   Duration _turnElapsed = Duration.zero;
+  final Map<int, _ReplyMeta> _replyMeta = <int, _ReplyMeta>{};
 
   final Map<String, bool> _expandedOverrides = <String, bool>{};
   ResourceRepository? _resources;
@@ -157,6 +158,9 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
         setState(() => _turnElapsed = DateTime.now().difference(started));
       });
     } else if (!running && _turnStartedAt != null) {
+      final started = _turnStartedAt!;
+      final duration = _turnElapsed > Duration.zero ? _turnElapsed : DateTime.now().difference(started);
+      _rememberReplyMeta(duration);
       _turnStartedAt = null;
       _turnTimer?.cancel();
       _turnTimer = null;
@@ -175,6 +179,27 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
       _composerFocus.requestFocus();
       setState(() {});
     });
+  }
+
+  void _rememberReplyMeta(Duration duration) {
+    HermesChatMessage? lastAssistant;
+    for (final message in _controller.messages.reversed) {
+      if (message.role == HermesChatRole.assistant && message.text.trim().isNotEmpty) {
+        lastAssistant = message;
+        break;
+      }
+    }
+    if (lastAssistant == null) return;
+    final model = _controller.currentModelLabel.trim();
+    final rate = _controller.tokensPerSecond;
+    _replyMeta[lastAssistant.id] = _ReplyMeta(
+      model: model.isEmpty ? null : model,
+      duration: duration,
+      tokensPerSecond: rate,
+    );
+    if (_replyMeta.length > 200) {
+      _replyMeta.remove(_replyMeta.keys.first);
+    }
   }
 
   void _scrollToEnd() {
@@ -454,6 +479,19 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     return ok;
   }
 
+  static String? _formatReplyMeta(_ReplyMeta? meta) {
+    if (meta == null) return null;
+    final parts = <String>[];
+    if (meta.model != null && meta.model!.isNotEmpty) parts.add(meta.model!);
+    final seconds = meta.duration.inMilliseconds / 1000;
+    parts.add('${seconds.toStringAsFixed(1)}s');
+    final rate = meta.tokensPerSecond;
+    if (rate != null && rate.isFinite && rate > 0) {
+      parts.add('${rate.toStringAsFixed(1)} tok/s');
+    }
+    return parts.join(' · ');
+  }
+
   void _copyMessage(HermesChatMessage message) {
     final text = message.text.trim();
     if (text.isEmpty) return;
@@ -624,7 +662,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final palette = PetPalette.resolve(context, ref.watch(accentProvider).id);
-    final collapseThinking = ref.watch(interfaceSettingsProvider.select((s) => s.thinkingCollapsedByDefault));
+    final uiSettings = ref.watch(interfaceSettingsProvider);
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: hermesSystemOverlay(theme.brightness),
       child: Scaffold(
@@ -675,7 +713,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                                   Expanded(
                                     child: Builder(
                                       builder: (context) {
-                                        final entries = _buildChatEntries(collapseThinking);
+                                        final entries = _buildChatEntries(uiSettings);
                                         return ListView.builder(
                                           controller: _scroll,
                                           padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
@@ -683,10 +721,11 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                                           itemBuilder: (context, index) {
                                             final entry = entries[index];
                                             return switch (entry) {
-                                              _SummaryEntry() => _summaryRow(context, entry),
+                                              _SummaryEntry() => _summaryRow(context, entry, uiSettings),
                                               _MessageEntry() => _message(
                                                 context,
                                                 entry.message,
+                                                settings: uiSettings,
                                                 overrideKey: entry.overrideKey,
                                                 defaultExpanded: entry.defaultExpanded,
                                               ),
@@ -806,7 +845,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                           padding: const EdgeInsets.fromLTRB(16, 2, 16, 4),
                           child: HermesPendingImagesStrip(controller: _controller),
                         ),
-                      if (_controller.turnRunning) _thinkingStrip(context),
+                      if (_controller.turnRunning) _thinkingStrip(context, uiSettings),
                       _composerArea(context, expanded: expanded, busy: busy),
                     ],
                   );
@@ -901,7 +940,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     );
   }
 
-  Widget _thinkingStrip(BuildContext context) {
+  Widget _thinkingStrip(BuildContext context, InterfaceSettings settings) {
     final scheme = Theme.of(context).colorScheme;
     final colors = AppColors.of(context);
     return Padding(
@@ -930,27 +969,29 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                 ),
               ),
               const Spacer(),
-              if (_formatTokensPerSecond(_controller.tokensPerSecond) case final tps?) ...[
+              if (settings.showThinkingRate)
+                if (_formatTokensPerSecond(_controller.tokensPerSecond) case final tps?) ...[
+                  Text(
+                    tps,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: scheme.primary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  if (settings.showThinkingTiming) const SizedBox(width: 10),
+                ],
+              if (settings.showThinkingTiming)
                 Text(
-                  tps,
+                  formatTurnElapsed(_turnElapsed),
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: 14,
                     fontWeight: FontWeight.w500,
-                    color: scheme.primary,
+                    color: colors.textTertiary,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
-                const SizedBox(width: 10),
-              ],
-              Text(
-                formatTurnElapsed(_turnElapsed),
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                  color: colors.textTertiary,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
             ],
           ),
         ),
@@ -1139,7 +1180,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     setState(() => _expandedOverrides[key] = value);
   }
 
-  List<_ChatEntry> _buildChatEntries(bool collapseThinking) {
+  List<_ChatEntry> _buildChatEntries(InterfaceSettings settings) {
     final messages = _controller.messages;
     final entries = <_ChatEntry>[];
     var i = 0;
@@ -1168,6 +1209,8 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
         if (isThought || isTool) processMessages.add(message);
       }
       final thoughtCount = thoughtMessages.length;
+      final collapseCompleted = settings.collapseProcessOnTurnComplete && !running;
+      final toolDefaultExpanded = settings.toolCardsExpandedByDefault && !collapseCompleted;
       final thoughtDefaults = <String, bool>{};
       for (var t = 0; t < thoughtMessages.length; t++) {
         final message = thoughtMessages[t];
@@ -1176,18 +1219,19 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
           ordinal: t + 1,
           count: thoughtCount,
           active: active,
-          collapseByDefault: collapseThinking,
+          collapseByDefault: settings.thinkingCollapsedByDefault || collapseCompleted,
+          batchSize: settings.autoCollapseThoughtBatch,
         );
       }
 
-      if (processMessages.isNotEmpty && !running) {
+      if (settings.showTurnSummary && processMessages.isNotEmpty && !running) {
         var anyExpanded = false;
         final overrideKeys = <String>[];
         for (final message in processMessages) {
           if (message.role == HermesChatRole.tool) {
             final key = _overrideKey('c', message);
             overrideKeys.add(key);
-            if (_expandedOverrides[key] ?? false) anyExpanded = true;
+            if (_expandedOverrides[key] ?? toolDefaultExpanded) anyExpanded = true;
           } else {
             final key = _overrideKey('t', message);
             overrideKeys.add(key);
@@ -1220,7 +1264,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
           final key = _overrideKey('t', message);
           entries.add(_MessageEntry(message, overrideKey: key, defaultExpanded: thoughtDefaults[key] ?? false));
         } else if (message.role == HermesChatRole.tool) {
-          entries.add(_MessageEntry(message, overrideKey: _overrideKey('c', message), defaultExpanded: false));
+          entries.add(_MessageEntry(message, overrideKey: _overrideKey('c', message), defaultExpanded: toolDefaultExpanded));
         } else {
           entries.add(_MessageEntry(message));
         }
@@ -1229,12 +1273,13 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     return entries;
   }
 
-  Widget _summaryRow(BuildContext context, _SummaryEntry entry) {
+  Widget _summaryRow(BuildContext context, _SummaryEntry entry, InterfaceSettings settings) {
     final scheme = Theme.of(context).colorScheme;
     final glyph = entry.expanded ? '−' : '+';
     final action = entry.expanded ? '折叠思考与工具调用' : '展开思考与工具调用';
+    final dense = settings.messageDensity == MessageDensity.compact;
     return Padding(
-      padding: const EdgeInsets.only(left: 4, right: 18, top: 8, bottom: 4),
+      padding: EdgeInsets.only(left: 4, right: 18, top: dense ? 4 : 8, bottom: dense ? 2 : 4),
       child: Align(
         alignment: Alignment.centerLeft,
         child: Semantics(
@@ -1273,11 +1318,19 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     );
   }
 
-  Widget _message(BuildContext context, HermesChatMessage message, {String? overrideKey, bool defaultExpanded = false}) {
+  Widget _message(
+    BuildContext context,
+    HermesChatMessage message, {
+    required InterfaceSettings settings,
+    String? overrideKey,
+    bool defaultExpanded = false,
+  }) {
     final scheme = Theme.of(context).colorScheme;
     final surfaces = AppSurfaces.of(context);
     final colors = AppColors.of(context);
     final locale = Localizations.localeOf(context);
+    final textScale = settings.messageTextScale.factor;
+    final dense = settings.messageDensity == MessageDensity.compact;
     switch (message.role) {
       case HermesChatRole.user:
         final hasText = message.text.trim().isNotEmpty;
@@ -1288,7 +1341,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Container(
-                margin: const EdgeInsets.only(top: 10, left: 44),
+                margin: EdgeInsets.only(top: dense ? 6 : 10, left: 44),
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                 decoration: BoxDecoration(color: surfaces.userBubble, borderRadius: BorderRadius.circular(22)),
                 child: Column(
@@ -1314,12 +1367,12 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                     if (hasText)
                       SelectableText(
                         message.text,
-                        style: TextStyle(fontSize: 16.5, height: 1.4, color: surfaces.onUserBubble),
+                        style: TextStyle(fontSize: 16.5 * textScale, height: 1.4, color: surfaces.onUserBubble),
                       ),
                   ],
                 ),
               ),
-              if (hasText)
+              if (hasText && settings.showMessageMeta)
                 Padding(
                   padding: const EdgeInsets.only(top: 7, right: 2),
                   child: Row(
@@ -1352,28 +1405,35 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
             message.text.isEmpty &&
             _controller.messages.isNotEmpty &&
             identical(message, _controller.messages.last);
+        final footer = settings.showReplyFooter ? _formatReplyMeta(_replyMeta[message.id]) : null;
         return Padding(
-          padding: const EdgeInsets.only(top: 14, right: 18, left: 2),
+          padding: EdgeInsets.only(top: dense ? 8 : 14, right: 18, left: 2),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
               if (hasReasoning)
                 Padding(
-                  padding: EdgeInsets.only(bottom: message.text.isNotEmpty ? 10 : 0),
+                  padding: EdgeInsets.only(bottom: message.text.isNotEmpty ? (dense ? 6 : 10) : 0),
                   child: HermesThinkingPanel(
                     key: ValueKey('thinking-${message.id}'),
                     text: message.reasoning,
                     active: activeReasoning,
-                    elapsed: activeReasoning ? _turnElapsed : null,
-                    tokensPerSecond: activeReasoning ? _controller.tokensPerSecond : null,
+                    elapsed: activeReasoning && settings.showThinkingTiming ? _turnElapsed : null,
+                    tokensPerSecond: activeReasoning && settings.showThinkingRate ? _controller.tokensPerSecond : null,
                     initiallyExpanded: defaultExpanded,
+                    showPreview: settings.showCollapsedPreview,
                     expanded: overrideKey == null ? null : (_expandedOverrides[overrideKey] ?? defaultExpanded),
                     onExpandedChanged: overrideKey == null ? null : (value) => _setExpandedOverride(overrideKey, value),
                   ),
                 ),
               if (message.text.isNotEmpty)
-                HermesRichMessage(message.text, style: TextStyle(fontSize: 15.5, height: 1.6, color: scheme.onSurface))
+                HermesRichMessage(
+                  message.text,
+                  style: TextStyle(fontSize: 15.5 * textScale, height: 1.6, color: scheme.onSurface),
+                  wrapCodeBlocks: settings.codeBlockWrap,
+                  showCodeLineNumbers: settings.showCodeLineNumbers,
+                )
               else if (!message.interrupted && !hasReasoning)
                 Row(
                   mainAxisSize: MainAxisSize.min,
@@ -1392,18 +1452,33 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                   padding: const EdgeInsets.only(top: 4),
                   child: Text('已中断', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
                 ),
+              if (footer != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    footer,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      height: 1.3,
+                      color: colors.textTertiary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
             ],
           ),
         );
       case HermesChatRole.tool:
         return Padding(
-          padding: const EdgeInsets.only(left: 2, right: 18, top: 8, bottom: 2),
+          padding: EdgeInsets.only(left: 2, right: 18, top: dense ? 4 : 8, bottom: dense ? 0 : 2),
           child: HermesToolCard(
             key: ValueKey('tool-${message.id}'),
             toolName: message.toolName ?? 'tool',
             detail: message.detail,
+            preview: message.toolPreview,
             running: message.running,
             failed: message.failed,
+            showPreview: settings.showCollapsedPreview,
             expanded: overrideKey == null ? null : (_expandedOverrides[overrideKey] ?? defaultExpanded),
             onExpandedChanged: overrideKey == null ? null : (value) => _setExpandedOverride(overrideKey, value),
           ),
@@ -1473,6 +1548,14 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
       ),
     );
   }
+}
+
+class _ReplyMeta {
+  const _ReplyMeta({required this.model, required this.duration, required this.tokensPerSecond});
+
+  final String? model;
+  final Duration duration;
+  final double? tokensPerSecond;
 }
 
 sealed class _ChatEntry {

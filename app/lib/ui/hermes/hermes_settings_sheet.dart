@@ -131,46 +131,298 @@ class _InterfacePanel extends StatelessWidget {
     return Consumer(
       builder: (context, ref, _) {
         final settings = ref.watch(interfaceSettingsProvider);
+        final notifier = ref.read(interfaceSettingsProvider.notifier);
         return ListView(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 18),
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 22),
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-              child: Text(
-                '对话界面',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.onSurfaceVariant, letterSpacing: 0.4),
-              ),
-            ),
-            Container(
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: scheme.outlineVariant),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: SwitchListTile(
-                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-                title: const Text('思考框默认隐藏', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
-                subtitle: Text(
-                  '开启后 Thought 面板默认折叠，点击标题可展开',
-                  style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            _sectionTitle(context, '对话界面'),
+            _sectionCard(
+              context,
+              children: [
+                _switchTile(
+                  context,
+                  key: const ValueKey('ui_thinking_collapsed_by_default'),
+                  title: '思考框默认隐藏',
+                  subtitle: '开启后 Thought 面板默认折叠，点击标题可展开',
+                  value: settings.thinkingCollapsedByDefault,
+                  onChanged: (value) => unawaited(notifier.update(thinkingCollapsedByDefault: value)),
                 ),
-                value: settings.thinkingCollapsedByDefault,
-                onChanged: (value) => unawaited(
-                  ref.read(interfaceSettingsProvider.notifier).setThinkingCollapsedByDefault(value),
+                const Divider(height: 1),
+                _switchTile(
+                  context,
+                  key: const ValueKey('ui_tool_cards_expanded_by_default'),
+                  title: '工具卡片默认展开',
+                  subtitle: '折叠时可点击卡片标题展开详情',
+                  value: settings.toolCardsExpandedByDefault,
+                  onChanged: (value) => unawaited(notifier.update(toolCardsExpandedByDefault: value)),
                 ),
-              ),
+                const Divider(height: 1),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('自动折叠思考', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 2),
+                      Text(
+                        '每累计若干轮思考后自动折叠之前批次',
+                        style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (final batch in InterfaceSettings.autoCollapseThoughtBatchOptions)
+                            ChoiceChip(
+                              key: ValueKey('ui_auto_collapse_batch_$batch'),
+                              label: Text(batch == 0 ? '关闭' : '$batch 轮'),
+                              selected: settings.autoCollapseThoughtBatch == batch,
+                              onSelected: (_) => unawaited(notifier.update(autoCollapseThoughtBatch: batch)),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1),
+                _switchTile(
+                  context,
+                  key: const ValueKey('ui_show_thinking_timing'),
+                  title: '显示思考计时',
+                  subtitle: 'Thinking 条与 Thought 标题栏的 0:04',
+                  value: settings.showThinkingTiming,
+                  onChanged: (value) => unawaited(notifier.update(showThinkingTiming: value)),
+                ),
+                const Divider(height: 1),
+                _switchTile(
+                  context,
+                  key: const ValueKey('ui_show_thinking_rate'),
+                  title: '显示思考速度',
+                  subtitle: '显示平均 tok/s',
+                  value: settings.showThinkingRate,
+                  onChanged: (value) => unawaited(notifier.update(showThinkingRate: value)),
+                ),
+                const Divider(height: 1),
+                _switchTile(
+                  context,
+                  key: const ValueKey('ui_collapse_process_on_turn_complete'),
+                  title: '完成回合后折叠过程',
+                  subtitle: '回答结束后自动折叠该回合 Thought 与工具卡片',
+                  value: settings.collapseProcessOnTurnComplete,
+                  onChanged: (value) => unawaited(notifier.update(collapseProcessOnTurnComplete: value)),
+                ),
+                const Divider(height: 1),
+                _switchTile(
+                  context,
+                  key: const ValueKey('ui_show_turn_summary'),
+                  title: '显示回合汇总行',
+                  subtitle: '+ N tools, M thoughts 一键折叠行',
+                  value: settings.showTurnSummary,
+                  onChanged: (value) => unawaited(notifier.update(showTurnSummary: value)),
+                ),
+                const Divider(height: 1),
+                _switchTile(
+                  context,
+                  key: const ValueKey('ui_show_collapsed_preview'),
+                  title: '折叠时显示预览',
+                  subtitle: '折叠的思考/工具卡片显示单行内容预览',
+                  value: settings.showCollapsedPreview,
+                  onChanged: (value) => unawaited(notifier.update(showCollapsedPreview: value)),
+                ),
+              ],
             ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(4, 12, 4, 0),
-              child: Text(
-                '更多界面设置后续会陆续加入。',
-                style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+            const SizedBox(height: 16),
+            _sectionTitle(context, '消息排版'),
+            _sectionCard(
+              context,
+              children: [
+                _choiceTile(
+                  context,
+                  title: '消息字号',
+                  subtitle: '调整消息正文的文字大小',
+                  child: SegmentedButton<MessageTextScale>(
+                    showSelectedIcon: false,
+                    style: const ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    segments: [
+                      for (final scale in MessageTextScale.values)
+                        ButtonSegment<MessageTextScale>(
+                          value: scale,
+                          label: Text(scale.label),
+                        ),
+                    ],
+                    selected: {settings.messageTextScale},
+                    onSelectionChanged: (selection) {
+                      if (selection.isEmpty) return;
+                      unawaited(notifier.update(messageTextScale: selection.first));
+                    },
+                  ),
+                ),
+                const Divider(height: 1),
+                _choiceTile(
+                  context,
+                  title: '消息密度',
+                  subtitle: '调整消息之间的间距',
+                  child: SegmentedButton<MessageDensity>(
+                    showSelectedIcon: false,
+                    style: const ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    segments: [
+                      for (final density in MessageDensity.values)
+                        ButtonSegment<MessageDensity>(
+                          value: density,
+                          label: Text(density.label),
+                        ),
+                    ],
+                    selected: {settings.messageDensity},
+                    onSelectionChanged: (selection) {
+                      if (selection.isEmpty) return;
+                      unawaited(notifier.update(messageDensity: selection.first));
+                    },
+                  ),
+                ),
+                const Divider(height: 1),
+                _switchTile(
+                  context,
+                  key: const ValueKey('ui_show_message_meta'),
+                  title: '显示时间戳与复制按钮',
+                  value: settings.showMessageMeta,
+                  onChanged: (value) => unawaited(notifier.update(showMessageMeta: value)),
+                ),
+                const Divider(height: 1),
+                _switchTile(
+                  context,
+                  key: const ValueKey('ui_code_block_wrap'),
+                  title: '代码块自动换行',
+                  value: settings.codeBlockWrap,
+                  onChanged: (value) => unawaited(notifier.update(codeBlockWrap: value)),
+                ),
+                const Divider(height: 1),
+                _switchTile(
+                  context,
+                  key: const ValueKey('ui_show_code_line_numbers'),
+                  title: '代码块显示行号',
+                  value: settings.showCodeLineNumbers,
+                  onChanged: (value) => unawaited(notifier.update(showCodeLineNumbers: value)),
+                ),
+                const Divider(height: 1),
+                _switchTile(
+                  context,
+                  key: const ValueKey('ui_show_reply_footer'),
+                  title: '回复底部显示模型与耗时',
+                  subtitle: '在回答下方显示模型、耗时与平均 tok/s',
+                  value: settings.showReplyFooter,
+                  onChanged: (value) => unawaited(notifier.update(showReplyFooter: value)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            _sectionTitle(context, '启动行为'),
+            _sectionCard(
+              context,
+              children: [
+                _switchTile(
+                  context,
+                  key: const ValueKey('ui_auto_start_local_runtime'),
+                  title: '启动应用时自动启动本机 Hermes',
+                  subtitle: '仅本机模式生效，服务器模式不会自动启动',
+                  value: settings.autoStartLocalRuntime,
+                  onChanged: (value) => unawaited(notifier.update(autoStartLocalRuntime: value)),
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            Center(
+              child: OutlinedButton.icon(
+                key: const ValueKey('ui_reset_defaults'),
+                onPressed: () => unawaited(_resetDefaults(context, ref)),
+                icon: const Icon(Icons.restart_alt, size: 18),
+                label: const Text('恢复默认设置'),
               ),
             ),
           ],
         );
       },
+    );
+  }
+
+  Future<void> _resetDefaults(BuildContext context, WidgetRef ref) async {
+    await ref.read(interfaceSettingsProvider.notifier).resetDefaults();
+    if (!context.mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(content: Text('已恢复默认界面设置')),
+    );
+  }
+
+  Widget _sectionTitle(BuildContext context, String title) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+      child: Text(
+        title,
+        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.onSurfaceVariant, letterSpacing: 0.4),
+      ),
+    );
+  }
+
+  Widget _sectionCard(BuildContext context, {required List<Widget> children}) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: scheme.outlineVariant),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(children: children),
+    );
+  }
+
+  Widget _switchTile(
+    BuildContext context, {
+    Key? key,
+    required String title,
+    String? subtitle,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return SwitchListTile(
+      key: key,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+      title: Text(title, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+      subtitle: subtitle == null
+          ? null
+          : Text(subtitle, style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+      value: value,
+      onChanged: onChanged,
+    );
+  }
+
+  Widget _choiceTile(
+    BuildContext context, {
+    required String title,
+    required String subtitle,
+    required Widget child,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 2),
+          Text(subtitle, style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+          const SizedBox(height: 10),
+          child,
+        ],
+      ),
     );
   }
 }

@@ -20,6 +20,7 @@ class HermesChatMessage {
     this.toolId,
     this.toolName,
     this.detail,
+    this.toolPreview,
     this.running = false,
     this.progress,
     this.label,
@@ -43,6 +44,9 @@ class HermesChatMessage {
   final String? toolId;
   final String? toolName;
   String? detail;
+
+  /// 工具调用折叠态显示的单行预览（优先命令/参数，其次详情）。
+  String? toolPreview;
   bool running;
   bool failed;
   int? progress;
@@ -459,7 +463,11 @@ class HermesChatController extends ChangeNotifier {
     return text;
   }
 
-  Future<void> initialize() async {
+  Future<void>? _initializeFuture;
+
+  Future<void> initialize() => _initializeFuture ??= _initialize();
+
+  Future<void> _initialize() async {
     if (_initialized) return;
     _initialized = true;
     _subscription ??= _client.events.listen(
@@ -3265,12 +3273,47 @@ class HermesChatController extends ChangeNotifier {
       final decoded = _decodeResult(result);
       if (decoded is Map && decoded['success'] == false) failed = true;
     }
+    String? toolPreview;
+    if (args is Map) {
+      for (final field in const [
+        'command',
+        'cmd',
+        'preview',
+        'context',
+        'path',
+        'file_path',
+        'query',
+        'pattern',
+        'url',
+        'code',
+        'prompt',
+        'text',
+        'args_text',
+      ]) {
+        final value = args[field];
+        if (value is String && value.trim().isNotEmpty) {
+          toolPreview = value.trim();
+          break;
+        }
+      }
+      toolPreview ??= _pretty(args);
+    } else if (args != null) {
+      toolPreview = _pretty(args);
+    }
+    if (toolPreview != null) {
+      toolPreview = toolPreview.replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (toolPreview.isEmpty) toolPreview = null;
+      if (toolPreview != null && toolPreview.length > 240) {
+        toolPreview = '${toolPreview.substring(0, 240)}…';
+      }
+    }
     return HermesChatMessage(
       id: _stableId(_desktopMessageIds, key),
       role: HermesChatRole.tool,
       toolId: toolId,
       toolName: name,
       detail: detail,
+      toolPreview: toolPreview,
       running: running,
       failed: failed,
     );

@@ -474,6 +474,7 @@ void main() {
     expect(controller.messages[1].reasoning, '内部思考');
     final completedTool = controller.messages[2];
     expect(completedTool.toolName, 'terminal');
+    expect(completedTool.toolPreview, 'ls');
     expect(completedTool.toolId, 'tc-1');
     expect(completedTool.running, isFalse);
     expect(completedTool.detail, 'ok');

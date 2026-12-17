@@ -193,10 +193,19 @@ List<HermesRichSegment> parseHermesRichSegments(String source) {
 /// 助手消息的富渲染：普通文本走 [HermesMarkdown]，遇到 `hermes-canvas`
 /// 代码块时在消息流内联渲染为可交互画布卡片。
 class HermesRichMessage extends StatelessWidget {
-  const HermesRichMessage(this.text, {super.key, this.style, this.canvasBuilder});
+  const HermesRichMessage(
+    this.text, {
+    super.key,
+    this.style,
+    this.canvasBuilder,
+    this.wrapCodeBlocks = false,
+    this.showCodeLineNumbers = false,
+  });
 
   final String text;
   final TextStyle? style;
+  final bool wrapCodeBlocks;
+  final bool showCodeLineNumbers;
 
   /// 便于测试或定制画布注入；为空时使用 [HermesCanvasBlock]。
   final Widget Function(BuildContext context, HermesCanvasSegment segment)? canvasBuilder;
@@ -204,10 +213,24 @@ class HermesRichMessage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final segments = parseHermesRichSegments(text);
-    if (segments.isEmpty) return HermesMarkdown(text, style: style);
+    if (segments.isEmpty) {
+      return HermesMarkdown(
+        text,
+        style: style,
+        wrapCodeBlocks: wrapCodeBlocks,
+        showCodeLineNumbers: showCodeLineNumbers,
+      );
+    }
     if (segments.length == 1) {
       final only = segments.first;
-      if (only is HermesMarkdownSegment) return HermesMarkdown(text, style: style);
+      if (only is HermesMarkdownSegment) {
+        return HermesMarkdown(
+          text,
+          style: style,
+          wrapCodeBlocks: wrapCodeBlocks,
+          showCodeLineNumbers: showCodeLineNumbers,
+        );
+      }
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -224,7 +247,12 @@ class HermesRichMessage extends StatelessWidget {
 
   Widget _buildSegment(BuildContext context, HermesRichSegment segment) {
     return switch (segment) {
-      HermesMarkdownSegment(:final text) => HermesMarkdown(text, style: style),
+      HermesMarkdownSegment(:final text) => HermesMarkdown(
+        text,
+        style: style,
+        wrapCodeBlocks: wrapCodeBlocks,
+        showCodeLineNumbers: showCodeLineNumbers,
+      ),
       final HermesCanvasSegment canvas =>
         canvasBuilder?.call(context, canvas) ?? HermesCanvasBlock(html: canvas.html, title: canvas.title),
       HermesPendingCanvasSegment() => const _PendingCanvasCard(),
