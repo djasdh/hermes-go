@@ -1,6 +1,7 @@
 package io.github.djasdh.hermes_go.runtime
 
 import android.util.Log
+import io.github.djasdh.hermes_go.hermes.fields
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
@@ -62,6 +63,8 @@ class HermesRuntimePlugin :
                     onFailure = { error -> result.error("RUNTIME_SWITCH_FAILED", error.message, null) },
                 )
             }
+            "respondInteraction" -> controller.notifications.answer(call.arguments.fields()) { result.success(it) }
+            "pendingInteraction" -> result.success(controller.notifications.promptEvent(call.arguments as? String ?: ""))
             "start" -> {
                 HermesRuntimeService.start(appContext)
                 result.success(true)
@@ -119,6 +122,7 @@ class HermesRuntimePlugin :
         sink = events
         controller.addSink(eventSink)
         events.success(mapOf("type" to "status", "status" to controller.statusMap()))
+        controller.consumeFocus()?.let(events::success)
     }
 
     override fun onCancel(arguments: Any?) {

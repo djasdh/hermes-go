@@ -147,6 +147,7 @@ flutter {
 }
 
 dependencies {
+    implementation("androidx.core:core:1.17.0") // Apache-2.0，Android 16 实时活动通知
     // Bundled Chinese OCR. SDK statistics disclosed separately; initialization is opt-in per use.
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     // Local Hermes runtime archive: XZ rootfs + POSIX tar extraction.

@@ -1,14 +1,36 @@
 # Hermes Go Headless Runtime Host
 
-JSON Lines stdio host that wraps the **official Hermes `GatewayClient`**
-(`@hermes/shared`, vendored in `third_party/hermes-shared`) so Kotlin/Flutter
-can drive Hermes Agent without reimplementing the WebSocket JSON-RPC protocol.
+`HeadlessRuntimeHost` 通过 JSON Lines 标准输入输出为 Kotlin 和 Flutter 提供 Hermes 接口。
+宿主复用官方 `@hermes/shared` 的 `GatewayClient`、协议转换和重连逻辑，并在同一条连接上运行
+`DesktopCore`，复用 `apps/desktop` 中可在 Node.js 独立运行的模块。
+宿主可在桌面环境或 Android PRoot 中运行，无需 Electron、Chromium、React、浏览器全局对象或渲染层状态库。
 
-The host is the runtime boundary between Flutter and Hermes. It reuses the
-Node-safe upstream `@hermes/shared` gateway/canonical/reconnect code directly;
-Electron, Chromium, React, browser globals and renderer stores are deliberately
-not loaded. It can run standalone on a desktop against a Hermes Gateway and is
-ready to be started inside the PRoot runtime alongside Hermes.
+## 无界面 Desktop 核心
+
+`desktop.request` 在同一条 canonical 连接上使用官方 `CanonicalDesktopProtocol`。参数外壳和 `gateway.request` 一致；后者保留原 RPC 形状，已有 Android 调用发出的创建与恢复快照也会同步到 Desktop 核心。以下示例中的 `s` 替换为恢复或创建返回的 `session_id`：
+
+```jsonl
+{"type":"call","id":"1","method":"desktop.request","params":{"method":"session.resume","params":{"session_id":"s"}}}
+{"type":"call","id":"2","method":"desktop.request","params":{"method":"session.title","params":{"session_id":"s","title":"新标题"}}}
+```
+
+等前一条结果返回再发下一条。`session.title` 由 Desktop 转成带版本和请求 ID 的 `session.mutate`；若指定 `profile`，所有后续调用都应携带同一个值。`prompt.submit` 的 `submission_id` 由 shared 转为 `input_id`，与 Gateway 分配的 `admission_id` 区分。已有明确 wire 参数的请求继续走 `gateway.request`。
+
+- `gateway.event`：消息、工具及生命周期共用官方执行归属检查和流式分片去重。重叠片段仅发布新文本并修正 UTF-16 起点。每个连接缓存至多 256 组 Profile/会话的流式状态。
+- `session.resume` / `session.activate`：有明确会话 ID 时，按连接、Profile、会话和调用模式归并兼容的恢复请求。恢复期间每个键最多暂存 1024 帧或 1 MiB；先写出结果再发布未被快照覆盖的帧。失败释放暂存帧，过期快照返回 `STALE_SNAPSHOT`。断线清空连接状态，需要重新恢复。
+- 快照 `prompts` 和实时 `approval.request`、`clarify.request` 对应 canonical 交互，用 `desktop.request` 的 `approval.respond` / `clarify.respond`；真正的 `gateway.server_request` 仍用 `gateway.respond` 及传输层 `requestId`。Desktop 投影的 `open_requests` 还包含合成交互，不能将这些 ID 当作传输层请求回复。
+- `npm test` 构建 `bridge.cjs` 并校验[官方样本](../third_party/hermes-desktop/NOTICE.md)，再测试 WebSocket 和 JSON Lines 子进程。打包 Android 运行时前需重建 Bridge，见 [runtime/hermes](../runtime/hermes/README.md)。
+
+### 复用范围审计
+
+对锁定提交 `446e305f` 执行 `node scripts/audit-desktop.mjs /path/to/hermes-agent/apps/desktop/src --graph`。输出含文件级运行时依赖、外部包、动态导入及浏览器/JSX 标记。省略 `--graph` 只列候选和统计：
+
+| 目录 | TS/TSX 模块 | 直接命中 | 仅传递命中 | 复用候选 |
+| --- | ---: | ---: | ---: | ---: |
+| `store` | 345 | 258 | 66 | 21 |
+| `lib` | 377 | 144 | 59 | 174 |
+
+分析排除测试、声明、类型导入；把 `node:` 和同版 `@hermes/shared` 视为可用。标记是保守的静态筛选，不能证明模块可独立执行。比如 `store/session.ts` 依赖 `nanostores`、窗口与浏览器存储；`single-flight-resume.ts` 间接引入 `api/client.ts`，通过显式连接参数移除该依赖。当前复用会话协议、恢复合并、执行归属与分片算法；完整历史缓存、持久化和 UI 仍由宿主或后续模块承担。
 
 ## Layout
 
@@ -18,6 +40,9 @@ bridge/
 │   ├── main.ts       stdin/stdout entry, stderr diagnostics, bridge.ready
 │   ├── bridge.ts     HeadlessRuntimeHost implementation (legacy export retained)
 │   ├── headless-runtime.ts canonical headless host entrypoint
+│   ├── desktop-core.ts     连接级事件路由、恢复屏障和快照同步
+│   ├── desktop-session.ts  官方 Desktop 协议适配和并发恢复合并
+│   ├── desktop-stream.ts   执行归属、回放水位和流式分片去重
 │   ├── gateway-attach.ts canonical attach seam
 │   ├── attach.ts     attach grants: LocalCliAttachProvider + DirectAttachProvider
 │   ├── runtime-manifest.ts runtime provenance and capabilities
@@ -39,7 +64,7 @@ HERMES_HOME=/home/hermes/.hermes node /opt/hermes-go/bridge/bridge.cjs
 
 The host exposes `runtime.describe` for diagnostics and runtime selection. Its
 response includes the Hermes source commit, vendored shared-client commit,
-Node version, and the exact Node-safe capabilities loaded by the bundle.
+Node version, and the capabilities declared in the host manifest.
 
 ## Build & test
 
@@ -83,11 +108,13 @@ All inbound calls use `{"type":"call","id":<string|number>,"method":"...","param
 
 | method | params | result |
 | --- | --- | --- |
-| `ping` | — | `{pong:true, protocolVersion:1, state, version}` |
-| `status` | — | `{state, connected, canonical, profileId, instanceId, pendingServerRequests, mode}` |
+| `ping` | — | `{pong:true, protocolVersion:1, state, version, runtime}` |
+| `status` | — | `{state, connected, canonical, profileId, instanceId, pendingServerRequests, mode, runtime, runtimeVersion}` |
+| `runtime.describe` | — | 宿主清单及当前 Node 进程信息 |
 | `connect` | see below | `{connected:true, state:"connected", canonical, profileId?, instanceId?}` |
 | `disconnect` | — | `{state:"disconnected"}` |
 | `gateway.request` | `{method:string, params?:object, timeoutMs?:number}` | official GatewayClient result (canonical translation applied) |
+| `desktop.request` | `{method:string, params?:object, timeoutMs?:number}` | 通过官方 `CanonicalDesktopProtocol` 转换的结果 |
 | `gateway.respond` | `{requestId:string, result?:object}` or `{requestId:string, error:{code?:number, message:string}}` | `{delivered:true}` |
 | `logs` | `{limit?:number}` | `{lines:string[]}` (tail of GatewayClient diagnostics) |
 

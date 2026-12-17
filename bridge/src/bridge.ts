@@ -1,4 +1,5 @@
 import { GatewayClient } from './official.ts'
+import { DesktopCore } from './desktop-core.ts'
 import type {
   AnyGatewayEvent,
   GatewayClientOptions,
@@ -183,6 +184,7 @@ export class HeadlessRuntimeHost {
 
   private state: BridgeConnectionState = 'idle'
   private client: GatewayClient | null = null
+  private desktop: DesktopCore | null = null
   private connectParams: ConnectParams | null = null
   private attachMeta: { profileId?: string; instanceId?: string } = {}
   private pendingServerRequests = new Map<string, ServerRequest>()
@@ -232,15 +234,18 @@ export class HeadlessRuntimeHost {
       return
     }
 
+    const afterReply: Array<() => void> = []
     try {
-      const result = await this.dispatch(parsed.method, parsed.params)
+      const result = await this.dispatch(parsed.method, parsed.params, afterReply)
       this.write({ type: 'result', id: parsed.id, result: result ?? null })
     } catch (error) {
       this.write({ type: 'error', id: parsed.id, error: toBridgeErrorPayload(error) })
+    } finally {
+      for (const release of afterReply) release()
     }
   }
 
-  private async dispatch(method: string, rawParams: unknown): Promise<unknown> {
+  private async dispatch(method: string, rawParams: unknown, afterReply: Array<() => void>): Promise<unknown> {
     const params = rawParams === undefined ? {} : rawParams
     if (!isRecord(params)) {
       throw new BridgeError('INVALID_PARAMS', 'params must be a JSON object')
@@ -264,7 +269,8 @@ export class HeadlessRuntimeHost {
       case 'disconnect':
         return this.disconnect()
       case 'gateway.request':
-        return this.gatewayRequest(params)
+      case 'desktop.request':
+        return this.gatewayRequest(params, method === 'desktop.request', afterReply)
       case 'gateway.respond':
         return this.gatewayRespond(params)
       case 'logs':
@@ -287,6 +293,10 @@ export class HeadlessRuntimeHost {
   }
 
   private setState(state: BridgeConnectionState, detail: Record<string, unknown> = {}): void {
+    if (state !== 'connected') {
+      this.desktop?.close()
+      this.desktop = null
+    }
     if (state !== this.state) this.log(`state ${this.state} -> ${state}`)
     this.state = state
     this.emitEvent('connection.state', { state, ...detail })
@@ -474,6 +484,9 @@ export class HeadlessRuntimeHost {
     const payloadRecord = isRecord(payload) ? payload : {}
 
     if (type === 'gateway.ready') {
+      if (client.isCanonical && !this.desktop) {
+        this.desktop = new DesktopCore(client, data => this.emitEvent('gateway.event', data))
+      }
       const info = {
         canonical: client.isCanonical,
         profileId: this.attachMeta.profileId,
@@ -491,7 +504,8 @@ export class HeadlessRuntimeHost {
       return
     }
 
-    this.emitEvent('gateway.event', event)
+    if (this.desktop && isRecord(event)) this.desktop.event(event)
+    else this.emitEvent('gateway.event', event)
 
     if (type === 'gateway.reconnecting') {
       this.setState('reconnecting', {
@@ -564,7 +578,7 @@ export class HeadlessRuntimeHost {
 
   // ------------------------------------------------------------------ gateway
 
-  private async gatewayRequest(raw: Record<string, unknown>): Promise<unknown> {
+  private async gatewayRequest(raw: Record<string, unknown>, desktop: boolean, afterReply: Array<() => void>): Promise<unknown> {
     const method = raw.method
     if (typeof method !== 'string' || method.trim().length === 0) {
       throw new BridgeError('INVALID_PARAMS', 'gateway.request requires a non-empty method')
@@ -583,6 +597,8 @@ export class HeadlessRuntimeHost {
     }
 
     try {
+      if (this.desktop) return await this.desktop.request(method, params, timeoutMs, desktop, afterReply)
+      if (desktop) throw new BridgeError('NOT_CONNECTED', 'Desktop 请求需要已就绪的 canonical 连接')
       return await client.request(method, params, timeoutMs)
     } catch (error) {
       if (error instanceof BridgeError) throw error
@@ -640,6 +656,8 @@ export class HeadlessRuntimeHost {
 
   async shutdown(): Promise<void> {
     if (this.shuttingDown) return
+    this.desktop?.close()
+    this.desktop = null
     this.shuttingDown = true
     this.intentionalDisconnect = true
 

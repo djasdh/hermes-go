@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,7 +15,8 @@ import 'hermes_queued_prompts.dart';
 import 'hermes_settings_sheet.dart';
 
 class HermesChatPage extends StatefulWidget {
-  const HermesChatPage({super.key});
+  const HermesChatPage({super.key, this.onFocus});
+  final VoidCallback? onFocus;
 
   @override
   State<HermesChatPage> createState() => _HermesChatPageState();
@@ -30,7 +32,7 @@ class _HermesChatPageState extends State<HermesChatPage> {
   @override
   void initState() {
     super.initState();
-    _controller = HermesChatController();
+    _controller = HermesChatController(onFocus: () => widget.onFocus?.call());
     _controller.addListener(_onControllerChanged);
     unawaited(_controller.initialize());
   }
@@ -202,6 +204,11 @@ class _HermesChatPageState extends State<HermesChatPage> {
                           ),
                         ],
                       ),
+                    ),
+                    IconButton(
+                      tooltip: '通知与实时活动设置',
+                      onPressed: () => _imageChannel.invokeMethod<void>('notificationSettings'),
+                      icon: const Icon(Icons.notifications_outlined),
                     ),
                     IconButton(
                       tooltip: '历史会话',
@@ -660,6 +667,92 @@ class _HermesChatPageState extends State<HermesChatPage> {
   }
 }
 
+class _Questions extends StatefulWidget {
+  const _Questions({required this.prompt, required this.controller});
+  final HermesPendingPrompt prompt;
+  final HermesChatController controller;
+
+  @override
+  State<_Questions> createState() => _QuestionsState();
+}
+
+class _QuestionsState extends State<_Questions> {
+  late final answers = <String, String>{
+    for (final e in widget.prompt.answers.entries)
+      if (e.key is String && e.value is String) e.key as String: e.value as String,
+  };
+
+  Widget _question(Map<Object?, Object?> question) {
+    final id = question['qid'] as String;
+    final choices = question['choices'];
+    final multi = question['multi_select'] == true;
+    final selected = <String>{};
+    if (multi && answers[id] != null) {
+      try {
+        final values = jsonDecode(answers[id]!);
+        if (values is List) selected.addAll(values.whereType<String>());
+      } on FormatException {
+        selected.add(answers[id]!);
+      }
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (question['question'] is String) Text(question['question'] as String),
+        if (choices is List && choices.isNotEmpty)
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final choice in choices.whereType<String>())
+                FilterChip(
+                  label: Text(choice),
+                  selected: multi ? selected.contains(choice) : answers[id] == choice,
+                  onSelected: (value) => setState(() {
+                    if (multi) {
+                      value ? selected.add(choice) : selected.remove(choice);
+                      answers[id] = selected.isEmpty ? '' : jsonEncode(selected.toList());
+                    } else {
+                      answers[id] = value ? choice : '';
+                    }
+                  }),
+                ),
+            ],
+          )
+        else
+          TextFormField(
+            initialValue: answers[id],
+            maxLines: 4,
+            minLines: 1,
+            decoration: const InputDecoration(hintText: '输入回答'),
+            onChanged: (value) => setState(() => answers[id] = value.trim()),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final questions = widget.prompt.questions;
+    final ready = questions.every((q) => answers[q['qid']]?.isNotEmpty == true);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final question in questions) _question(question),
+        FilledButton(
+          onPressed: !ready
+              ? null
+              : () => widget.controller.respondToPrompt(
+                  widget.prompt,
+                  answers[questions.first['qid']]!,
+                  answers: answers,
+                ),
+          child: const Text('提交'),
+        ),
+      ],
+    );
+  }
+}
+
 class _PromptCard extends StatefulWidget {
   const _PromptCard({super.key, required this.controller, required this.prompt});
 
@@ -759,7 +852,7 @@ class _PromptCardState extends State<_PromptCard> {
 
   void _submitMulti() {
     if (_selected.isEmpty) return;
-    final answer = _selected.join(', ');
+    final answer = jsonEncode(_selected.toList());
     _selected.clear();
     unawaited(_controller.respondToPrompt(_prompt, answer));
   }
@@ -853,7 +946,7 @@ class _PromptCardState extends State<_PromptCard> {
             const SizedBox(height: 6),
             _metaRow(context, icon: Icons.build_outlined, label: '工具', value: prompt.toolName!),
           ],
-          if (prompt.description != null || prompt.question != null) ...[
+          if (prompt.description != null || (prompt.questions.isEmpty && prompt.question != null)) ...[
             const SizedBox(height: 8),
             Text(
               prompt.description ?? prompt.question ?? '',
@@ -891,6 +984,8 @@ class _PromptCardState extends State<_PromptCard> {
                   },
               ],
             ),
+          ] else if (prompt.questions.isNotEmpty) ...[
+            _Questions(prompt: prompt, controller: _controller),
           ] else if (prompt.choices.isNotEmpty) ...[
             if (prompt.multiSelect) ...[
               Wrap(

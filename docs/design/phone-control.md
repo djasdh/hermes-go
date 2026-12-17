@@ -11,6 +11,8 @@ Flutter 的 `PhonePanel` 通过 `PhoneChannel` 查询和更新本机配置。And
 
 ## 本机 Hermes 工具调用
 
+系统通知中的手机控制状态、授权和反问回执见 [Hermes Android 实时活动与 Desktop 联调](hermes-live-updates.md)。
+
 ARM64 构建将 `tools/hermes_plugin`、`tools/hermes_mcp` 的生产分发代码及 `runtime/hermes/guest/phone_bootstrap.py` 打成独立的 `assets/hermes-phone.zip`。已有完整运行时的手机覆盖安装后，重启运行时即可更新插件，无需重新解压 Ubuntu。首次部署将 `hermes-phone` 加入当前配置的 `plugins.enabled`，保留用户已有的禁用项与同名自建插件。
 
 Hermes 通过 `ctx.register_tool()` 注册 `phone` 工具集，默认用于本地 CLI 配置平台（含 GUI 会话）。`phone_*` 直接调用 `Backend.call()`；`tool_execution` 中间件传递会话、回合和调用标识。每个回合有独立的连接及观测缓存。`Device` 通过同 UID、令牌认证的抽象 Unix 套接字调用 `HermesPhoneEndpoint`，再由 `PhoneTaskSessions` 交给 `PhoneCore`。应用内不需要配置 `mcp_servers`，外部 stdio 服务的用法见 [工具说明](../../tools/README.md)。

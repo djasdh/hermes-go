@@ -62,12 +62,7 @@ class HermesPendingImage {
 
 /// A prompt submitted with `queued: true` while a turn is still running.
 class HermesQueuedPrompt {
-  const HermesQueuedPrompt({
-    required this.admissionId,
-    required this.text,
-    this.status = 'queued',
-    this.messageId,
-  });
+  const HermesQueuedPrompt({required this.admissionId, required this.text, this.status = 'queued', this.messageId});
 
   final String admissionId;
   final String text;
@@ -106,6 +101,9 @@ class HermesPendingPrompt {
     this.choices = const [],
     this.multiSelect = false,
     this.clarifyQids = const [],
+    this.nativeInteraction = false,
+    this.questions = const [],
+    this.answers = const {},
     this.approvalKind,
     this.toolName,
     this.path,
@@ -131,6 +129,9 @@ class HermesPendingPrompt {
   /// Server-request batch clarify question ids (`qid`s), used to answer a
   /// replayed `gateway.respond` frame with the expected `{answers}` map.
   final List<String> clarifyQids;
+  final bool nativeInteraction;
+  final List<Map<Object?, Object?>> questions;
+  final Map<Object?, Object?> answers;
 
   // Rich approval metadata when Hermes provides it.
   final String? approvalKind;
@@ -150,7 +151,7 @@ class HermesPendingPrompt {
 /// Gateway event stream. It stays deliberately independent of widgets so the
 /// device UI can be rebuilt without changing the protocol handling.
 class HermesChatController extends ChangeNotifier {
-  HermesChatController({HermesRuntimeClient? client, PhoneChannel? phone})
+  HermesChatController({HermesRuntimeClient? client, PhoneChannel? phone, this.onFocus})
     : _client = client ?? HermesRuntimeClient(),
       _phone = phone ?? PhoneChannel();
 
@@ -199,6 +200,7 @@ class HermesChatController extends ChangeNotifier {
   };
 
   final HermesRuntimeClient _client;
+  final VoidCallback? onFocus;
   late final HermesGatewayClient _gateway = HermesGatewayClient(client: _client);
   final PhoneChannel _phone;
   final List<HermesChatMessage> messages = [];
@@ -737,14 +739,7 @@ class HermesChatController extends ChangeNotifier {
     }
     final next = queuedPrompts.where((prompt) => prompt.admissionId != admissionId).toList();
     if (queued) {
-      next.add(
-        HermesQueuedPrompt(
-          admissionId: admissionId,
-          text: promptText,
-          status: 'queued',
-          messageId: messageId,
-        ),
-      );
+      next.add(HermesQueuedPrompt(admissionId: admissionId, text: promptText, status: 'queued', messageId: messageId));
     }
     queuedPrompts = List.unmodifiable(next);
   }
@@ -763,9 +758,7 @@ class HermesChatController extends ChangeNotifier {
       parsed.add(HermesQueuedPrompt(admissionId: id, text: text, status: status));
     }
     final nextIds = parsed.map((prompt) => prompt.admissionId).toSet();
-    final previousById = <String, HermesQueuedPrompt>{
-      for (final prompt in queuedPrompts) prompt.admissionId: prompt,
-    };
+    final previousById = <String, HermesQueuedPrompt>{for (final prompt in queuedPrompts) prompt.admissionId: prompt};
     final next = <HermesQueuedPrompt>[];
     for (final row in parsed) {
       final previous = previousById[row.admissionId];
@@ -782,12 +775,7 @@ class HermesChatController extends ChangeNotifier {
         final bubble = _add(HermesChatRole.user, row.text, imageCount: 0);
         bubble.queued = row.status != 'started';
         next.add(
-          HermesQueuedPrompt(
-            admissionId: row.admissionId,
-            text: row.text,
-            status: row.status,
-            messageId: bubble.id,
-          ),
+          HermesQueuedPrompt(admissionId: row.admissionId, text: row.text, status: row.status, messageId: bubble.id),
         );
       }
     }
@@ -830,10 +818,7 @@ class HermesChatController extends ChangeNotifier {
     error = null;
     _notify();
     try {
-      await _gatewayRequest('prompt.cancel', {
-        'session_id': sessionId,
-        'admission_id': prompt.admissionId,
-      });
+      await _gatewayRequest('prompt.cancel', {'session_id': sessionId, 'admission_id': prompt.admissionId});
       if (_sessionId == sessionId) {
         int? messageId = prompt.messageId;
         for (final item in queuedPrompts) {
@@ -842,9 +827,7 @@ class HermesChatController extends ChangeNotifier {
             break;
           }
         }
-        queuedPrompts = List.unmodifiable(
-          queuedPrompts.where((item) => item.admissionId != prompt.admissionId),
-        );
+        queuedPrompts = List.unmodifiable(queuedPrompts.where((item) => item.admissionId != prompt.admissionId));
         if (messageId != null) messages.removeWhere((message) => message.id == messageId);
       }
       return true;
@@ -895,24 +878,52 @@ class HermesChatController extends ChangeNotifier {
     await respondToPrompt(prompt, answer);
   }
 
-  Future<void> respondToPrompt(HermesPendingPrompt prompt, String answer, {String? reason}) async {
+  Future<void> respondToPrompt(
+    HermesPendingPrompt prompt,
+    String answer, {
+    String? reason,
+    Map<String, String>? answers,
+  }) async {
+    if (!_pendingPrompts.contains(prompt)) return;
     if (_respondingPromptKeys.contains(prompt.key)) return;
     _respondingPromptKeys.add(prompt.key);
     _promptErrors.remove(prompt.key);
     _notify();
     final trimmedReason = reason?.trim();
     try {
-      if (prompt.bridgeRequestId != null) {
+      if (prompt.nativeInteraction) {
+        final accepted = await _client.respondInteraction({
+          'session_id': prompt.sessionId,
+          'execution_generation': prompt.executionGeneration,
+          'prompt_id': prompt.promptId,
+          'requestId': prompt.bridgeRequestId,
+          'kind': prompt.kind.name,
+          'answer': answer,
+          'answers': ?answers,
+          if (answer == 'deny' && trimmedReason != null && trimmedReason.isNotEmpty) 'reason': trimmedReason,
+        });
+        if (_sessionId != prompt.sessionId) return;
+        if (!accepted) {
+          if (_pendingPrompts.contains(prompt)) {
+            error = '回复未送达，请确认请求仍有效后重试';
+            _promptErrors[prompt.key] = error!;
+          }
+          return;
+        }
+        error = null;
+      } else if (prompt.bridgeRequestId != null) {
         final result = <String, Object?>{
           if (prompt.kind == HermesPromptKind.approval) 'choice': answer,
           if (prompt.kind == HermesPromptKind.approval && trimmedReason != null && trimmedReason.isNotEmpty)
             'reason': trimmedReason,
           if (prompt.kind == HermesPromptKind.clarify)
-            'answers': <String, String?>{
-              for (final qid
-                  in (prompt.clarifyQids.isNotEmpty ? prompt.clarifyQids : <String>[prompt.promptId ?? 'answer']))
-                qid: answer,
-            },
+            'answers':
+                answers ??
+                <String, String?>{
+                  for (final qid
+                      in (prompt.clarifyQids.isNotEmpty ? prompt.clarifyQids : <String>[prompt.promptId ?? 'answer']))
+                    qid: answer,
+                },
         };
         await _gateway.respond(prompt.bridgeRequestId!, result);
       } else if (prompt.kind == HermesPromptKind.approval) {
@@ -951,7 +962,11 @@ class HermesChatController extends ChangeNotifier {
           });
         }
       }
-      _removePrompt(prompt);
+      if (prompt.nativeInteraction) {
+        _pendingPrompts.remove(prompt);
+      } else {
+        _removePrompt(prompt);
+      }
       if (prompt.kind == HermesPromptKind.approval) {
         _add(HermesChatRole.notice, answer == 'deny' ? '已拒绝授权请求' : '已提交授权决定');
       } else {
@@ -1889,10 +1904,7 @@ class HermesChatController extends ChangeNotifier {
     if (leavingSessionId != null && queuedPrompts.isNotEmpty) {
       for (final queued in List<HermesQueuedPrompt>.of(queuedPrompts)) {
         try {
-          await _gatewayRequest('prompt.cancel', {
-            'session_id': leavingSessionId,
-            'admission_id': queued.admissionId,
-          });
+          await _gatewayRequest('prompt.cancel', {'session_id': leavingSessionId, 'admission_id': queued.admissionId});
         } catch (_) {
           // Best effort: leaving the session must not be blocked by a stale
           // queue row; Stop/interrupt below also halts the active turn.
@@ -2237,6 +2249,7 @@ class HermesChatController extends ChangeNotifier {
         _pendingPrompts.removeWhere(
           (prompt) =>
               prompt.kind == HermesPromptKind.approval &&
+              !prompt.nativeInteraction &&
               prompt.bridgeRequestId == null &&
               prompt.promptId != null &&
               !fetchedIds.contains(prompt.promptId),
@@ -2533,6 +2546,8 @@ class HermesChatController extends ChangeNotifier {
       snapshot['pending'] ?? snapshot['pending_submissions'] ?? info['pending_submissions'] ?? info['pending'],
     );
     _hydrateSessionPrompts(snapshot);
+    // 恢复前原生层可能已收到重投，优先使用它持有的真实请求绑定。
+    if (_pendingPrompts.isNotEmpty) unawaited(_refreshInteractions(runtimeId, seq));
     final statusText = _text(snapshot['status']);
     turnRunning =
         snapshot['running'] == true ||
@@ -2786,6 +2801,10 @@ class HermesChatController extends ChangeNotifier {
         choices: choices,
         multiSelect: multiSelect,
         clarifyQids: List.unmodifiable(qids),
+        questions: [
+          for (var i = 0; i < questions.length; i++) {...questions[i], 'qid': qids[i]},
+        ],
+        answers: _map(params['answers']),
       ),
     );
   }
@@ -3003,8 +3022,85 @@ class HermesChatController extends ChangeNotifier {
 
   // -------------------------------------------------------------------- events
 
+  Future<void> _focusNotification(String id) async {
+    onFocus?.call();
+    await _waitForSessionAction();
+    if (_disposed) return;
+    if (_sessionId != id && !await resumeSession(id)) {
+      error = sessionActionError;
+      _notify();
+      return;
+    }
+    if (_sessionId != id || _disposed) return;
+    await _refreshInteractions(id, _sessionSwitchSeq);
+  }
+
+  Future<void> _refreshInteractions(String id, int seq) async {
+    try {
+      final current = await _client.pendingInteraction(id);
+      if (!_disposed && _sessionId == id && _sessionSwitchSeq == seq) _onEvent(current);
+    } catch (_) {
+      // 旧版宿主没有原生交互队列，保留 Gateway 恢复的卡片。
+    }
+  }
+
+  // 通知和聊天页共用原生队列；网关独有的旧版及快照请求仍走原有处理路径。
+  void _syncInteractions(Map<Object?, Object?> event) {
+    if (_sessionId == null || _sessionId != event['session_id']) return;
+    final queue = event['prompts'];
+    final prompts = queue is List ? queue : [event['prompt']];
+    _pendingPrompts.removeWhere((item) => item.nativeInteraction);
+    for (final raw in prompts.whereType<Map>()) {
+      final p = _map(raw);
+      final approval = p['kind'] == 'approval';
+      final details = HermesApprovalRequest.fromMap(p);
+      final questions = p['questions'];
+      final description = [
+        if (details.description != null) details.description,
+        if (p['edit'] != null) _pretty(p['edit']),
+      ].join('\n');
+      _upsertPrompt(
+        HermesPendingPrompt(
+          kind: approval ? HermesPromptKind.approval : HermesPromptKind.clarify,
+          nativeInteraction: true,
+          sessionId: _sessionId,
+          promptId: _text(p['prompt_id']),
+          bridgeRequestId: _text(p['requestId']),
+          executionGeneration: _int(p['execution_generation']),
+          command: details.command,
+          description: _text(description),
+          approvalKind: _text(p['approvalKind']),
+          toolName: details.toolName,
+          path: details.path,
+          access: details.access,
+          host: details.host,
+          risk: details.risk,
+          smartDenied: details.smartDenied,
+          allowSession: details.allowSession,
+          allowPermanent: details.allowPermanent,
+          choices: _strings(p['choices']),
+          question: _text(p['question']),
+          multiSelect: p['multi_select'] == true,
+          questions: [
+            if (questions is List)
+              for (final q in questions.whereType<Map>()) _map(q),
+          ],
+          answers: _map(p['answers']),
+        ),
+      );
+    }
+    _notify();
+  }
+
   void _onEvent(Map<Object?, Object?> event) {
     switch (_text(event['type'])) {
+      case 'focus':
+        final id = _text(event['session_id']);
+        if (id != null) unawaited(_focusNotification(id));
+        return;
+      case 'interaction':
+        _syncInteractions(event);
+        return;
       case 'status':
         final next = event['status'];
         if (next is Map) {
@@ -3178,8 +3274,8 @@ class HermesChatController extends ChangeNotifier {
     final title = _text(payload['title']);
     final bool? pinned = payload.containsKey('pinned') ? payload['pinned'] == true : null;
     final removed = operation == 'delete' || payload['archived'] == true || payload['hidden'] == true;
-    final matchesCurrent = _sessionId != null && ids.contains(_sessionId) ||
-        _storedSessionId != null && ids.contains(_storedSessionId);
+    final matchesCurrent =
+        _sessionId != null && ids.contains(_sessionId) || _storedSessionId != null && ids.contains(_storedSessionId);
 
     if (matchesCurrent && !removed) {
       final currentRevision = _sessionRevision;
@@ -3224,6 +3320,7 @@ class HermesChatController extends ChangeNotifier {
     if (normalized == null || requestId == null) return;
     final params = Map<Object?, Object?>.from(_map(data['params']));
     params['session_id'] ??= _sessionId;
+    if (_sessionId != null && params['session_id'] != _sessionId) return;
     _upsertServerRequestPrompt(
       method: normalized,
       requestId: requestId,
@@ -3296,13 +3393,15 @@ class HermesChatController extends ChangeNotifier {
 
   void _upsertPrompt(HermesPendingPrompt prompt) {
     final index = _pendingPrompts.indexWhere((existing) {
-      if (prompt.promptId != null && existing.promptId == prompt.promptId) return true;
-      if (prompt.bridgeRequestId != null && existing.bridgeRequestId == prompt.bridgeRequestId) {
-        return true;
+      if (existing.sessionId != prompt.sessionId || existing.kind != prompt.kind) return false;
+      if (existing.bridgeRequestId != null && prompt.bridgeRequestId != null) {
+        return existing.bridgeRequestId == prompt.bridgeRequestId;
       }
+      if (prompt.promptId != null && existing.promptId == prompt.promptId) return true;
       return false;
     });
     if (index >= 0) {
+      if (prompt.nativeInteraction) _pendingPrompts[index] = prompt;
       // Keep the richer record (usually the live event); never duplicate a
       // replayed prompt.
       return;

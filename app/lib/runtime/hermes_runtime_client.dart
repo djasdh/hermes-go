@@ -101,6 +101,12 @@ class HermesRuntimeClient {
   static const MethodChannel _methods = MethodChannel('hermes/runtime');
   static const EventChannel _events = EventChannel('hermes/runtime/events');
 
+  Future<bool> respondInteraction(Map<String, Object?> response) async =>
+      await _methods.invokeMethod<bool>('respondInteraction', response) ?? false;
+
+  Future<Map<Object?, Object?>> pendingInteraction(String sessionId) async =>
+      await _methods.invokeMapMethod<Object?, Object?>('pendingInteraction', sessionId) ?? const {};
+
   Future<HermesRuntimeStatus> status() async {
     try {
       final value = await _methods.invokeMethod<Object?>('getStatus');

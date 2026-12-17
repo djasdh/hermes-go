@@ -20,7 +20,10 @@ class _HermesHomePageState extends State<HermesHomePage> {
     return Scaffold(
       body: IndexedStack(
         index: _index,
-        children: const [HermesChatPage(), PhonePanel()],
+        children: [
+          HermesChatPage(onFocus: () => setState(() => _index = 0)),
+          const PhonePanel(),
+        ],
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
@@ -41,4 +44,3 @@ class _HermesHomePageState extends State<HermesHomePage> {
     );
   }
 }
-

@@ -1,0 +1,191 @@
+{
+  "source": {
+    "project": "NousResearch/hermes-agent",
+    "commit": "446e305fe5508432c6980f06e43d92dab74d0ba0",
+    "shared": "third_party/hermes-shared/src/gateway-contract.generated.ts",
+    "contract": "ServerRequestMap: approval, clarify",
+    "license": "MIT"
+  },
+  "requests": [
+    {
+      "name": "approval_command",
+      "frame": {
+        "requestId": "srv-approval-1",
+        "method": "approval",
+        "params": {
+          "session_id": "sess-1",
+          "request_id": "prompt-approval-1",
+          "command": "rm -rf /tmp/hermes-demo",
+          "description": "删除临时演示目录",
+          "choices": [
+            "once",
+            "deny",
+            "session",
+            "always"
+          ],
+          "tool_name": "terminal",
+          "allow_permanent": true,
+          "replayed": false
+        }
+      }
+    },
+    {
+      "name": "approval_simple",
+      "frame": {
+        "requestId": "srv-approval-simple-1",
+        "method": "approval",
+        "params": {
+          "session_id": "sess-1",
+          "request_id": "prompt-approval-simple-1",
+          "command": "echo SYNTHETIC-SECRET-TOKEN",
+          "description": "演示审批",
+          "choices": [
+            "once",
+            "deny"
+          ]
+        }
+      }
+    },
+    {
+      "name": "approval_access_folder",
+      "frame": {
+        "requestId": "srv-approval-access-1",
+        "method": "approval",
+        "params": {
+          "session_id": "sess-1",
+          "request_id": "prompt-approval-access-1",
+          "kind": "access",
+          "path": "/root/workspace/secrets",
+          "access": "read_write",
+          "risk": "允许写入工作区外的目录",
+          "description": "访问目录",
+          "choices": [
+            "once",
+            "deny",
+            "always"
+          ]
+        }
+      }
+    },
+    {
+      "name": "clarify_choices",
+      "frame": {
+        "requestId": "srv-clarify-1",
+        "method": "clarify",
+        "params": {
+          "session_id": "sess-1",
+          "questions": [
+            {
+              "qid": "q1",
+              "question": "部署到哪个环境？",
+              "choices": [
+                "staging",
+                "production",
+                "本地开发环境（仅用于验证）"
+              ],
+              "multi_select": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "clarify_free_form",
+      "frame": {
+        "requestId": "srv-clarify-2",
+        "method": "clarify",
+        "params": {
+          "session_id": "sess-1",
+          "questions": [
+            {
+              "qid": "q1",
+              "question": "请补充目标目录名称（可包含中文与 emoji 🚀）",
+              "choices": [],
+              "multi_select": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "clarify_multi_question",
+      "frame": {
+        "requestId": "srv-clarify-multi-1",
+        "method": "clarify",
+        "params": {
+          "session_id": "sess-1",
+          "questions": [
+            {
+              "qid": "q1",
+              "question": "选择数据库",
+              "choices": [
+                "SQLite",
+                "PostgreSQL"
+              ],
+              "multi_select": false
+            },
+            {
+              "qid": "q2",
+              "question": "是否启用迁移？",
+              "choices": [
+                "是",
+                "否"
+              ],
+              "multi_select": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "clarify_replayed_with_answers",
+      "frame": {
+        "requestId": "srv-clarify-replayed-1",
+        "method": "clarify",
+        "params": {
+          "session_id": "sess-1",
+          "questions": [
+            {
+              "qid": "q1",
+              "question": "已锁定的问题",
+              "choices": [
+                "A",
+                "B"
+              ]
+            }
+          ],
+          "answers": {
+            "q1": "A"
+          },
+          "replayed": true
+        }
+      }
+    },
+    {
+      "name": "secret_request",
+      "frame": {
+        "requestId": "srv-secret-1",
+        "method": "secret",
+        "params": {
+          "session_id": "sess-1",
+          "env_var": "DEMO_API_KEY",
+          "prompt": "请输入演示 API Key"
+        }
+      }
+    },
+    {
+      "name": "unknown_method",
+      "frame": {
+        "requestId": "srv-unknown-1",
+        "method": "plugin.request",
+        "params": {
+          "session_id": "sess-1",
+          "plugin_id": "demo",
+          "payload": {
+            "hello": "世界"
+          }
+        }
+      }
+    }
+  ]
+}

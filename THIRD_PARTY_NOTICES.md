@@ -2,6 +2,8 @@
 
 ### Hermes Agent（MIT）
 
+`third_party/hermes-desktop/` 和 `third_party/hermes-shared/` 来自 [Hermes Agent 446e305f](https://github.com/NousResearch/hermes-agent/tree/446e305fe5508432c6980f06e43d92dab74d0ba0/apps)，用于 Node Bridge 的会话协议、事件处理和恢复。`bridge/scripts/record-desktop.mts` 的测试场景取自同版 Desktop 测试。提取方式及变更见对应目录的 `NOTICE.md`。
+
 `app/lib/live/` 移植自 [Hermes Desktop](https://github.com/NousResearch/hermes-agent/tree/caafe5389ae585ef77387a962aee05b1bcf17029/apps/desktop/src) 的实时语音会话、文本处理与委托逻辑。应用内许可见 `app/lib/licenses.dart`。
 
 ```text
