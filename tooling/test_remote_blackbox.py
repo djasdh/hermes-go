@@ -806,102 +806,7 @@ class RemoteBlackboxTests(unittest.TestCase):
         self.assertTrue(phone.get("enabled"), "phone 工具集应默认启用")
         return phone
 
-    # ------------------------------------------------------------------ tests
-
-    def test_01_phone_tool_definitions_injected_on_remote(self) -> None:
-        expected = _read_manifest_tools()
-        phone = self._require_phone_tools()
-        listed = set(phone.get("tools") or [])
-        self.assertEqual(
-            listed,
-            expected,
-            "TODO(远端适配): 远端 phone 工具定义与 Hermes Go 本机插件不一致",
-        )
-        show = self.tools_show()
-        sections = show.get("sections") or []
-        phone_section = next(
-            (row for row in sections if isinstance(row, dict) and row.get("name") == "phone"),
-            None,
-        )
-        self.assertIsNotNone(phone_section, "tools.show 缺少 phone 分组")
-        assert phone_section is not None
-        shown = {item.get("name") for item in phone_section.get("tools") or [] if isinstance(item, dict)}
-        self.assertEqual(shown, expected)
-        self.assertNotIn("phone_diagnostics", shown)
-
-    def test_02_phone_tool_call_returns_real_device_receipt(self) -> None:
-        expected = _read_manifest_tools()
-        self.assertIn("phone_apps", expected)
-        phone = self._require_phone_tools()
-        self.assertIn("phone_apps", set(phone.get("tools") or []))
-        submission_id = f"remote-blackbox-{uuid.uuid4()}"
-        self.desktop_request(
-            "prompt.submit",
-            {
-                "session_id": self.session_id,
-                "submission_id": submission_id,
-                "text": self.phone_prompt,
-            },
-            timeout=self.prompt_timeout,
-        )
-
-        mark_seen_busy = {"value": False}
-        deadline = time.monotonic() + self.prompt_timeout
-        tool_part: dict[str, Any] | None = None
-        last_snapshot: dict[str, Any] | None = None
-        while time.monotonic() < deadline:
-            snapshot = self.state()
-            if not isinstance(snapshot, dict):
-                time.sleep(0.4)
-                continue
-            last_snapshot = snapshot
-            state = snapshot.get("state") or {}
-            if isinstance(state, dict) and state.get("busy") is True:
-                mark_seen_busy["value"] = True
-            for part in self._parts(snapshot):
-                if part.get("type") != "tool-call" or part.get("toolName") != "phone_apps":
-                    continue
-                if part.get("result") is not None:
-                    tool_part = part
-                    break
-            if tool_part is not None:
-                break
-            if mark_seen_busy["value"] and isinstance(state, dict) and state.get("busy") is False:
-                # 回合已结束但没有任何 phone_apps 结果，给最终事件一点落盘时间。
-                time.sleep(0.6)
-                snapshot = self.state()
-                if isinstance(snapshot, dict):
-                    last_snapshot = snapshot
-                    for part in self._parts(snapshot):
-                        if part.get("type") == "tool-call" and part.get("toolName") == "phone_apps" \
-                                and part.get("result") is not None:
-                            tool_part = part
-                            break
-                if tool_part is not None:
-                    break
-                observed = sorted({
-                    str(part.get("toolName"))
-                    for part in self._parts(snapshot or {})
-                    if part.get("type") == "tool-call"
-                })
-                raise AssertionError(
-                    "TODO(远端适配): 远端模型回合已结束，但没有 phone_apps 工具调用/回执；"
-                    f"观察到的工具调用={observed}。"
-                    "请确认远端模型会调用工具，并确认远端已注入手机工具。"
-                )
-            time.sleep(0.4)
-        if tool_part is None:
-            observed = sorted({
-                str(part.get("toolName"))
-                for part in self._parts(last_snapshot or {})
-                if part.get("type") == "tool-call"
-            })
-            raise AssertionError(
-                f"等待 phone_apps 工具调用回执超时（{self.prompt_timeout:.1f}s），"
-                f"观察到的工具调用={observed}"
-            )
-
-        raw_result = tool_part.get("result")
+    def _assert_phone_apps_receipt(self, raw_result: Any) -> dict[str, Any]:
         if isinstance(raw_result, str):
             try:
                 payload = json.loads(raw_result)
@@ -934,99 +839,10 @@ class RemoteBlackboxTests(unittest.TestCase):
                 {str(item.get("package")) for item in apps if isinstance(item, dict)},
                 "收到离线夹具包名；真机模式没有连到真实手机",
             )
+        return data
 
-    def test_03_phone_tool_switch_configuration(self) -> None:
-        expected = _read_manifest_tools()
-        self._require_phone_tools()
-        enable_result: dict[str, Any] | None = None
-        try:
-            disable = self.desktop_request(
-                "tools.configure",
-                {"action": "disable", "names": ["phone"], "session_id": self.session_id},
-            )
-            self.assertIn("phone", disable.get("changed") or [], "禁用 phone 未被远端接受")
-            self.assertNotIn("phone", disable.get("unknown") or [])
-            after_disable = self.toolset("phone")
-            self.assertIsNotNone(after_disable)
-            assert after_disable is not None
-            self.assertFalse(after_disable.get("enabled"), "TODO(远端适配): 禁用后 phone 工具集仍显示启用")
-            shown = self.tools_show()
-            shown_names = {
-                item.get("name")
-                for section in shown.get("sections") or [] if isinstance(section, dict)
-                for item in section.get("tools") or [] if isinstance(item, dict)
-            }
-            self.assertFalse(
-                any(name in shown_names for name in expected),
-                "TODO(远端适配): 禁用 phone 后 tools.show 仍暴露手机工具",
-            )
-        finally:
-            enable_result = self.desktop_request(
-                "tools.configure",
-                {"action": "enable", "names": ["phone"], "session_id": self.session_id},
-            )
-        self.assertIsInstance(enable_result, dict)
-        assert isinstance(enable_result, dict)
-        self.assertIn("phone", enable_result.get("changed") or [], "重新启用 phone 失败")
-        after_enable = self.toolset("phone")
-        self.assertIsNotNone(after_enable)
-        assert after_enable is not None
-        self.assertTrue(after_enable.get("enabled"))
-        self.assertEqual(set(after_enable.get("tools") or []), expected)
-
-    def test_04_live_settings_persist_and_redact_secret(self) -> None:
-        initial = self.bridge.call("desktop.live.settings.get", {})
-        self.assertIsInstance(initial, dict)
-        self.assertEqual(initial.get("provider"), "gateway")
-        self.assertEqual(initial.get("hasApiKey"), False)
-        self.assertNotIn("apiKey", initial)
-
-        secret = f"sk-remote-blackbox-{secrets.token_hex(12)}"
-        self.redactor.add(secret)
-        saved = self.bridge.call(
-            "desktop.live.settings.set",
-            {
-                "provider": "openai",
-                "baseUrl": "https://realtime.example.test/v1/",
-                "model": "remote-blackbox-model",
-                "voice": "remote-blackbox-voice",
-                "apiKey": secret,
-            },
-        )
-        self.assertIsInstance(saved, dict)
-        self.assertEqual(saved.get("provider"), "openai")
-        self.assertEqual(saved.get("baseUrl"), "https://realtime.example.test/v1")
-        self.assertEqual(saved.get("model"), "remote-blackbox-model")
-        self.assertEqual(saved.get("voice"), "remote-blackbox-voice")
-        self.assertIs(saved.get("hasApiKey"), True)
-        self.assertNotIn("apiKey", saved)
-        self.assertFalse(secret in json.dumps(saved, ensure_ascii=False), "Live 设置响应泄露了密钥")
-        self.bridge.assert_no_secret(secret)
-
-        settings_file = self.home / ".hermes-go" / "desktop" / "live-settings.json"
-        self.assertTrue(settings_file.is_file(), "Live 设置未写入 Bridge 私有数据目录")
-        stored = json.loads(settings_file.read_text(encoding="utf-8"))
-        self.assertTrue(stored.get("apiKey") == secret, "Live 密钥应只保存在私有文件（原文已隐藏）")
-        if os.name == "posix":
-            self.assertEqual(settings_file.stat().st_mode & 0o777, 0o600)
-
-        # 重启 Bridge 验证配置持久化且仍然不回传密钥。
-        restarted_home = self.home
-        restarted = BridgeProcess(restarted_home, {}, self.redactor)
-        try:
-            restarted.wait_for(
-                lambda item: item.get("type") == "event" and item.get("event") == "bridge.ready",
-                label="重启后的 bridge.ready",
-                timeout=15,
-            )
-            loaded = restarted.call("desktop.live.settings.get", {})
-            self.assertEqual(loaded, saved)
-            self.assertFalse(secret in json.dumps(loaded, ensure_ascii=False), "重启后 Live 设置泄露了密钥")
-            restarted.assert_no_secret(secret)
-        finally:
-            restarted.close()
-
-    def test_05_live_delegation_reaches_remote_session(self) -> None:
+    def _start_fake_live(self) -> dict[str, Any]:
+        """复用同一套自定义 Realtime 建连、SDP 与 multipart 校验。"""
         fake_realtime = FakeRealtimeServer()
         fake_realtime.start()
         self.addCleanup(fake_realtime.close)
@@ -1126,6 +942,210 @@ class RemoteBlackboxTests(unittest.TestCase):
                 },
             )
 
+        return {
+            "fake_realtime": fake_realtime,
+            "secret": secret,
+            "call_id": call_id,
+            "mark": mark,
+            "signal_message": signal_message,
+        }
+
+    # ------------------------------------------------------------------ tests
+
+    def test_01_phone_tool_definitions_injected_on_remote(self) -> None:
+        expected = _read_manifest_tools()
+        phone = self._require_phone_tools()
+        listed = set(phone.get("tools") or [])
+        self.assertEqual(
+            listed,
+            expected,
+            "TODO(远端适配): 远端 phone 工具定义与 Hermes Go 本机插件不一致",
+        )
+        show = self.tools_show()
+        sections = show.get("sections") or []
+        phone_section = next(
+            (row for row in sections if isinstance(row, dict) and row.get("name") == "phone"),
+            None,
+        )
+        self.assertIsNotNone(phone_section, "tools.show 缺少 phone 分组")
+        assert phone_section is not None
+        shown = {item.get("name") for item in phone_section.get("tools") or [] if isinstance(item, dict)}
+        self.assertEqual(shown, expected)
+        self.assertNotIn("phone_diagnostics", shown)
+
+    def test_02_phone_tool_call_returns_real_device_receipt(self) -> None:
+        expected = _read_manifest_tools()
+        self.assertIn("phone_apps", expected)
+        phone = self._require_phone_tools()
+        self.assertIn("phone_apps", set(phone.get("tools") or []))
+        submission_id = f"remote-blackbox-{uuid.uuid4()}"
+        self.desktop_request(
+            "prompt.submit",
+            {
+                "session_id": self.session_id,
+                "submission_id": submission_id,
+                "text": self.phone_prompt,
+            },
+            timeout=self.prompt_timeout,
+        )
+
+        mark_seen_busy = {"value": False}
+        deadline = time.monotonic() + self.prompt_timeout
+        tool_part: dict[str, Any] | None = None
+        last_snapshot: dict[str, Any] | None = None
+        while time.monotonic() < deadline:
+            snapshot = self.state()
+            if not isinstance(snapshot, dict):
+                time.sleep(0.4)
+                continue
+            last_snapshot = snapshot
+            state = snapshot.get("state") or {}
+            if isinstance(state, dict) and state.get("busy") is True:
+                mark_seen_busy["value"] = True
+            for part in self._parts(snapshot):
+                if part.get("type") != "tool-call" or part.get("toolName") != "phone_apps":
+                    continue
+                if part.get("result") is not None:
+                    tool_part = part
+                    break
+            if tool_part is not None:
+                break
+            if mark_seen_busy["value"] and isinstance(state, dict) and state.get("busy") is False:
+                # 回合已结束但没有任何 phone_apps 结果，给最终事件一点落盘时间。
+                time.sleep(0.6)
+                snapshot = self.state()
+                if isinstance(snapshot, dict):
+                    last_snapshot = snapshot
+                    for part in self._parts(snapshot):
+                        if part.get("type") == "tool-call" and part.get("toolName") == "phone_apps" \
+                                and part.get("result") is not None:
+                            tool_part = part
+                            break
+                if tool_part is not None:
+                    break
+                observed = sorted({
+                    str(part.get("toolName"))
+                    for part in self._parts(snapshot or {})
+                    if part.get("type") == "tool-call"
+                })
+                raise AssertionError(
+                    "TODO(远端适配): 远端模型回合已结束，但没有 phone_apps 工具调用/回执；"
+                    f"观察到的工具调用={observed}。"
+                    "请确认远端模型会调用工具，并确认远端已注入手机工具。"
+                )
+            time.sleep(0.4)
+        if tool_part is None:
+            observed = sorted({
+                str(part.get("toolName"))
+                for part in self._parts(last_snapshot or {})
+                if part.get("type") == "tool-call"
+            })
+            raise AssertionError(
+                f"等待 phone_apps 工具调用回执超时（{self.prompt_timeout:.1f}s），"
+                f"观察到的工具调用={observed}"
+            )
+
+        self._assert_phone_apps_receipt(tool_part.get("result"))
+
+    def test_03_phone_tool_switch_configuration(self) -> None:
+        expected = _read_manifest_tools()
+        self._require_phone_tools()
+        enable_result: dict[str, Any] | None = None
+        try:
+            disable = self.desktop_request(
+                "tools.configure",
+                {"action": "disable", "names": ["phone"], "session_id": self.session_id},
+            )
+            self.assertIn("phone", disable.get("changed") or [], "禁用 phone 未被远端接受")
+            self.assertNotIn("phone", disable.get("unknown") or [])
+            after_disable = self.toolset("phone")
+            self.assertIsNotNone(after_disable)
+            assert after_disable is not None
+            self.assertFalse(after_disable.get("enabled"), "TODO(远端适配): 禁用后 phone 工具集仍显示启用")
+            shown = self.tools_show()
+            shown_names = {
+                item.get("name")
+                for section in shown.get("sections") or [] if isinstance(section, dict)
+                for item in section.get("tools") or [] if isinstance(item, dict)
+            }
+            self.assertFalse(
+                any(name in shown_names for name in expected),
+                "TODO(远端适配): 禁用 phone 后 tools.show 仍暴露手机工具",
+            )
+        finally:
+            enable_result = self.desktop_request(
+                "tools.configure",
+                {"action": "enable", "names": ["phone"], "session_id": self.session_id},
+            )
+        self.assertIsInstance(enable_result, dict)
+        assert isinstance(enable_result, dict)
+        self.assertIn("phone", enable_result.get("changed") or [], "重新启用 phone 失败")
+        after_enable = self.toolset("phone")
+        self.assertIsNotNone(after_enable)
+        assert after_enable is not None
+        self.assertTrue(after_enable.get("enabled"))
+        self.assertEqual(set(after_enable.get("tools") or []), expected)
+
+    def test_04_live_settings_persist_and_redact_secret(self) -> None:
+        initial = self.bridge.call("desktop.live.settings.get", {})
+        self.assertIsInstance(initial, dict)
+        self.assertEqual(initial.get("provider"), "gateway")
+        self.assertEqual(initial.get("hasApiKey"), False)
+        self.assertNotIn("apiKey", initial)
+
+        secret = f"sk-remote-blackbox-{secrets.token_hex(12)}"
+        self.redactor.add(secret)
+        saved = self.bridge.call(
+            "desktop.live.settings.set",
+            {
+                "provider": "openai",
+                "baseUrl": "https://realtime.example.test/v1/",
+                "model": "remote-blackbox-model",
+                "voice": "remote-blackbox-voice",
+                "apiKey": secret,
+            },
+        )
+        self.assertIsInstance(saved, dict)
+        self.assertEqual(saved.get("provider"), "openai")
+        self.assertEqual(saved.get("baseUrl"), "https://realtime.example.test/v1")
+        self.assertEqual(saved.get("model"), "remote-blackbox-model")
+        self.assertEqual(saved.get("voice"), "remote-blackbox-voice")
+        self.assertIs(saved.get("hasApiKey"), True)
+        self.assertNotIn("apiKey", saved)
+        self.assertFalse(secret in json.dumps(saved, ensure_ascii=False), "Live 设置响应泄露了密钥")
+        self.bridge.assert_no_secret(secret)
+
+        settings_file = self.home / ".hermes-go" / "desktop" / "live-settings.json"
+        self.assertTrue(settings_file.is_file(), "Live 设置未写入 Bridge 私有数据目录")
+        stored = json.loads(settings_file.read_text(encoding="utf-8"))
+        self.assertTrue(stored.get("apiKey") == secret, "Live 密钥应只保存在私有文件（原文已隐藏）")
+        if os.name == "posix":
+            self.assertEqual(settings_file.stat().st_mode & 0o777, 0o600)
+
+        # 重启 Bridge 验证配置持久化且仍然不回传密钥。
+        restarted_home = self.home
+        restarted = BridgeProcess(restarted_home, {}, self.redactor)
+        try:
+            restarted.wait_for(
+                lambda item: item.get("type") == "event" and item.get("event") == "bridge.ready",
+                label="重启后的 bridge.ready",
+                timeout=15,
+            )
+            loaded = restarted.call("desktop.live.settings.get", {})
+            self.assertEqual(loaded, saved)
+            self.assertFalse(secret in json.dumps(loaded, ensure_ascii=False), "重启后 Live 设置泄露了密钥")
+            restarted.assert_no_secret(secret)
+        finally:
+            restarted.close()
+
+    def test_05_live_delegation_reaches_remote_session(self) -> None:
+        live = self._start_fake_live()
+        fake_realtime = live["fake_realtime"]
+        secret = live["secret"]
+        call_id = live["call_id"]
+        mark = live["mark"]
+        signal_message = live["signal_message"]
+
         signal_message({"type": "session.created", "session": {"id": "sess_blackbox"}})
         marker = f"remote-live-{uuid.uuid4()}"
         request_text = f"请只回复“远端委托已收到”。编号：{marker}"
@@ -1185,6 +1205,132 @@ class RemoteBlackboxTests(unittest.TestCase):
             fake_realtime.requests[-1]["headers"].get("authorization") == f"Bearer {secret}",
             "Live 挂断请求未携带 Bearer 密钥",
         )
+        self.bridge.assert_no_secret(secret)
+
+    def test_07_live_delegation_phone_apps_receipt(self) -> None:
+        expected = _read_manifest_tools()
+        self.assertIn("phone_apps", expected)
+        live = self._start_fake_live()
+        fake_realtime = live["fake_realtime"]
+        secret = live["secret"]
+        call_id = live["call_id"]
+        mark = live["mark"]
+        signal_message = live["signal_message"]
+
+        signal_message({"type": "session.created", "session": {"id": "sess_blackbox_phone"}})
+        marker = f"remote-live-phone-{uuid.uuid4()}"
+        request_text = f"{self.phone_prompt} 编号：{marker}"
+        signal_message({
+            "type": "response.function_call_arguments.done",
+            "item_id": "fc_blackbox_phone",
+            "call_id": "call_blackbox_phone",
+            "name": "hermes_delegate",
+            "arguments": json.dumps({"request": request_text}, ensure_ascii=False),
+        })
+        initial = self.state() or {}
+        initial_assistant = len(self._assistant_texts(initial))
+        deadline = time.monotonic() + self.prompt_timeout
+        tool_part: dict[str, Any] | None = None
+        marker_seen = False
+        last_snapshot: dict[str, Any] | None = None
+        ended = False
+        try:
+            while time.monotonic() < deadline:
+                snapshot = self.state()
+                if not isinstance(snapshot, dict):
+                    time.sleep(0.4)
+                    continue
+                last_snapshot = snapshot
+                parts = self._parts(snapshot)
+                if any(isinstance(part.get("text"), str) and marker in part["text"] for part in parts):
+                    marker_seen = True
+                for part in parts:
+                    if part.get("type") == "tool-call" and part.get("toolName") == "phone_apps" \
+                            and part.get("result") is not None:
+                        tool_part = part
+                        break
+                if tool_part is not None:
+                    break
+                state = snapshot.get("state") or {}
+                assistant_texts = self._assistant_texts(snapshot)
+                if (
+                    marker_seen
+                    and len(assistant_texts) > initial_assistant
+                    and isinstance(state, dict)
+                    and state.get("busy") is False
+                ):
+                    time.sleep(0.6)
+                    snapshot = self.state()
+                    if isinstance(snapshot, dict):
+                        last_snapshot = snapshot
+                        for part in self._parts(snapshot):
+                            if part.get("type") == "tool-call" and part.get("toolName") == "phone_apps" \
+                                    and part.get("result") is not None:
+                                tool_part = part
+                                break
+                    if tool_part is not None:
+                        break
+                    observed = sorted({
+                        str(part.get("toolName"))
+                        for part in self._parts(snapshot or {})
+                        if part.get("type") == "tool-call"
+                    })
+                    raise AssertionError(
+                        "TODO(远端适配): Live 委托回合已结束，但没有 phone_apps 工具调用/回执；"
+                        f"观察到的工具调用={observed}。"
+                        "请确认远端模型会调用工具，并确认远端已注入手机工具。"
+                    )
+                time.sleep(0.4)
+            if tool_part is None:
+                observed = sorted({
+                    str(part.get("toolName"))
+                    for part in self._parts(last_snapshot or {})
+                    if part.get("type") == "tool-call"
+                })
+                raise AssertionError(
+                    f"等待 Live 委托 phone_apps 工具调用回执超时（{self.prompt_timeout:.1f}s），"
+                    f"marker_seen={marker_seen}，观察到的工具调用={observed}"
+                )
+            self._assert_phone_apps_receipt(tool_part.get("result"))
+
+            output = self.bridge.wait_event(
+                "desktop.live.media",
+                lambda data: data.get("callId") == call_id and data.get("op") == "send"
+                and "function_call_output" in str(data.get("text") or ""),
+                since=mark,
+                timeout=30,
+            )
+            try:
+                frame = json.loads(str(output.get("text") or ""))
+            except json.JSONDecodeError:
+                self.fail("Live 委托结果帧不是有效 JSON")
+            self.assertIsInstance(frame, dict)
+            assert isinstance(frame, dict)
+            self.assertEqual(frame.get("type"), "conversation.item.create")
+            item = frame.get("item")
+            self.assertIsInstance(item, dict)
+            assert isinstance(item, dict)
+            self.assertEqual(item.get("type"), "function_call_output")
+            self.assertTrue(str(item.get("output") or "").strip(), "Live 委托回执未回传助手输出")
+        finally:
+            try:
+                ended = bool(self.bridge.call("desktop.live.end", {"session_id": self.session_id}))
+            except Exception:
+                ended = False
+        if ended:
+            self.bridge.wait_event(
+                "desktop.live.media",
+                lambda data: data.get("callId") == call_id and data.get("op") == "close",
+                since=mark,
+            )
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and len(fake_realtime.requests) < 2:
+                time.sleep(0.1)
+            self.assertGreaterEqual(len(fake_realtime.requests), 2, "Live 挂断未通知自定义 Realtime 端点")
+            self.assertTrue(
+                fake_realtime.requests[-1]["headers"].get("authorization") == f"Bearer {secret}",
+                "Live 挂断请求未携带 Bearer 密钥",
+            )
         self.bridge.assert_no_secret(secret)
 
     def test_06_reconnect_restores_remote_session_and_configuration(self) -> None:

@@ -12,8 +12,9 @@
 | `test_02_phone_tool_call_returns_real_device_receipt` | 让远端会话模型调用 `phone_apps`，检查 `tool-call` 结果里的成功回执、设备原文和解析后的真实应用包名；真机模式拒绝离线夹具包名。 | 本机 `phone_apps` 返回 `success/data` 信封和 Android 应用列表；不能只验证模型说了什么。 |
 | `test_03_phone_tool_switch_configuration` | 用 `tools.configure` 禁用/启用当前会话的 `phone` 工具集，检查 `changed/unknown`、`tools.list.enabled` 与 `tools.show` 同步变化。 | `runtime/hermes/README.md` 中 `tools.configure` 用法与 `docs/design/phone-control.md` 的本机开关行为。 |
 | `test_04_live_settings_persist_and_redact_secret` | `desktop.live.settings.get/set` 默认值、保存、`hasApiKey` 脱敏、私有文件 `0600`、重启 Bridge 后保留且不回显密钥。 | `docs/design/live.md`、`bridge/src/live-settings.ts`、`bridge/test/live-settings.test.ts`。 |
-| `test_05_live_delegation_reaches_remote_session` | 配置本机 OpenAI 兼容 Realtime 端点，`desktop.live.start/signal` 协商 SDP，`hermes_delegate` 委托写入远端会话并等待远端助手回复、结果帧和挂断释放；密钥不进事件/日志/请求体。 | `docs/design/live.md`、`bridge/src/live-openai.ts`、`bridge/test/desktop-live-openai.test.ts`。 |
+| `test_05_live_delegation_reaches_remote_session` | 配置本机 OpenAI 兼容 Realtime 端点，`desktop.live.start/signal` 协商 SDP，并从实际 `/v1/realtime/calls` multipart 请求中校验 `session.type/model/audio.output.voice` 与 `hermes_delegate` 工具参数；`hermes_delegate` 委托写入远端会话并等待远端助手回复、结果帧和挂断释放；密钥不进事件/日志/请求体。 | `docs/design/live.md`、`bridge/src/live-openai.ts`、`bridge/test/desktop-live-openai.test.ts`。 |
 | `test_06_reconnect_restores_remote_session_and_configuration` | 经可断开的 TCP 代理连接远端，强制断链后自动重连、恢复已持有的会话和 Live 设置，再检查 `phone` 工具集仍在且配置未丢。 | `bridge/README.md`、`bridge/test/desktop-runtime.test.ts` 的重连/租约语义。 |
+| `test_07_live_delegation_phone_apps_receipt` | 复用 `test_05` 的自定义 Realtime 建连和 Live 委托链路，以及 `test_02` 的 `phone_apps` 回执校验助手；在远端会话中委托模型调用 `phone_apps`，检查 Live 委托回合内的工具回执（真实设备信封、设备原文和包名）并等待 `function_call_output` 回传。 | `docs/design/live.md`、`docs/design/phone-control.md`、`bridge/src/live-openai-wire.ts`。 |
 
 ## 前提与运行
 
@@ -87,7 +88,7 @@ python3 -B tooling/remote_blackbox_offline.py \
 
 在未适配远端上的可复现预期：
 
-- `test_01`、`test_02`、`test_03`、`test_06` 失败，失败点为 `TODO(远端适配)` 的“远端 `tools.list` 未注入 `phone` 工具集”；`test_06` 会先验证断链重连和会话恢复确实通过，最后在手机工具断言处失败。
+- `test_01`、`test_02`、`test_03`、`test_06`、`test_07` 失败，失败点为 `TODO(远端适配)`：`test_01/02/03/06` 停在“远端 `tools.list` 未注入 `phone` 工具集”的断言（`test_06` 会先验证断链重连和会话恢复确实通过）；`test_07` 先走完 Live 委托，再在没有 `phone_apps` 工具调用回执处真实 RED。
 - `test_04`、`test_05` 通过，证明 Bridge 的 Live 配置/脱敏/持久化、SDP 协商、远端 Live 委托和挂断链路本身可用。
 - 命令退出码为 `1` 是真实 RED，不是测试脚本故障；不要把该命令作为 CI 门禁。
 
@@ -110,7 +111,7 @@ printf '%s\n' '{"name":"apps","arguments":{}}' | python3 -B tooling/test_remote_
 ## 凭据脱敏与限制
 
 - 令牌和 Live Key 只从环境变量或测试临时文件读取；错误信息、Bridge stderr、事件断言失败信息都经过脱敏替换；测试会扫描 Bridge 原始输出/事件和假 Realtime 请求体，确认密钥未泄露。测试临时目录在结束后删除。
-- 真机回执结论必须来自真实手机；离线夹具只验证协议和断言链路。`test_02` 需要远端模型愿意调用工具且具备真实手机工具路由。
-- `test_05` 使用本机假 Realtime 端点，不验证远端 GPT-Live 供应商密钥；远端模型仍需可用以产生委托回复。
+- 真机回执结论必须来自真实手机；离线夹具只验证协议和断言链路。`test_02`、`test_07` 需要远端模型愿意调用工具且具备真实手机工具路由。
+- `test_05`、`test_07` 使用本机假 Realtime 端点，不验证远端 GPT-Live 供应商密钥；远端模型仍需可用以产生委托回复。
 - `test_06` 的断链代理只转发 TCP 字节以模拟网络中断；若远端前面有严格要求原始 Host 或 TLS 客户端证书的网关，可能需要改用直连远端并手动重启服务来验证重连。
 - 当前远端未适配时，禁止通过改断言、加 `skip`/`xfail` 或伪造回执让测试变绿；应等远端适配后让同一批断言真实通过。

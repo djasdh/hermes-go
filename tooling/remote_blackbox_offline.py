@@ -5,7 +5,7 @@
 配置本地合成 OpenAI 兼容模型，再运行 ``tooling/test_remote_blackbox.py``。
 它用于可复现地确认：
 
-* 手机工具相关用例（01/02/03/06）会在真实断言处 RED（缺少远端 phone 工具注入）；
+* 手机工具相关用例（01/02/03/06/07）会在真实断言处 RED（缺少远端 phone 工具注入）；
 * Live 设置/委托等已有能力（04/05）在真实远端协议下仍能正常通过链路验证。
 
 不会伪造失败、不会写 xfail；退出码直接来自 unittest。需要设备真机回执时
@@ -227,6 +227,7 @@ webapp:
             "test_04_live_settings_persist_and_redact_secret",
             "test_05_live_delegation_reaches_remote_session",
             "test_06_reconnect_restores_remote_session_and_configuration",
+            "test_07_live_delegation_phone_apps_receipt",
         ]
         command = [sys.executable, "-B", "-m", "unittest", "-v"]
         command.extend(
