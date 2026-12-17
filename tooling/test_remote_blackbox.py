@@ -38,24 +38,6 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_MANIFEST = ROOT / "tools" / "hermes_plugin" / "plugin.yaml"
 DEFAULT_BRIDGE = ROOT / "bridge" / "dist" / "bridge.cjs"
-EXPECTED_PHONE_TOOLS = {
-    "phone_apps",
-    "phone_open",
-    "phone_intent",
-    "phone_calendar_list",
-    "phone_notify",
-    "phone_clipboard",
-    "phone_screen",
-    "phone_tap",
-    "phone_tap_xy",
-    "phone_type",
-    "phone_scroll",
-    "phone_key",
-    "phone_collect",
-    "phone_run",
-    "phone_handoff",
-    "phone_android_shell",
-}
 
 
 def _flag(name: str) -> bool:
@@ -109,15 +91,30 @@ def _build_ws_url(base: str, token: str) -> str:
     return urlunsplit((scheme, parsed.netloc, path, urlencode(query), ""))
 
 
-def _read_manifest_tools() -> set[str]:
-    lines = PLUGIN_MANIFEST.read_text(encoding="utf-8").splitlines()
-    start = lines.index("provides_tools:")
+def _read_manifest_tools(manifest: Path | None = None) -> set[str]:
+    """以运行时仓库 plugin.yaml 为单一声明基准；空清单或缺 phone_apps 直接失败。"""
+    path = manifest or PLUGIN_MANIFEST
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise AssertionError(f"无法读取工具清单 {path}：{error}") from None
+    start = next((index for index, line in enumerate(lines) if line.strip() == "provides_tools:"), None)
+    if start is None:
+        raise AssertionError(f"{path} 缺少 provides_tools 列表")
     names: set[str] = set()
     for line in lines[start + 1 :]:
         text = line.strip()
+        if not text:
+            continue
         if not text.startswith("- "):
             break
-        names.add(text[2:].strip())
+        name = text[2:].strip()
+        if name:
+            names.add(name)
+    if not names:
+        raise AssertionError(f"{path} 的 provides_tools 解析为空")
+    if "phone_apps" not in names:
+        raise AssertionError(f"{path} 的 provides_tools 遗漏 phone_apps")
     return names
 
 
@@ -793,11 +790,12 @@ class RemoteBlackboxTests(unittest.TestCase):
         return texts
 
     def _require_phone_tools(self, session_id: str | None = None) -> dict[str, Any]:
+        _read_manifest_tools()
         phone = self.toolset("phone", session_id)
         self.assertIsNotNone(
             phone,
             "TODO(远端适配): 远端 tools.list 未注入 phone 工具集；"
-            "远端 Webapp 尚未接入 Hermes Go 手机工具，按本机行为应提供 phone_* 16 个工具。",
+            "远端 Webapp 尚未接入 Hermes Go 手机工具，按本机行为应提供 plugin.yaml 声明的 phone_* 工具。",
         )
         assert phone is not None
         self.assertTrue(phone.get("enabled"), "phone 工具集应默认启用")
@@ -806,8 +804,7 @@ class RemoteBlackboxTests(unittest.TestCase):
     # ------------------------------------------------------------------ tests
 
     def test_01_phone_tool_definitions_injected_on_remote(self) -> None:
-        expected = EXPECTED_PHONE_TOOLS
-        self.assertEqual(_read_manifest_tools(), expected)
+        expected = _read_manifest_tools()
         phone = self._require_phone_tools()
         listed = set(phone.get("tools") or [])
         self.assertEqual(
@@ -828,6 +825,8 @@ class RemoteBlackboxTests(unittest.TestCase):
         self.assertNotIn("phone_diagnostics", shown)
 
     def test_02_phone_tool_call_returns_real_device_receipt(self) -> None:
+        expected = _read_manifest_tools()
+        self.assertIn("phone_apps", expected)
         phone = self._require_phone_tools()
         self.assertIn("phone_apps", set(phone.get("tools") or []))
         submission_id = f"remote-blackbox-{uuid.uuid4()}"
@@ -932,6 +931,7 @@ class RemoteBlackboxTests(unittest.TestCase):
             )
 
     def test_03_phone_tool_switch_configuration(self) -> None:
+        expected = _read_manifest_tools()
         self._require_phone_tools()
         enable_result: dict[str, Any] | None = None
         try:
@@ -952,7 +952,7 @@ class RemoteBlackboxTests(unittest.TestCase):
                 for item in section.get("tools") or [] if isinstance(item, dict)
             }
             self.assertFalse(
-                any(name in shown_names for name in EXPECTED_PHONE_TOOLS),
+                any(name in shown_names for name in expected),
                 "TODO(远端适配): 禁用 phone 后 tools.show 仍暴露手机工具",
             )
         finally:
@@ -967,7 +967,7 @@ class RemoteBlackboxTests(unittest.TestCase):
         self.assertIsNotNone(after_enable)
         assert after_enable is not None
         self.assertTrue(after_enable.get("enabled"))
-        self.assertEqual(set(after_enable.get("tools") or []), EXPECTED_PHONE_TOOLS)
+        self.assertEqual(set(after_enable.get("tools") or []), expected)
 
     def test_04_live_settings_persist_and_redact_secret(self) -> None:
         initial = self.bridge.call("desktop.live.settings.get", {})
@@ -1200,7 +1200,7 @@ class RemoteBlackboxTests(unittest.TestCase):
         self.assertIs(loaded.get("hasApiKey"), True)
         self.assertFalse(secret in json.dumps(loaded, ensure_ascii=False), "重连后 Live 设置泄露了密钥")
         phone = self._require_phone_tools()
-        self.assertEqual(set(phone.get("tools") or []), EXPECTED_PHONE_TOOLS)
+        self.assertEqual(set(phone.get("tools") or []), _read_manifest_tools())
         self.bridge.assert_no_secret(secret)
 
 

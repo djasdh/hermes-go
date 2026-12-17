@@ -8,7 +8,7 @@
 
 | 用例 | 检查内容 | 本机行为依据 |
 | --- | --- | --- |
-| `test_01_phone_tool_definitions_injected_on_remote` | `tools.list` / `tools.show` 注入 `phone` 工具集，包含与 `tools/hermes_plugin/plugin.yaml` 一致的 16 个 `phone_*` 工具且不含 `phone_diagnostics`。 | `runtime/hermes/guest/phone_bootstrap.py`、`tools/hermes_plugin/`、`docs/design/phone-control.md`。 |
+| `test_01_phone_tool_definitions_injected_on_remote` | `tools.list` / `tools.show` 注入 `phone` 工具集，包含与运行时仓库 `tools/hermes_plugin/plugin.yaml` 声明一致的全部 `phone_*` 工具（以该清单为单一基准，不硬编码名称或数量）且不含 `phone_diagnostics`；清单解析为空或遗漏 `phone_apps` 时测试直接失败。 | `runtime/hermes/guest/phone_bootstrap.py`、`tools/hermes_plugin/`、`docs/design/phone-control.md`。 |
 | `test_02_phone_tool_call_returns_real_device_receipt` | 让远端会话模型调用 `phone_apps`，检查 `tool-call` 结果里的成功回执、设备原文和解析后的真实应用包名；真机模式拒绝离线夹具包名。 | 本机 `phone_apps` 返回 `success/data` 信封和 Android 应用列表；不能只验证模型说了什么。 |
 | `test_03_phone_tool_switch_configuration` | 用 `tools.configure` 禁用/启用当前会话的 `phone` 工具集，检查 `changed/unknown`、`tools.list.enabled` 与 `tools.show` 同步变化。 | `runtime/hermes/README.md` 中 `tools.configure` 用法与 `docs/design/phone-control.md` 的本机开关行为。 |
 | `test_04_live_settings_persist_and_redact_secret` | `desktop.live.settings.get/set` 默认值、保存、`hasApiKey` 脱敏、私有文件 `0600`、重启 Bridge 后保留且不回显密钥。 | `docs/design/live.md`、`bridge/src/live-settings.ts`、`bridge/test/live-settings.test.ts`。 |
@@ -69,7 +69,7 @@
 1. 安装并启动 Hermes Go，在设置 → 连接选择“服务器”，填远端地址和令牌；确认状态显示远端已连接。
 2. 打开“手机操控”主开关（`phone_apps` 不需要无障碍授权），在对话中发送：“只用 phone_apps 查找系统设置，不要打开任何应用。”确认工具卡片/回复返回真实系统包名（例如 `com.android.settings` 或厂商设置包名），而不是模型编造文字。
 3. 关闭“手机操控”主开关后重试同一请求，确认收到明确拒绝（不是成功回执）；再打开开关恢复正常。
-4. 在设置 → 运行时（或通过 `tools.configure`/`tools.list`）禁用 `phone` 工具集，确认手机工具从工具目录消失且模型不再调用；再启用确认恢复 16 个 `phone_*` 定义。
+4. 在设置 → 运行时（或通过 `tools.configure`/`tools.list`）禁用 `phone` 工具集，确认手机工具从工具目录消失且模型不再调用；再启用确认恢复 `plugin.yaml` 声明的全部 `phone_*` 定义。
 5. Live：在 Live 设置页保存一个自定义 OpenAI 兼容提供商（地址、模型、音色、API Key），确认页面只显示“已保存密钥”且不回显 Key；用远端会话开始 Live，委托一句带唯一标记的请求，确认助手回复回到对话且音频/事件正常；挂断后释放会话。不要把真实 Key 贴到 shell 历史或日志里。
 6. 重连：保持远端会话和已保存的 Live 设置，短暂断开 Wi‑Fi/移动网络或重启远端 Webapp，确认 Bridge 自动重连、会话自动恢复、Live 设置在重连后仍在且手机工具仍可用；旧连接上的审批/操作不能被沿用。
 
