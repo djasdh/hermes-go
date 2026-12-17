@@ -63,13 +63,13 @@ void main() {
       await tester.pump();
 
       expect(tester.takeException(), isNull);
-      expect(find.text('思考过程'), findsOneWidget);
+      expect(find.text('Thought'), findsOneWidget);
       expect(find.text('正在思考'), findsNothing);
       expect(find.text('0:04'), findsOneWidget);
       expect(find.textContaining('tok/s'), findsNothing);
       expect(find.textContaining('不应在折叠时可见', findRichText: true), findsNothing);
 
-      await tester.tap(find.text('思考过程'));
+      await tester.tap(find.text('Thought'));
       await _pumpToggle(tester);
       expect(find.textContaining('不应在折叠时可见', findRichText: true), findsWidgets);
     });
@@ -85,7 +85,7 @@ void main() {
       await tester.pump();
       // Same State is kept, still expanded: shows the idle placeholder.
       expect(find.text('暂无思考内容'), findsOneWidget);
-      expect(find.text('思考过程'), findsOneWidget);
+      expect(find.text('Thought'), findsOneWidget);
     });
 
     testWidgets('manual collapse survives text/active updates', (tester) async {
@@ -99,10 +99,10 @@ void main() {
       await tester.pumpWidget(_wrap(const HermesThinkingPanel(text: '第二段思考', active: false)));
       await tester.pump();
 
-      expect(find.text('思考过程'), findsOneWidget);
+      expect(find.text('Thought'), findsOneWidget);
       expect(find.textContaining('第二段思考', findRichText: true), findsNothing);
 
-      await tester.tap(find.text('思考过程'));
+      await tester.tap(find.text('Thought'));
       await _pumpToggle(tester);
       expect(find.textContaining('第二段思考', findRichText: true), findsWidgets);
       expect(tester.takeException(), isNull);

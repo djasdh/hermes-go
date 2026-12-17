@@ -57,7 +57,7 @@ class _HermesThinkingPanelState extends State<HermesThinkingPanel> {
     final colors = AppColors.of(context);
     final active = widget.active;
     final hasText = widget.text.trim().isNotEmpty;
-    final title = active ? '正在思考' : '思考过程';
+    final title = active ? '正在思考' : 'Thought';
     final actionLabel = _expanded ? '收起思考过程' : '展开思考过程';
     final tokens = widget.tokensPerSecond;
     final showTokens = tokens != null && tokens.isFinite && tokens > 0;
