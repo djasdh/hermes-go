@@ -10,9 +10,12 @@ npm ci
 npm run typecheck
 npm test
 node scripts/smoke-local.mjs --hermes-bin /path/to/hermes
+python3 scripts/smoke-turn.py --hermes-bin /path/to/hermes
 ```
 
 Node 版本、协议、上游提交及宿主能力见 [runtime.json](runtime.json)。`npm test` 先打包 `dist/bridge.cjs`，再重放冻结样本，运行 WebSocket 和 JSON Lines 子进程测试。冒烟命令连接本机真实 Gateway，执行 `runtime.describe` 和 `session.list`。打包后按照 [Android Runtime 构建说明](../runtime/hermes/README.md) 生成 rootfs。纯 JS 变化也会改变 Runtime 版本。
+
+`smoke-turn.py` 使用隔离的临时 HOME 和本地 HTTP 合成模型，在真实 Hermes Agent 1.0.4 上验证提交、澄清工具、回执、持久历史和重连。CLI 必须遵循传入的 `HERMES_HOME`。脚本打印测试目录供检查；该 Gateway 空闲退出后可清理目录。
 
 ## JSON Lines v2
 
