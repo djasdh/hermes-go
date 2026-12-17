@@ -22,6 +22,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,15 +30,83 @@ import tarfile
 import tempfile
 import urllib.request
 from pathlib import Path, PurePosixPath
+from typing import Any, Mapping
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = REPO / "runtime" / "out"
 DEFAULT_CACHE = REPO / "runtime" / ".cache"
-HERMES_VERSION = "1.0.4"
-HERMES_COMMIT = "3158e0779add50282a6fa69e16e4eb2a26a9a623"
+RUNTIME_CONTRACT_PATH = REPO / "bridge" / "runtime.json"
+VERSION_PATTERN = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+BRIDGE_SHA_PREFIX_LENGTH = 16
+
+
+class RuntimeContractError(ValueError):
+    """Raised when bridge/runtime.json does not satisfy the build contract."""
+
+
+def _require_text(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise RuntimeContractError(f"{field} must be a non-empty string")
+    return value
+
+
+def _require_positive_int(value: Any, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise RuntimeContractError(f"{field} must be a positive integer")
+    return value
+
+
+def load_runtime_contract(path: Path = RUNTIME_CONTRACT_PATH) -> dict[str, Any]:
+    """Load and validate the shared runtime metadata manifest."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise RuntimeContractError(f"cannot read {path}: {error}") from error
+    if not isinstance(data, dict):
+        raise RuntimeContractError(f"{path} must contain a JSON object")
+    if data.get("schema") != 1:
+        raise RuntimeContractError("schema must be 1")
+    _require_text(data.get("runtime"), "runtime")
+    _require_positive_int(data.get("protocolVersion"), "protocolVersion")
+    _require_text(data.get("hostVersion"), "hostVersion")
+    _require_text(data.get("pythonVersion"), "pythonVersion")
+
+    upstream = data.get("upstream")
+    if not isinstance(upstream, dict):
+        raise RuntimeContractError("upstream must be a JSON object")
+    for field in ("project", "hermesVersion", "hermesCommit", "sharedCommit", "desktopCommit"):
+        _require_text(upstream.get(field), f"upstream.{field}")
+
+    node = data.get("node")
+    if not isinstance(node, dict):
+        raise RuntimeContractError("node must be a JSON object")
+    _require_positive_int(node.get("minimumMajor"), "node.minimumMajor")
+    _require_text(node.get("testedVersion"), "node.testedVersion")
+
+    capabilities = data.get("capabilities")
+    if not isinstance(capabilities, list) or not capabilities:
+        raise RuntimeContractError("capabilities must be a non-empty list")
+    seen: set[str] = set()
+    for index, capability in enumerate(capabilities):
+        text = _require_text(capability, f"capabilities[{index}]")
+        if text in seen:
+            raise RuntimeContractError(f"duplicate capability: {text}")
+        seen.add(text)
+    return data
+
+
+RUNTIME_CONTRACT = load_runtime_contract()
+PROTOCOL_VERSION = RUNTIME_CONTRACT["protocolVersion"]
+HOST_VERSION = RUNTIME_CONTRACT["hostVersion"]
+HERMES_VERSION = RUNTIME_CONTRACT["upstream"]["hermesVersion"]
+HERMES_COMMIT = RUNTIME_CONTRACT["upstream"]["hermesCommit"]
+SHARED_COMMIT = RUNTIME_CONTRACT["upstream"]["sharedCommit"]
+DESKTOP_COMMIT = RUNTIME_CONTRACT["upstream"]["desktopCommit"]
+NODE_VERSION = RUNTIME_CONTRACT["node"]["testedVersion"]
+NODE_MINIMUM_MAJOR = RUNTIME_CONTRACT["node"]["minimumMajor"]
+PYTHON_VERSION = RUNTIME_CONTRACT["pythonVersion"]
+CAPABILITIES = tuple(RUNTIME_CONTRACT["capabilities"])
 UBUNTU_VERSION = "24.04.5"
-NODE_VERSION = "24.22.1"
-PYTHON_VERSION = "3.14.11"
 PBS_RELEASE = "20261211"
 PROOT_VERSION = "5.1.107.105"
 TALLOC_VERSION = "2.5.0"
@@ -75,6 +144,66 @@ def sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def is_safe_version(version: str) -> bool:
+    """Match the Kotlin HermesRuntimePaths version-directory contract."""
+    return bool(VERSION_PATTERN.fullmatch(version))
+
+
+def build_runtime_version(contract: Mapping[str, Any], bridge_digest: str) -> str:
+    """Build a versioned runtime id from the manifest contract and Bridge JS."""
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", bridge_digest):
+        raise ValueError("bridge_digest must be a full SHA-256 hex digest")
+    upstream = contract["upstream"]
+    node = contract["node"]
+    runtime_version = (
+        f"p0-3-hermes{upstream['hermesVersion']}-host{contract['hostVersion']}"
+        f"-node{node['testedVersion']}-python{contract['pythonVersion']}"
+        f"-{bridge_digest.lower()[:BRIDGE_SHA_PREFIX_LENGTH]}"
+    )
+    if not is_safe_version(runtime_version):
+        raise RuntimeContractError(f"unsafe runtimeVersion: {runtime_version}")
+    return runtime_version
+
+
+def build_manifest(
+    contract: Mapping[str, Any],
+    *,
+    abi: str,
+    archive_name: str,
+    archive_bytes: int,
+    archive_sha256: str,
+    uncompressed_bytes: int,
+    bridge_digest: str,
+) -> dict[str, Any]:
+    """Create hermes-manifest.json from bridge/runtime.json and built artifacts."""
+    upstream = contract["upstream"]
+    node = contract["node"]
+    return {
+        "schema": 1,
+        "runtime": contract["runtime"],
+        "protocolVersion": contract["protocolVersion"],
+        "hostVersion": contract["hostVersion"],
+        "runtimeVersion": build_runtime_version(contract, bridge_digest),
+        "abi": abi,
+        "archive": archive_name,
+        "archiveBytes": archive_bytes,
+        "archiveSha256": archive_sha256,
+        "uncompressedBytes": uncompressed_bytes,
+        "hermesVersion": upstream["hermesVersion"],
+        "hermesCommit": upstream["hermesCommit"],
+        "sharedCommit": upstream["sharedCommit"],
+        "desktopCommit": upstream["desktopCommit"],
+        "nodeVersion": node["testedVersion"],
+        "nodeMinimumMajor": node["minimumMajor"],
+        "pythonVersion": contract["pythonVersion"],
+        "bridgeVersion": contract["hostVersion"],
+        "capabilities": list(contract["capabilities"]),
+        "bridge": "/opt/hermes-go/bridge/bridge.cjs",
+        "hermes": "/opt/hermes-go/bin/hermes",
+        "node": "/opt/hermes-go/bin/node",
+    }
 
 
 def download(url: str, destination: Path, expected: str | None = None, mirrors: tuple[str, ...] = ()) -> Path:
@@ -283,6 +412,9 @@ def build(abi: str, out_root: Path, cache: Path, hermes_source: Path | None, bri
     )
 
     log("stage bridge")
+    if not bridge.is_file():
+        raise SystemExit(f"missing bridge build: {bridge}")
+    bridge_digest = sha256(bridge)
     bridge_target = rootfs / "opt/hermes-go/bridge/bridge.cjs"
     bridge_target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(bridge, bridge_target)
@@ -379,22 +511,16 @@ exec /opt/hermes-go/bin/node /opt/hermes-go/bridge/bridge.cjs
         tar.add(rootfs, arcname=".", recursive=True, filter=normalize)
 
     uncompressed = sum(item.stat().st_size for item in rootfs.rglob("*") if item.is_file())
-    manifest = {
-        "schema": 1,
-        "runtimeVersion": f"p0-3-hermes{HERMES_VERSION}-node{NODE_VERSION}-python{PYTHON_VERSION}",
-        "abi": abi,
-        "archive": archive.name,
-        "archiveBytes": archive.stat().st_size,
-        "archiveSha256": sha256(archive),
-        "uncompressedBytes": uncompressed,
-        "hermesVersion": HERMES_VERSION,
-        "nodeVersion": NODE_VERSION,
-        "pythonVersion": PYTHON_VERSION,
-        "bridgeVersion": "0.1.0",
-        "bridge": "/opt/hermes-go/bridge/bridge.cjs",
-        "hermes": "/opt/hermes-go/bin/hermes",
-        "node": "/opt/hermes-go/bin/node",
-    }
+    archive_digest = sha256(archive)
+    manifest = build_manifest(
+        RUNTIME_CONTRACT,
+        abi=abi,
+        archive_name=archive.name,
+        archive_bytes=archive.stat().st_size,
+        archive_sha256=archive_digest,
+        uncompressed_bytes=uncompressed,
+        bridge_digest=bridge_digest,
+    )
     write_text(assets / "hermes-manifest.json", json.dumps(manifest, indent=2) + "\n")
     log(f"archive {archive} ({archive.stat().st_size / 1024 / 1024:.1f} MiB)")
     log(f"manifest {assets / 'hermes-manifest.json'}")
