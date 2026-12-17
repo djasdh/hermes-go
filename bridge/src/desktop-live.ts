@@ -3,6 +3,8 @@ import { chatMessageText, collectUnspokenTurnSpeech } from '../../third_party/he
 import { toLiveHistory } from '../../third_party/hermes-desktop/src/lib/voice-live.ts'
 import { createLiveHook } from './live-hook.ts'
 import { withLiveMedia, type LiveMedia } from './live-media.ts'
+import { OpenAIRealtimeWire } from './live-openai-wire.ts'
+import type { LiveSettings } from './live-settings.ts'
 import { BridgeError, isRecord } from './protocol.ts'
 
 type Fields = Record<string, unknown>
@@ -13,6 +15,7 @@ interface Host {
   profile: string
   session_id: string
   epoch: string
+  settings: LiveSettings
   emit(event: string, data: Fields): void
   state(): { messages: Message[]; busy: boolean; executionGeneration?: number }
   request(method: string, params: Fields): Promise<unknown>
@@ -26,6 +29,7 @@ export class DesktopLive implements LiveMedia {
   readonly host: Host
   readonly http: LiveMedia['http']
   private hook?: ReturnType<typeof createLiveHook>
+  private wire?: OpenAIRealtimeWire
   private forward?: (event: Signal) => void
   private waiting?: { type: string; resolve(value: string): void; reject(error: Error): void }
   private timeout?: NodeJS.Timeout
@@ -45,15 +49,23 @@ export class DesktopLive implements LiveMedia {
     const { profile, state } = this.host
     const messages = () => state().messages
     const last = () => messages().findLast(m => m.role === 'assistant' && !m.hidden)
+    const seedHistory = () => toLiveHistory(messages()
+      .filter(m => !m.hidden && (m.role === 'user' || m.role === 'assistant'))
+      .map(m => ({ role: m.role as 'assistant' | 'user', text: chatMessageText(m) })))
     const consume = () => { this.spoken = last()?.id ?? null }
     consume()
     this.publish()
     withLiveMedia(this, () => {
+      if (this.host.settings.provider === 'openai') {
+        this.wire = new OpenAIRealtimeWire(
+          frame => this.media('send', { text: frame }),
+          frame => this.forward?.({ type: 'message', text: frame }),
+        )
+        this.wire.seed(seedHistory())
+      }
       this.hook = createLiveHook({
         profile, busy: state().busy,
-        seedHistory: () => toLiveHistory(messages()
-          .filter(m => !m.hidden && (m.role === 'user' || m.role === 'assistant'))
-          .map(m => ({ role: m.role as 'assistant' | 'user', text: chatMessageText(m) }))),
+        seedHistory,
         pendingResponse: () => collectUnspokenTurnSpeech(messages(), this.spoken,
           m => m.voiceAside === true, { turnRunning: state().busy }),
         consumePendingResponse: consume,
@@ -132,7 +144,10 @@ export class DesktopLive implements LiveMedia {
   open() { return this.exchange('open', {}) }
   async answer(sdp: string) { await this.exchange('answer', { sdp }) }
   listen(callback: (event: Signal) => void) { this.forward = callback }
-  send(text: string) { this.media('send', { text }) }
+  send(text: string) {
+    if (this.wire) this.wire.outbound(text)
+    else this.media('send', { text })
+  }
   mute(muted: boolean) { this.media('mute', { muted }) }
   silence(muted: boolean) { this.media('silence', { muted }) }
 
@@ -157,7 +172,8 @@ export class DesktopLive implements LiveMedia {
       this.forward?.({ type })
       this.end('Live 媒体连接已关闭')
     } else if (type === 'message' && typeof text === 'string') {
-      this.forward?.({ type, text })
+      if (this.wire) this.wire.inbound(text)
+      else this.forward?.({ type, text })
     } else if ((type === 'level' || type === 'speaking') && typeof level === 'number') {
       this.forward?.({ type, level })
     } else return false
@@ -182,6 +198,7 @@ export class DesktopLive implements LiveMedia {
       this.forward?.({ type: 'closed' })
       this.hook?.dispose()
     } finally {
+      this.wire = undefined
       this.close()
       this.host.release()
     }

@@ -9,9 +9,17 @@
 - `DesktopHistory` 的 REST 传输复用本地 `native-http` 票据或远端会话令牌。`POST /api/audio/voice-live/session` 交换 SDP，原样保留尾部 CRLF。返回 `release_id` 时交由原会话向同一后端的 `/api/audio/voice-live/release` 释放。
 - Android 通过 `flutter_webrtc` 采集和播放音频，`LiveMediaHost` 只管理媒体句柄、通道与设备回调。原始音频不经过 Node 或 Flutter 消息通道。只有手动开始 Live 才开麦，离开前台时释放。
 
+## 语音提供商设置
+
+Live 设置页可选择默认的 Hermes Gateway（GPT-Live），或自定义 OpenAI 兼容 Realtime WebRTC 服务。自定义模式保存 API 前缀地址（例如 `https://api.openai.com/v1`，本机地址可用 `http://127.0.0.1:端口/v1`）、模型、音色和 API Key；保存后下一通通话生效。地址必须为 HTTPS 或本机 HTTP，页面不回显已保存的 Key。设置保存在 Node 数据目录的 `live-settings.json`（0600），网关探活、通话事件、界面状态与日志都不携带 Key。修改地址时若未输入新 Key，会自动清除旧 Key，避免凭据被发送到新端点。
+
+自定义端点由 Node 直接发起标准 Realtime WebRTC 协商（`POST <baseUrl>/realtime/calls`），通话经标准 Realtime 事件与官方会话的 GPT-Live 事件做本机转换；业务委托、历史、朗读和 Desktop 状态仍走现有同一套 `DesktopLive`/`DesktopRuntime` 链条，不经过 Hermes Gateway 的 `/api/audio/voice-live/*`。官方会话所需工具调用由兼容适配层映射为标准 Realtime 工具调用，不向端点发送 GPT-Live 私有事件。
+
 ## Bridge v2
 
 `desktop.live.start` 使用当前运行时会话 ID，返回 `{callId}`。`desktop.live.changed` 每次给出该通话的完整显示状态：`callId`、`profile`、`session_id`、`epoch`、`status`、`muted`、`caption`、`error`。`desktop.live.mute` 切换静音，`desktop.live.stopTurn` 提示模型立即回答，`desktop.live.end` 挂断。
+
+`desktop.live.settings.get` 返回 `{provider, baseUrl, model, voice, hasApiKey}`；`desktop.live.settings.set` 接受这些字段以及可选 `apiKey`（省略保留、空串清除），返回同样的脱敏设置。这两个方法不要求 Desktop 连接，可在运行时启动后先保存设置；返回与事件中均不含密钥。
 
 `desktop.live.media` 向设备发送 `open / answer / send / mute / silence / close`；设备用 `desktop.live.signal` 回传 `offer / answered / open / message / speaking / level / closed / error`。每帧带 `callId`，过期回执被丢弃。通道 `oai-events` 的文本由官方会话解码。
 

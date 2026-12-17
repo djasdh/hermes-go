@@ -19,12 +19,14 @@ interface Waiter {
 export class BridgeHarness {
   readonly messages: BridgeOutboundMessage[] = []
   readonly bridge: HermesBridge
+  readonly dataDirectory: string
   private readonly waiters: Waiter[] = []
   private sequence = 0
 
   constructor(options: Partial<HermesBridgeOptions> = {}) {
-    const dataDirectory = mkdtempSync(join(tmpdir(), 'desktop-test-'))
-    process.once('exit', () => rmSync(dataDirectory, { recursive: true, force: true }))
+    const dataDirectory = options.dataDirectory ?? mkdtempSync(join(tmpdir(), 'desktop-test-'))
+    if (!options.dataDirectory) process.once('exit', () => rmSync(dataDirectory, { recursive: true, force: true }))
+    this.dataDirectory = dataDirectory
     this.bridge = new HermesBridge({
       dataDirectory,
       traceGateway: data => this.record({ type: 'event', event: 'trace.gateway', data }),

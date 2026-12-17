@@ -7,6 +7,8 @@ import { DesktopInteractions, type DesktopServerRequest } from './desktop-intera
 import { DesktopJournal } from './desktop-journal.ts'
 import { DesktopLeases } from './desktop-leases.ts'
 import { DesktopLive } from './desktop-live.ts'
+import { openAIRealtimeHttp } from './live-openai.ts'
+import { LiveSettingsStore } from './live-settings.ts'
 import { DesktopState } from './desktop-state.ts'
 import { DesktopTranscript } from './desktop-transcript.ts'
 import { applyStream, createClientSessionState, inheritStream, releaseStream } from './message-stream.ts'
@@ -39,7 +41,8 @@ export class DesktopRuntime {
   get connectionEpoch() { return this.epoch || undefined }
 
   constructor(private readonly directory: string, private readonly emit: Emit,
-    private readonly respond: (params: Fields) => Promise<unknown>, private readonly trace?: (event: Fields) => void) {}
+    private readonly respond: (params: Fields) => Promise<unknown>, private readonly trace?: (event: Fields) => void,
+    private readonly liveSettings = new LiveSettingsStore(directory)) {}
 
   attach(client: GatewayClient, grant: DesktopHistoryOptions) {
     const url = new URL(grant.url)
@@ -208,13 +211,16 @@ export class DesktopRuntime {
     if (!session || !this.leases.has(profile, id)) throw new BridgeError('NO_SESSION', '请先打开对话')
     const session_id = session.session_id
     const target = { session_id, profile }
+    const settings = this.liveSettings.runtime()
     const call: DesktopLive = new DesktopLive({
-      ...target, epoch, emit: this.emit,
+      ...target, epoch, emit: this.emit, settings,
       state: () => {
         const snapshot = state.peek(profile, session_id)
         return { messages: snapshot?.messages ?? [], busy: !!snapshot?.busy, executionGeneration: snapshot?.executionGeneration }
       },
-      http: (path, body) => history.liveRequest(profile, path, body),
+      http: settings.provider === 'openai'
+        ? openAIRealtimeHttp(settings, new AbortController().signal)
+        : (path, body) => history.liveRequest(profile, path, body),
       request: async (method, params) => {
         const releases: Array<() => void> = []
         try { return await this.request(method, { ...target, ...params }, undefined, releases, { epoch }) }
