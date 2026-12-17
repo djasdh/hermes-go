@@ -11,6 +11,7 @@ permissions:
 
 env:
   FLUTTER_VERSION: 3.44.8
+  NODE_VERSION: '24.22.1'
   HERMES_MAVEN_MIRRORS: '0'
   HERMES_TEST_FONT_DIR: /usr/share/fonts/opentype/noto
   TZ: Asia/Shanghai
@@ -26,7 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: '24.22.1'
+          node-version: ${{ env.NODE_VERSION }}
           cache: npm
           cache-dependency-path: bridge/package-lock.json
       - run: npm ci
@@ -45,6 +46,8 @@ jobs:
   app:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      HERMES_KOTLIN_MAVEN: ${{ github.workspace }}/runtime/.cache/kotlin-maven
     defaults:
       run:
         working-directory: app
@@ -54,9 +57,26 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+          cache: gradle
+          cache-dependency-path: |
+            app/android/**/*.gradle.kts
+            app/android/gradle/wrapper/gradle-wrapper.properties
+            app/pubspec.lock
+            runtime/hermes/dependencies.lock.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
-          node-version: '24'
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: bridge/package-lock.json
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: runtime/.cache/release
+          key: hermes-deps-${{ hashFiles('runtime/hermes/dependencies.lock.json') }}
+      - name: 加载锁定的 Flutter Kotlin 插件仓库
+        working-directory: .
+        run: |
+          python3 tooling/kotlin_cache.py
+          install -Dm644 tooling/kotlin-cache.init.gradle "$HOME/.gradle/init.d/hermes-kotlin.gradle"
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -66,9 +86,6 @@ jobs:
       - run: |
           sudo apt-get update -q
           sudo apt-get install -y fonts-noto-cjk fonts-noto-cjk-extra
-      - run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: npm ci
         working-directory: bridge
       - run: python3 tool/l10n_merge.py --check

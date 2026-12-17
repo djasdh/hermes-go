@@ -17,12 +17,12 @@
     "dev": "tsx src/main.ts"
   },
   "devDependencies": {
-    "@types/node": "^24.0.0",
-    "@types/ws": "^8.18.0",
-    "esbuild": "^0.28.2",
-    "tsx": "^4.23.16",
-    "typescript": "^5.9.0",
-    "ws": "^8.23.2"
+    "@types/node": "24.19.5",
+    "@types/ws": "8.18.2",
+    "esbuild": "0.28.2",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "ws": "8.23.2"
   },
   "dependencies": {
     "nanostores": "1.4.2"

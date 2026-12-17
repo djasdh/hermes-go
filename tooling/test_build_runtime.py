@@ -7,13 +7,16 @@ provenance contract, runtimeVersion, bridge freshness proof and stale detection.
 import hashlib
 import importlib.util
 import json
+import lzma
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -22,7 +25,64 @@ spec = importlib.util.spec_from_file_location("hermes_build_runtime", BUILDER_PA
 runtime_builder = importlib.util.module_from_spec(spec)
 assert spec.loader is not None
 sys.modules[spec.name] = runtime_builder
-spec.loader.exec_module(runtime_builder)
+sys.path.insert(0, str(BUILDER_PATH.parent))
+try:
+    spec.loader.exec_module(runtime_builder)
+finally:
+    sys.path.pop(0)
+
+
+class ReleaseCacheTest(unittest.TestCase):
+    def test_only_verified_downloads_become_cache_hits(self):
+        cache = runtime_builder.dependency_cache
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            spec = {"file": "test.zip", "tag": "deps-test", "sha256": hashlib.sha256(b"locked").hexdigest()}
+            calls = []
+
+            def download(url, target, expected):
+                calls.append(url)
+                target.write_bytes(b"bad" if len(calls) == 1 else b"locked")
+                return target
+
+            with self.assertRaises(SystemExit):
+                cache.asset(root, spec, download)
+            self.assertFalse(list(root.rglob("test.zip")))
+            path = cache.asset(root, spec, download)
+            self.assertEqual(path.read_bytes(), b"locked")
+            self.assertEqual(cache.asset(root, spec, download), path)
+            self.assertEqual(len(calls), 2)
+            path.write_bytes(b"corrupt")
+            self.assertEqual(cache.asset(root, spec, download).read_bytes(), b"locked")
+            self.assertEqual(len(calls), 3)
+
+    def test_cached_dependencies_preserve_modes_and_get_exactly_one_current_bridge(self):
+        cache = runtime_builder.dependency_cache
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            package = root / "deps.zip"
+            inputs = {"abi": "arm64-v8a", "pythonLocks": "test"}
+            node = tarfile.TarInfo("opt/hermes-go/bin/node")
+            node.size = 4
+            node.mode = 0o755
+            with zipfile.ZipFile(package, "w") as bundle:
+                bundle.writestr("inputs.json", json.dumps({"inputs": inputs, "bytes": 4}))
+                bundle.writestr("base.xz", lzma.compress(node.tobuf() + b"node" + bytes(508)))
+                for name in cache.LIBRARIES:
+                    bundle.writestr(name, name)
+            archive, jni, bridge = root / "rootfs.tar.xz", root / "jni", root / "bridge.cjs"
+            with self.assertRaises(SystemExit):
+                cache.assemble(package, {**inputs, "pythonLocks": "changed"}, archive, jni, bridge)
+            self.assertFalse(archive.exists())
+            for content in (b"first", b"next" * 1024):
+                bridge.write_bytes(content)
+                self.assertEqual(cache.assemble(package, inputs, archive, jni, bridge), 4 + len(content))
+                with tarfile.open(archive, "r:xz") as tar:
+                    self.assertEqual(tar.getnames(), [node.name, "./" + cache.BRIDGE])
+                    self.assertEqual(tar.getmember(node.name).mode, 0o755)
+                    self.assertEqual(tar.extractfile(node.name).read(), b"node")
+                    self.assertEqual(tar.extractfile("./" + cache.BRIDGE).read(), content)
+                self.assertEqual((jni / "libproot.so").read_bytes(), b"libproot.so")
 
 
 class BuildRuntimeMetadataTest(unittest.TestCase):

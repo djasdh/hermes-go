@@ -83,7 +83,7 @@ bridge/src/（`bridge/runtime.json` 声明协议、来源和宿主版本）
 bridge/dist/bridge.cjs + bridge/dist/bridge.meta.json（必须由当前 bridge/src 构建）
 runtime/hermes/locks/hermes-1.0.4/requirements-linux-arm64.txt
 runtime/hermes/locks/hermes-1.0.4/overrides.txt
-uv（交叉安装 aarch64 wheels）
+Python 3.11+；仅从上游重建依赖包需要 uv 0.11.6
 ```
 
 构建（推荐统一入口，先重打 bridge，再确保 runtime 与当前 bridge 一致）：
@@ -107,14 +107,32 @@ Hermes/shared commit、`nodeMinimumMajor`、`capabilities` 等都从 bridge mani
 `--reuse-if-current` 只在 `runtime/out/<abi>/build-stamp.json` 证明 builder、
 bridge 源码、bridge 产物、lock 文件和版本全部一致，且 archive/manifest/jniLibs
 完整时才跳过；`tooling/prepare_runtime.py`、`tooling/build-apk.sh` 与 Gradle 的
-`prepareHeadlessRuntime` 任务都走这一路径。缺失 `uv`、bridge 依赖、lock 文件等
-前置条件时会在下载前明确报错，不会静默复用旧的 `runtime/out`。
+`prepareHeadlessRuntime` 任务都走这一路径。缺失 Bridge 依赖或 lock 文件时会明确报错。
 
 `runtimeVersion` 形如
 `p0-3-hermes1.0.4-host0.3.0-node24.22.1-python3.14.11-9cdb169fbc132afb`，末尾是打包后
 Bridge SHA-256 的前 16 位。同一宿主版本也能区分 JS 变化。Android 仅允许激活协议 v2 的运行时。
 
-产物：
+### Release 依赖缓存
+
+[dependencies.lock.json](dependencies.lock.json) 固定每个资产的 Release 标签、文件名和 SHA-256。下载路径为 `runtime/.cache/release/<tag>/<file>`；手工把同名文件放入该目录也可以离线使用。每次使用前核对摘要，发生损坏时重新下载，不回退到浮动版本。
+
+- `hermes-deps-arm64-v8a.zip` 包含 Ubuntu Base 24.04.5、Node.js 24.22.1、Python 3.14.11、Hermes Agent 1.0.4、锁定的 Python 包和四个原生库。`base.xz` 是 tar 前缀，不含 Bridge 或结束块。打包时添加只含当前 Bridge 和 tar 结束块的第二段 XZ 流，Android 的 `XZInputStream` 连续读取两段。最终归档仍校验完整 SHA-256。普通构建不需要解压到构建机的 `rootfs/`。
+- `flutter-kotlin-maven.zip` 提供 Flutter 3.44.8 使用的 Gradle 9.3.1 Kotlin DSL 6.4.2 插件依赖（Kotlin 2.2.21）。CI 执行 `python3 tooling/kotlin_cache.py` 解包并加载 `tooling/kotlin-cache.init.gradle`。本机可设置 `HERMES_KOTLIN_MAVEN=$PWD/runtime/.cache/kotlin-maven` 后在 `app/android` 运行 `./gradlew -I ../../tooling/kotlin-cache.init.gradle :gradle:buildEnvironment --offline`。其他 Gradle、npm 和 Pub 依赖使用各自的 CI 缓存。
+
+刷新依赖时先更新版本与锁文件。使用独立输出目录从上游构建，确认版本、许可及对应源码，再生成新资产：
+
+```sh
+node bridge/scripts/build.mjs
+python3 runtime/hermes/build_runtime.py --from-source --out runtime/.cache/source-build
+python3 runtime/hermes/dependency_cache.py runtime/.cache/source-build/arm64-v8a runtime/.cache/hermes-deps-arm64-v8a.zip
+# 使用已完成 Flutter 构建的 Gradle 缓存；只读取指定版本的 Maven 模块
+python3 tooling/kotlin_cache.py --pack runtime/.cache/flutter-kotlin-maven.zip --license /path/to/Apache-2.0.txt
+```
+
+将新标签、文件名和脚本打印的摘要写入 `dependencies.lock.json`，用新标签发布依赖包、对应源码、许可和 `SHA256SUMS`，保留旧资产供历史提交复用。仅修改 Bridge 不需要发布新缓存。
+
+### 产物
 
 ```text
 runtime/out/arm64-v8a/assets/runtime/hermes-rootfs-arm64-v8a.tar.xz
@@ -130,7 +148,7 @@ Gradle 的 `arm64` flavor 会把 `runtime/out/arm64-v8a/assets` 和
 `useLegacyPackaging=true`，让 PRoot 能从 `nativeLibraryDir` 执行。
 
 `runtime/out`、`bridge/dist` 均在 `.gitignore` 中，不提交仓库。CI 中 APK 任务会先
-`npm ci` 安装 bridge 依赖并准备 `uv`，然后由 `tooling/build-apk.sh` 的 arm64
+`npm ci` 安装 Bridge 依赖并恢复 Release 缓存，然后由 `tooling/build-apk.sh` 的 arm64
 preflight 按 bridge/src → bridge/dist → runtime archive + manifest 顺序构建。
 本地直接执行 `flutter build apk --flavor arm64` 时，Gradle 的
 `prepareHeadlessRuntime` 任务执行同一 preflight，因此过期或缺资产会先被修复，
@@ -158,7 +176,7 @@ HermesRuntimeController.start
 /opt/hermes-go/python
 ```
 
-运行时依赖通过 `uv pip install --python-platform aarch64-unknown-linux-gnu`
+从上游重建依赖包时，通过 `uv pip install --python-platform aarch64-unknown-linux-gnu`
 交叉安装；`pillow` 由 `overrides.txt` 固定为 13.0.0，避免 Hermes 的
 `browser-harness` 与主项目 Pillow 版本冲突。
 

@@ -34,6 +34,11 @@ import urllib.request
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
+if __package__:
+    from . import dependency_cache
+else:
+    import dependency_cache
+
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = REPO / "runtime" / "out"
 DEFAULT_CACHE = REPO / "runtime" / ".cache"
@@ -331,6 +336,16 @@ def verify_bridge_artifact(bridge: Path, repo: Path = REPO) -> None:
         )
 
 
+def dependency_inputs(abi: str, meta: Mapping[str, Any], repo: Path = REPO) -> dict[str, Any]:
+    return {
+        "abi": abi,
+        "pins": PIN,
+        "hermesCommit": meta["upstream"]["hermesCommit"],
+        "pythonLocks": lock_input_digest(meta["upstream"]["hermesVersion"], repo),
+        "format": 1,
+    }
+
+
 def _expected_stamp_inputs(
     abi: str,
     meta: Mapping[str, Any],
@@ -338,14 +353,17 @@ def _expected_stamp_inputs(
     repo: Path,
     hermes_source: str | None = None,
 ) -> dict[str, object]:
+    bridge_digest = sha256(bridge)
     return {
         "schema": RUNTIME_STAMP_SCHEMA,
         "abi": abi,
-        "runtimeVersion": build_runtime_version(meta, sha256(bridge)),
+        "runtimeVersion": build_runtime_version(meta, bridge_digest),
         "hostVersion": meta["hostVersion"],
         "builderSha256": sha256(Path(__file__).resolve()),
+        "cacheCodeSha256": sha256(Path(dependency_cache.__file__)),
+        "dependenciesSha256": sha256(dependency_cache.LOCK),
         "bridgeSourceSha256": bridge_source_digest(repo),
-        "bridgeDistSha256": sha256(bridge),
+        "bridgeDistSha256": bridge_digest,
         "locksSha256": lock_input_digest(meta['upstream']['hermesVersion'], repo),
         "hermesSource": hermes_source,
         "nodeVersion": NODE_VERSION,
@@ -381,6 +399,8 @@ def runtime_reuse_reason(
         "runtimeVersion": "runtimeVersion",
         "hostVersion": "hostVersion",
         "builderSha256": "build_runtime.py",
+        "cacheCodeSha256": "dependency_cache.py",
+        "dependenciesSha256": "dependencies.lock.json",
         "bridgeSourceSha256": "bridge/src",
         "bridgeDistSha256": "bridge/dist/bridge.cjs",
         "locksSha256": "Hermes lock files",
@@ -406,6 +426,8 @@ def runtime_reuse_reason(
     for path in required:
         if not path.is_file():
             return f"missing runtime output {path}"
+    if stamp.get("jniSha256") != {name: sha256(jni / name) for name in dependency_cache.LIBRARIES}:
+        return "native library digest differs from build stamp"
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
@@ -422,7 +444,7 @@ def runtime_reuse_reason(
         archive_bytes=archive_path.stat().st_size,
         archive_sha256=sha256(archive_path),
         uncompressed_bytes=uncompressed,
-        bridge_digest=sha256(bridge),
+        bridge_digest=expected["bridgeDistSha256"],
     )
     for key, value in expected_manifest.items():
         if manifest.get(key) != value:
@@ -443,14 +465,19 @@ def write_runtime_stamp(
     archive: Path,
     manifest_path: Path,
     hermes_source: Path | None = None,
+    from_source: bool = False,
 ) -> None:
     source_marker = None if hermes_source is None else str(hermes_source.resolve())
     stamp = _expected_stamp_inputs(abi, meta, bridge, repo, source_marker)
+    if from_source:
+        stamp["dependencyInputs"] = dependency_inputs(abi, meta, repo)
+        stamp["dependenciesSha256"] = None
     stamp.update(
         {
             "archive": archive.name,
             "archiveSha256": sha256(archive),
             "manifestSha256": sha256(manifest_path),
+            "jniSha256": {name: sha256(work / "jniLibs" / abi / name) for name in dependency_cache.LIBRARIES},
         }
     )
     write_text(work / RUNTIME_STAMP_NAME, json.dumps(stamp, indent=2) + "\n")
@@ -472,11 +499,11 @@ def _resolve_uv(uv: str) -> str:
 def validate_build_inputs(
     abi: str,
     bridge: Path,
-    uv: str,
+    uv: str | None,
     meta: Mapping[str, Any],
     hermes_source: Path | None,
     repo: Path = REPO,
-) -> str:
+) -> str | None:
     if abi not in ABI:
         raise SystemExit(f"unsupported ABI: {abi}")
     if not bridge.is_file():
@@ -485,7 +512,7 @@ def validate_build_inputs(
     if hermes_source is not None and not hermes_source.is_dir():
         raise SystemExit(f"missing --hermes-source directory: {hermes_source}")
     lock_input_digest(meta['upstream']['hermesVersion'], repo)
-    return _resolve_uv(uv)
+    return _resolve_uv(uv) if uv is not None else None
 
 
 def download(
@@ -615,7 +642,7 @@ def build(
     cache: Path,
     hermes_source: Path | None,
     bridge: Path,
-    uv: str,
+    uv: str | None,
     *,
     metadata: Mapping[str, Any] | None = None,
     reuse_if_current: bool = False,
@@ -641,6 +668,16 @@ def build(
     # Invalidate the proof before touching outputs so an interrupted build can
     # never leave the old stamp attached to a new archive/manifest mismatch.
     (work / RUNTIME_STAMP_NAME).unlink(missing_ok=True)
+    if uv is None:
+        spec = json.loads(dependency_cache.LOCK.read_text(encoding="utf-8"))[abi]
+        package = dependency_cache.asset(cache, spec, download)
+        log(f"reuse {package.name}; append current Bridge")
+        archive = assets / f"hermes-rootfs-{abi}.tar.xz"
+        uncompressed = dependency_cache.assemble(
+            package, dependency_inputs(abi, meta, repo), archive, jni, bridge,
+        )
+        finish_build(work, abi, meta, bridge, repo, archive, uncompressed, sha256(bridge), None)
+        return
     if rootfs.exists():
         shutil.rmtree(rootfs)
     rootfs.mkdir(parents=True)
@@ -848,6 +885,10 @@ exec /opt/hermes-go/bin/node /opt/hermes-go/bridge/bridge.cjs
         tar.add(rootfs, arcname=".", recursive=True, filter=normalize)
 
     uncompressed = sum(item.stat().st_size for item in rootfs.rglob("*") if item.is_file())
+    finish_build(work, abi, meta, bridge, repo, archive, uncompressed, sha256(bridge_target), hermes_source, True)
+
+
+def finish_build(work, abi, meta, bridge, repo, archive, uncompressed, bridge_digest, hermes_source, from_source=False):
     archive_digest = sha256(archive)
     manifest = build_manifest(
         meta,
@@ -856,14 +897,14 @@ exec /opt/hermes-go/bin/node /opt/hermes-go/bridge/bridge.cjs
         archive_bytes=archive.stat().st_size,
         archive_sha256=archive_digest,
         uncompressed_bytes=uncompressed,
-        bridge_digest=sha256(bridge_target),
+        bridge_digest=bridge_digest,
     )
-    manifest_path = assets / "hermes-manifest.json"
+    manifest_path = archive.parent / "hermes-manifest.json"
     write_text(manifest_path, json.dumps(manifest, indent=2) + "\n")
-    write_runtime_stamp(work, abi, meta, bridge, repo, archive, manifest_path, hermes_source)
+    write_runtime_stamp(work, abi, meta, bridge, repo, archive, manifest_path, hermes_source, from_source)
     log(f"archive {archive} ({archive.stat().st_size / 1024 / 1024:.1f} MiB)")
     log(f"manifest {manifest_path}")
-    log(f"jniLibs {jni}")
+    log(f"jniLibs {work / 'jniLibs' / abi}")
 
 
 def main() -> int:
@@ -873,33 +914,23 @@ def main() -> int:
     parser.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     parser.add_argument("--hermes-source", type=Path, help="extracted hermes-agent source; skips the download")
     parser.add_argument("--bridge", type=Path, default=REPO / "bridge" / "dist" / "bridge.cjs")
-    parser.add_argument("--uv", default=shutil.which("uv") or "uv")
+    parser.add_argument("--from-source", action="store_true", help="从锁定的上游输入重新生成依赖，不使用 Release")
+    parser.add_argument("--uv", help="指定从上游构建使用的 uv 路径")
     parser.add_argument(
         "--reuse-if-current",
         action="store_true",
         help="skip rebuilding runtime/out only when its build stamp proves it matches current bridge/src/locks",
     )
     args = parser.parse_args()
-    meta = load_bridge_metadata(REPO)
-    validate_build_inputs(args.abi, args.bridge.resolve(), args.uv, meta, args.hermes_source, REPO)
-    bridge = args.bridge.resolve()
-    out_root = args.out.resolve()
-    if args.reuse_if_current:
-        reason = runtime_reuse_reason(out_root, args.abi, meta, bridge, REPO, args.hermes_source)
-        if reason is None:
-            log(f"runtime/out/{args.abi} is current for {build_runtime_version(meta, sha256(bridge))}; skipping rebuild")
-            return 0
-        log(f"runtime/out/{args.abi} is stale ({reason}); rebuilding")
+    source = args.from_source or args.hermes_source is not None or args.uv is not None
     build(
         args.abi,
-        out_root,
+        args.out.resolve(),
         args.cache.resolve(),
         args.hermes_source,
-        bridge,
-        args.uv,
-        metadata=meta,
-        reuse_if_current=False,
-        repo=REPO,
+        args.bridge.resolve(),
+        (args.uv or "uv") if source else None,
+        reuse_if_current=args.reuse_if_current and not source,
     )
     return 0
 

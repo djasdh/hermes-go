@@ -1,0 +1,12 @@
+{
+  "arm64-v8a": {
+    "tag": "deps-20261217.1",
+    "file": "hermes-deps-arm64-v8a.zip",
+    "sha256": "b7535e3d44f3712b6a4f6fd8a7ede9f805ebcb874c02875933e00d27668cb112"
+  },
+  "kotlin": {
+    "tag": "deps-20261217.1",
+    "file": "flutter-kotlin-maven.zip",
+    "sha256": "3538fda886a591f03d46e31ef088fc60fdca5fdcb903d21d47335295843cb423"
+  }
+}

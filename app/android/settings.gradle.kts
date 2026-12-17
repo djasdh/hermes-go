@@ -11,8 +11,12 @@ pluginManagement {
     includeBuild("$flutterSdkPath/packages/flutter_tools/gradle")
 
     repositories {
-        // Prefer the Tsinghua mirror locally; retain upstream repositories as fallback.
-        maven { url = uri("https://mirrors.tuna.tsinghua.edu.cn/maven/repository/maven-public/") }
+        // Keep local mirror defaults; cloud CI can use the official upstreams.
+        if (System.getenv("HERMES_MAVEN_MIRRORS") != "0") {
+            maven { url = uri("https://maven.aliyun.com/repository/google") }
+            maven { url = uri("https://maven.aliyun.com/repository/central") }
+            maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
+        }
         google()
         mavenCentral()
         gradlePluginPortal()

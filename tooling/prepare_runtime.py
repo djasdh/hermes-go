@@ -77,7 +77,7 @@ def main() -> int:
     if runtime_result.returncode != 0:
         return fail(
             f"runtime build for {args.abi} failed (see [hermes-runtime] output above; "
-            "uv, runtime/hermes/locks and bridge metadata are required prerequisites)"
+            "check the locked Release assets and bridge metadata)"
         )
     return 0
 
