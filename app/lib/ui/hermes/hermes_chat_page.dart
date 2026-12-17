@@ -31,6 +31,8 @@ import 'hermes_queued_prompts.dart';
 import 'hermes_settings_sheet.dart';
 import 'hermes_rich_message.dart';
 import 'hermes_theme.dart';
+import 'hermes_thinking_panel.dart';
+import 'hermes_tool_card.dart';
 
 /// Hermes 主页 —— 唯一的一屏：
 ///
@@ -909,6 +911,18 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                 ),
               ),
               const Spacer(),
+              if (_formatTokensPerSecond(_controller.tokensPerSecond) case final tps?) ...[
+                Text(
+                  tps,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: scheme.primary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(width: 10),
+              ],
               Text(
                 formatTurnElapsed(_turnElapsed),
                 style: TextStyle(
@@ -923,6 +937,18 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
         ),
       ),
     );
+  }
+
+  static String? _formatTokensPerSecond(double? value) {
+    if (value == null || !value.isFinite || value <= 0) return null;
+    return '${value.toStringAsFixed(1)} tok/s';
+  }
+
+  HermesChatMessage? _lastAssistantMessage() {
+    for (final message in _controller.messages.reversed) {
+      if (message.role == HermesChatRole.assistant) return message;
+    }
+    return null;
   }
 
   Widget _composerShell(
@@ -1165,14 +1191,31 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
           ),
         );
       case HermesChatRole.assistant:
+        final hasReasoning = message.reasoning.trim().isNotEmpty;
+        final activeReasoning =
+            hasReasoning &&
+            _controller.turnRunning &&
+            message.text.isEmpty &&
+            identical(message, _lastAssistantMessage());
         return Padding(
           padding: const EdgeInsets.only(top: 14, right: 18, left: 2),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
             children: [
+              if (hasReasoning)
+                Padding(
+                  padding: EdgeInsets.only(bottom: message.text.isNotEmpty ? 10 : 0),
+                  child: HermesThinkingPanel(
+                    text: message.reasoning,
+                    active: activeReasoning,
+                    elapsed: activeReasoning ? _turnElapsed : null,
+                    tokensPerSecond: activeReasoning ? _controller.tokensPerSecond : null,
+                  ),
+                ),
               if (message.text.isNotEmpty)
                 HermesRichMessage(message.text, style: TextStyle(fontSize: 15.5, height: 1.6, color: scheme.onSurface))
-              else if (!message.interrupted)
+              else if (!message.interrupted && !hasReasoning)
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -1194,67 +1237,11 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
           ),
         );
       case HermesChatRole.tool:
-        return GlassSurface(
-          tier: GlassTier.card,
-          borderRadius: BorderRadius.circular(16),
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    message.running
-                        ? Icons.build_circle_outlined
-                        : message.failed
-                        ? Icons.error_outline
-                        : Icons.check_circle_outline,
-                    size: 18,
-                    color: message.running
-                        ? scheme.primary
-                        : message.failed
-                        ? colors.danger
-                        : colors.success,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      message.toolName ?? 'tool',
-                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: scheme.onSurface),
-                    ),
-                  ),
-                  if (message.running)
-                    SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary),
-                    ),
-                ],
-              ),
-              if (message.detail != null && message.detail!.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(
-                  message.detail!,
-                  maxLines: 8,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: scheme.onSurfaceVariant,
-                    fontFamily: 'JetBrainsMono',
-                    height: 1.4,
-                  ),
-                ),
-              ],
-              if (message.running && message.progress != null) ...[
-                const SizedBox(height: 8),
-                LinearProgressIndicator(
-                  value: message.progress! / 100,
-                  color: scheme.primary,
-                  backgroundColor: scheme.surfaceContainerHighest,
-                ),
-              ],
-            ],
-          ),
+        return HermesToolCard(
+          toolName: message.toolName ?? 'tool',
+          detail: message.detail,
+          running: message.running,
+          failed: message.failed,
         );
       case HermesChatRole.command:
         return GlassSurface(

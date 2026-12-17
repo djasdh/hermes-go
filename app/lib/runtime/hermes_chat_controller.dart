@@ -16,6 +16,7 @@ class HermesChatMessage {
     required this.id,
     required this.role,
     this.text = '',
+    this.reasoning = '',
     this.toolId,
     this.toolName,
     this.detail,
@@ -36,6 +37,9 @@ class HermesChatMessage {
   /// 消息创建时间（用户气泡下方的时间戳）。
   final DateTime createdAt;
   String text;
+
+  /// 助理消息的思考/推理内容（与 [text] 分开渲染）。
+  String reasoning;
   final String? toolId;
   final String? toolName;
   String? detail;
@@ -324,9 +328,41 @@ class HermesChatController extends ChangeNotifier {
   bool _desktopSnapshotAgain = false;
   final Map<String, int> _desktopMessageIds = {};
 
+  // Live token throughput metrics for the current turn (see [tokensPerSecond]).
+  static const List<String> _explicitRateFields = ['tokens_per_s', 'tokensPerSecond', 'avg_tps', 'tps'];
+  static const List<String> _cumulativeTokenFields = [
+    'output',
+    'completion',
+    'output_tokens',
+    'completion_tokens',
+    'reasoning',
+  ];
+  double? _lastTokensPerSecond;
+  bool _metricsTurnActive = false;
+  String? _tokenBaselineField;
+  double? _tokenBaseline;
+  DateTime? _localTurnStartedAt;
+
   String? get sessionId => _sessionId;
   String? get storedSessionId => _storedSessionId;
   String? get sessionTitle => _sessionTitle;
+
+  /// 当前回合的实时输出速率（tok/s）。
+  ///
+  /// 优先级：usage 中的显式速率字段 → 累计输出 token 相对回合起始
+  /// baseline 的增量 / 已过时间 → 当前 assistant 消息字符估算。
+  /// 回合结束后保留最后一次有效值；没有可用数据时返回 `null`。
+  double? get tokensPerSecond {
+    final explicit = _explicitTokensPerSecond();
+    if (explicit != null) return explicit;
+    if (_metricsTurnActive) {
+      final measured = _measuredTokensPerSecond();
+      if (measured != null) return measured;
+      final estimated = _estimatedTokensPerSecond();
+      if (estimated != null) return estimated;
+    }
+    return _lastTokensPerSecond;
+  }
 
   /// 助理与 Live 跟随当前 Desktop 会话配置。
   String get currentProfile {
@@ -2479,6 +2515,161 @@ class HermesChatController extends ChangeNotifier {
     _desktopInitialized = false;
     _desktopSnapshotAgain = false;
     _desktopMessageIds.clear();
+    _resetTokenMetrics();
+  }
+
+  void _resetTokenMetrics() {
+    _lastTokensPerSecond = null;
+    _metricsTurnActive = false;
+    _tokenBaselineField = null;
+    _tokenBaseline = null;
+    _localTurnStartedAt = null;
+  }
+
+  static double? _positiveFiniteNum(Object? value) {
+    if (value is! num) return null;
+    final number = value.toDouble();
+    if (!number.isFinite || number <= 0) return null;
+    return number;
+  }
+
+  double? _explicitRateFromMap(Map<Object?, Object?> map) {
+    for (final field in _explicitRateFields) {
+      final rate = _positiveFiniteNum(map[field]);
+      if (rate != null) return rate;
+    }
+    return null;
+  }
+
+  double? _explicitTokensPerSecond() {
+    final state = _desktopStateRaw;
+    if (state == null) return null;
+    final usage = _map(state['usage']);
+    final fromUsage = _explicitRateFromMap(usage);
+    if (fromUsage != null) return fromUsage;
+    return _explicitRateFromMap(state);
+  }
+
+  (String, double)? _currentCumulativeTokenEntry() {
+    final state = _desktopStateRaw;
+    if (state == null) return null;
+    final usage = _map(state['usage']);
+    for (final source in [usage, state]) {
+      if (source.isEmpty) continue;
+      for (final field in _cumulativeTokenFields) {
+        final value = source[field];
+        if (value is num && value.isFinite && value >= 0) {
+          return (field, value.toDouble());
+        }
+      }
+    }
+    return null;
+  }
+
+  DateTime? _turnStartedAtFromState() {
+    final state = _desktopStateRaw;
+    if (state == null) return null;
+    final usage = _map(state['usage']);
+    for (final source in [state, usage]) {
+      if (source.isEmpty) continue;
+      final millis = source['turnStartedAt'];
+      if (millis is num && millis.isFinite && millis > 0) {
+        return DateTime.fromMillisecondsSinceEpoch(millis.round());
+      }
+      final seconds = source['turn_started_at'];
+      if (seconds is num && seconds.isFinite && seconds > 0) {
+        return DateTime.fromMillisecondsSinceEpoch((seconds * 1000).round());
+      }
+    }
+    return null;
+  }
+
+  double? _currentTurnElapsedSeconds() {
+    final now = DateTime.now();
+    for (final start in [_turnStartedAtFromState(), _localTurnStartedAt]) {
+      if (start == null) continue;
+      final elapsed = now.difference(start).inMicroseconds / 1000000;
+      if (elapsed.isFinite && elapsed > 0) return elapsed;
+    }
+    return null;
+  }
+
+  void _updateTokenBaseline() {
+    final current = _currentCumulativeTokenEntry();
+    if (current == null) return;
+    final field = current.$1;
+    final value = current.$2;
+    if (_tokenBaselineField == field && _tokenBaseline != null) return;
+    _tokenBaselineField = field;
+    _tokenBaseline = value;
+  }
+
+  double? _measuredTokensPerSecond() {
+    if (!_metricsTurnActive) return null;
+    final current = _currentCumulativeTokenEntry();
+    if (current == null) return null;
+    if (_tokenBaselineField != current.$1) return null;
+    final baseline = _tokenBaseline;
+    if (baseline == null) return null;
+    final delta = current.$2 - baseline;
+    if (!delta.isFinite || delta <= 0) return null;
+    final elapsed = _currentTurnElapsedSeconds();
+    if (elapsed == null) return null;
+    final rate = delta / elapsed;
+    if (!rate.isFinite || rate <= 0) return null;
+    return rate;
+  }
+
+  double? _estimatedTokensPerSecond() {
+    final elapsed = _currentTurnElapsedSeconds();
+    if (elapsed == null || elapsed < 0.2) return null;
+    HermesChatMessage? assistant;
+    for (var i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role == HermesChatRole.assistant) {
+        assistant = messages[i];
+        break;
+      }
+    }
+    if (assistant == null) return null;
+    final characters = assistant.text.length + assistant.reasoning.length;
+    if (characters <= 0) return null;
+    final rate = characters / 4 / elapsed;
+    if (!rate.isFinite || rate <= 0) return null;
+    return rate;
+  }
+
+  void _syncTokenMetrics({required bool? busy}) {
+    if (_desktopStateRaw == null) return;
+    if (busy == true) {
+      if (!_metricsTurnActive) {
+        _lastTokensPerSecond = null;
+        _tokenBaselineField = null;
+        _tokenBaseline = null;
+        _localTurnStartedAt = DateTime.now();
+        _metricsTurnActive = true;
+      }
+      _updateTokenBaseline();
+      final explicit = _explicitTokensPerSecond();
+      final measured = _measuredTokensPerSecond();
+      final estimated = _estimatedTokensPerSecond();
+      final current = explicit ?? measured ?? estimated;
+      if (current != null && current.isFinite && current > 0) {
+        _lastTokensPerSecond = current;
+      }
+    } else if (busy == false) {
+      if (!_metricsTurnActive) return;
+      _updateTokenBaseline();
+      final explicit = _explicitTokensPerSecond();
+      final measured = _measuredTokensPerSecond();
+      final current = explicit ?? measured;
+      if (current != null && current.isFinite && current > 0) {
+        _lastTokensPerSecond = current;
+      }
+      _metricsTurnActive = false;
+      _tokenBaselineField = null;
+      _tokenBaseline = null;
+      _localTurnStartedAt = null;
+    }
   }
 
   void _applyDesktopQueue() {
@@ -2695,6 +2886,7 @@ class HermesChatController extends ChangeNotifier {
 
   void _renderDesktopStateFields() {
     final state = _desktopStateRaw;
+    bool? busy;
     if (state != null) {
       final title = state['title'];
       if (title is String && title.trim().isNotEmpty) {
@@ -2707,10 +2899,14 @@ class HermesChatController extends ChangeNotifier {
       if (provider is String) currentProvider = provider;
       final generation = _int(state['executionGeneration']) ?? _int(state['execution_generation']);
       if (generation != null) _executionGeneration = generation;
-      final busy = state['busy'];
-      if (busy is bool) turnRunning = busy;
+      final busyRaw = state['busy'];
+      if (busyRaw is bool) {
+        busy = busyRaw;
+        turnRunning = busyRaw;
+      }
     }
     _rebuildMessages();
+    _syncTokenMetrics(busy: busy);
   }
 
   void _applyDesktopPrompts(Object? rawPrompts) {
@@ -2877,12 +3073,21 @@ class HermesChatController extends ChangeNotifier {
       } else if (role == 'assistant') {
         final messageError = _text(message['error']);
         final interrupted = message['interrupted'] == true;
-        if (text.isNotEmpty || interrupted || (pending && toolParts.isEmpty && messageError == null)) {
+        final reasoning = parts
+            .where((part) => _text(part['type']) == 'reasoning' && part['text'] is String)
+            .map((part) => part['text'] as String)
+            .join('\n\n')
+            .trim();
+        if (reasoning.isNotEmpty ||
+            text.isNotEmpty ||
+            interrupted ||
+            (pending && toolParts.isEmpty && messageError == null)) {
           rendered.add(
             HermesChatMessage(
               id: _stableId(_desktopMessageIds, 'm:$messageId:assistant'),
               role: HermesChatRole.assistant,
               text: text,
+              reasoning: reasoning,
               interrupted: interrupted,
             ),
           );

@@ -390,7 +390,7 @@ void main() {
     expect(controller.messages.single.text, '来自通知');
   });
 
-  test('official message parts render text/tool cards, skip reasoning-only and hidden rows', () async {
+  test('official message parts render text/tool cards, reasoning-only assistant and skip hidden rows', () async {
     await setUpController();
     runtime.onRequest = (method, params) async {
       if (method == 'session.resume') {
@@ -463,6 +463,7 @@ void main() {
       HermesChatRole.assistant,
       HermesChatRole.tool,
       HermesChatRole.tool,
+      HermesChatRole.assistant,
       HermesChatRole.notice,
       HermesChatRole.assistant,
       HermesChatRole.error,
@@ -470,6 +471,7 @@ void main() {
     expect(controller.messages[0].text, '看图');
     expect(controller.messages[0].imageCount, 1);
     expect(controller.messages[1].text, '回答');
+    expect(controller.messages[1].reasoning, '内部思考');
     final completedTool = controller.messages[2];
     expect(completedTool.toolName, 'terminal');
     expect(completedTool.toolId, 'tc-1');
@@ -479,11 +481,13 @@ void main() {
     expect(pendingTool.toolName, 'slow_tool');
     expect(pendingTool.running, isTrue);
     expect(pendingTool.detail, '等待结果');
-    expect(controller.messages[4].text, '系统提示');
-    expect(controller.messages[5].text, '部分回答');
-    expect(controller.messages[5].interrupted, isTrue);
-    expect(controller.messages[6].text, 'provider failed');
-    expect(controller.messages.any((m) => m.text.contains('隐藏消息')), isFalse);
+    expect(controller.messages[4].text, isEmpty);
+    expect(controller.messages[4].reasoning, '只有思考');
+    expect(controller.messages[5].text, '系统提示');
+    expect(controller.messages[6].text, '部分回答');
+    expect(controller.messages[6].interrupted, isTrue);
+    expect(controller.messages[7].text, 'provider failed');
+    expect(controller.messages.any((m) => m.text.contains('隐藏消息') || m.reasoning.contains('隐藏消息')), isFalse);
     expect(controller.messages.any((m) => m.text.contains('内部思考')), isFalse);
   });
 
