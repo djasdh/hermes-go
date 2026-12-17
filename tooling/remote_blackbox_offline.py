@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""手动远端黑盒测试的离线复现入口（不替代真机验收）。
+
+在临时 HOME 中启动一份**未适配的**官方 Hermes 1.0.4 Gateway/Webapp，
+配置本地合成 OpenAI 兼容模型，再运行 ``tooling/test_remote_blackbox.py``。
+它用于可复现地确认：
+
+* 手机工具相关用例（01/02/03/06）会在真实断言处 RED（缺少远端 phone 工具注入）；
+* Live 设置/委托等已有能力（04/05）在真实远端协议下仍能正常通过链路验证。
+
+不会伪造失败、不会写 xfail；退出码直接来自 unittest。需要设备真机回执时
+请按 docs/design/remote-blackbox-test.md 在 Android 手机上手动执行。
+
+用法示例：
+  python3 tooling/remote_blackbox_offline.py \
+    --python /path/to/hermes-venv/bin/python \
+    --hermes-source /path/to/hermes-agent
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.server
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class SyntheticProvider(http.server.BaseHTTPRequestHandler):
+    """只实现远端协议验证所需的最小 Chat Completions 行为。"""
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        return
+
+    def _reply(self, body: str, *, status: int = 200, mime: str = "application/json") -> None:
+        encoded = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def do_GET(self) -> None:  # noqa: N802
+        self._reply(json.dumps({"data": [{"id": "synthetic", "object": "model"}]}))
+
+    def do_POST(self) -> None:  # noqa: N802
+        length = int(self.headers.get("Content-Length") or "0")
+        request = json.loads(self.rfile.read(length).decode("utf-8"))
+        tools = [item.get("function", {}).get("name") for item in request.get("tools") or []]
+        messages = request.get("messages") or []
+        has_tool_result = any(isinstance(message, dict) and message.get("role") == "tool" for message in messages)
+        last_user = ""
+        for message in reversed(messages):
+            if isinstance(message, dict) and message.get("role") == "user" and isinstance(message.get("content"), str):
+                last_user = message["content"]
+                break
+        if has_tool_result:
+            answer: dict[str, object] = {"role": "assistant", "content": "手机应用列表已收到。"}
+        elif "phone_apps" in tools:
+            answer = {
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": "call_phone_apps",
+                    "type": "function",
+                    "function": {"name": "phone_apps", "arguments": "{}"},
+                }],
+            }
+        elif "远端委托已收到" in last_user:
+            answer = {"role": "assistant", "content": "远端委托已收到。"}
+        else:
+            answer = {"role": "assistant", "content": "未调用手机工具。"}
+        finish = "tool_calls" if answer.get("tool_calls") else "stop"
+        base = {"id": "chatcmpl-blackbox", "model": "synthetic", "created": int(time.time())}
+        if not request.get("stream"):
+            self._reply(json.dumps({
+                **base,
+                "object": "chat.completion",
+                "choices": [{"index": 0, "message": answer, "finish_reason": finish}],
+            }))
+            return
+        tool_calls = answer.get("tool_calls")
+        if isinstance(tool_calls, list):
+            for call in tool_calls:
+                call["index"] = 0
+        frames = []
+        for delta, reason in ((answer, None), ({}, finish)):
+            chunk = {
+                **base,
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
+            }
+            frames.append("data: " + json.dumps(chunk) + "\n\n")
+        self._reply("".join(frames) + "data: [DONE]\n\n", mime="text/event-stream")
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _wait_ready(port: int, token: str, child: subprocess.Popen[bytes], timeout: float = 40.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if child.poll() is not None:
+            return False
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.5) as sock:
+                request = (
+                    "GET /api/audio/voice-live/status HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{port}\r\n"
+                    f"X-Hermes-Session-Token: {token}\r\n"
+                    "Connection: close\r\n\r\n"
+                )
+                sock.sendall(request.encode("ascii"))
+                data = sock.recv(256)
+                if b" 200 " in data:
+                    return True
+        except OSError:
+            pass
+        time.sleep(0.4)
+    return False
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="离线启动未适配 Hermes Webapp 并运行远端黑盒测试")
+    parser.add_argument("--python", default=os.environ.get("HERMES_OFFLINE_PYTHON", ""),
+                        help="能运行 Hermes Agent 源码的 Python 解释器")
+    parser.add_argument("--hermes-source", default=os.environ.get("HERMES_OFFLINE_SOURCE", ""),
+                        help="包含 hermes 与 hermes_cli 的 Hermes Agent 源码目录")
+    parser.add_argument("--test", action="append", default=[], dest="tests",
+                        help="只运行指定测试方法名，可重复；默认运行全部")
+    args = parser.parse_args(argv)
+    python = Path(args.python).expanduser()
+    source = Path(args.hermes_source).expanduser()
+    launcher = source / "hermes"
+    if not python.is_file():
+        parser.error("请用 --python 或 HERMES_OFFLINE_PYTHON 指定 Hermes 的 Python 解释器")
+    if not launcher.is_file():
+        parser.error("请用 --hermes-source 或 HERMES_OFFLINE_SOURCE 指定 Hermes Agent 源码目录")
+
+    temp = Path(tempfile.mkdtemp(prefix="remote-blackbox-offline-"))
+    profile = temp / ".hermes"
+    profile.mkdir()
+    dist = temp / "webapp-dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html></html>", encoding="utf-8")
+    port = _free_port()
+    token = "offline-" + os.urandom(12).hex()
+    provider = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SyntheticProvider)
+    provider_thread = threading.Thread(target=provider.serve_forever, daemon=True)
+    provider_thread.start()
+    config = f"""_config_version: 59
+model:
+  provider: custom
+  default: synthetic
+  api_mode: chat_completions
+  base_url: http://127.0.0.1:{provider.server_port}/v1
+  api_key: synthetic-test-only
+  context_length: 131072
+gateway:
+  unmanaged_idle_exit_seconds: 30
+webapp:
+  enabled: true
+  host: 127.0.0.1
+  port: {port}
+"""
+    (profile / "config.yaml").write_text(config, encoding="utf-8")
+    env = dict(os.environ)
+    env.update({
+        "HOME": str(temp),
+        "HERMES_HOME": str(profile),
+        "HERMES_NO_UPDATE_CHECK": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "HERMES_DASHBOARD_SESSION_TOKEN": token,
+        "HERMES_WEBAPP_DIST": str(dist),
+        "NO_PROXY": "127.0.0.1,localhost",
+        "no_proxy": "127.0.0.1,localhost",
+        "LANG": "C.UTF-8",
+    })
+    log_path = temp / "gateway.log"
+    log_file = log_path.open("wb")
+    child = subprocess.Popen(
+        [str(python), str(launcher), "gateway", "run", "--no-supervise"],
+        cwd=str(source),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=log_file,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    def redact(text: str) -> str:
+        return text.replace(token, "[REDACTED]")
+
+    try:
+        if not _wait_ready(port, token, child):
+            log_file.flush()
+            tail = log_path.read_text(encoding="utf-8", errors="replace")[-3000:]
+            print("离线 Hermes Gateway 未就绪：", file=sys.stderr)
+            print(redact(tail), file=sys.stderr)
+            return 2
+        test_env = dict(os.environ)
+        test_env.update({
+            "HERMES_REMOTE_BLACKBOX": "1",
+            "HERMES_REMOTE_URL": f"http://127.0.0.1:{port}",
+            "HERMES_REMOTE_TOKEN": token,
+            "HERMES_REMOTE_RPC_TIMEOUT": "20",
+            "HERMES_REMOTE_PROMPT_TIMEOUT": "30",
+            "NO_PROXY": "127.0.0.1,localhost",
+            "no_proxy": "127.0.0.1,localhost",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        })
+        selected = args.tests or [
+            "test_01_phone_tool_definitions_injected_on_remote",
+            "test_02_phone_tool_call_returns_real_device_receipt",
+            "test_03_phone_tool_switch_configuration",
+            "test_04_live_settings_persist_and_redact_secret",
+            "test_05_live_delegation_reaches_remote_session",
+            "test_06_reconnect_restores_remote_session_and_configuration",
+        ]
+        command = [sys.executable, "-B", "-m", "unittest", "-v"]
+        command.extend(
+            f"tooling.test_remote_blackbox.RemoteBlackboxTests.{name}"
+            if "." not in name else name
+            for name in selected
+        )
+        result = subprocess.run(command, cwd=str(ROOT), env=test_env, check=False)
+        return int(result.returncode)
+    finally:
+        try:
+            os.killpg(os.getpgid(child.pid), signal.SIGTERM)
+        except OSError:
+            pass
+        try:
+            child.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(os.getpgid(child.pid), signal.SIGKILL)
+            except OSError:
+                pass
+        log_file.close()
+        provider.shutdown()
+        provider.server_close()
+        provider_thread.join(timeout=2)
+        shutil.rmtree(temp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
