@@ -35,6 +35,8 @@ DEFAULT_OUT = REPO / "runtime" / "out"
 DEFAULT_CACHE = REPO / "runtime" / ".cache"
 HERMES_VERSION = "1.0.4"
 HERMES_COMMIT = "3158e0779add50282a6fa69e16e4eb2a26a9a623"
+SHARED_COMMIT = "446e305fe5508432c6980f06e43d92dab74d0ba0"
+HEADLESS_HOST_VERSION = "0.2.0"
 UBUNTU_VERSION = "24.04.5"
 NODE_VERSION = "24.22.1"
 PYTHON_VERSION = "3.14.11"
@@ -381,6 +383,8 @@ exec /opt/hermes-go/bin/node /opt/hermes-go/bridge/bridge.cjs
     uncompressed = sum(item.stat().st_size for item in rootfs.rglob("*") if item.is_file())
     manifest = {
         "schema": 1,
+        "runtime": "hermes-headless",
+        "hostVersion": HEADLESS_HOST_VERSION,
         "runtimeVersion": f"p0-3-hermes{HERMES_VERSION}-node{NODE_VERSION}-python{PYTHON_VERSION}",
         "abi": abi,
         "archive": archive.name,
@@ -388,9 +392,19 @@ exec /opt/hermes-go/bin/node /opt/hermes-go/bridge/bridge.cjs
         "archiveSha256": sha256(archive),
         "uncompressedBytes": uncompressed,
         "hermesVersion": HERMES_VERSION,
+        "hermesCommit": HERMES_COMMIT,
+        "sharedCommit": SHARED_COMMIT,
         "nodeVersion": NODE_VERSION,
+        "nodeMinimumMajor": 24,
         "pythonVersion": PYTHON_VERSION,
-        "bridgeVersion": "0.1.0",
+        "bridgeVersion": HEADLESS_HOST_VERSION,
+        "capabilities": [
+            "gateway-client",
+            "gateway-canonical-protocol",
+            "gateway-reconnect",
+            "gateway-server-requests",
+            "json-lines-host",
+        ],
         "bridge": "/opt/hermes-go/bridge/bridge.cjs",
         "hermes": "/opt/hermes-go/bin/hermes",
         "node": "/opt/hermes-go/bin/node",

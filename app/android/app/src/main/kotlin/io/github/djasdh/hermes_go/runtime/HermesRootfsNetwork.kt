@@ -17,12 +17,12 @@ class HermesRootfsNetwork(
     private val context: Context,
     private val paths: HermesRuntimePaths,
 ) {
-    private val resolvConf = File(paths.rootfs, "etc/resolv.conf")
-    private val hosts = File(paths.rootfs, "etc/hosts")
+    private val resolvConf: File get() = File(paths.selectedRootfs, "etc/resolv.conf")
+    private val hosts: File get() = File(paths.selectedRootfs, "etc/hosts")
 
     /** Returns the resolvers written, or an empty list when the rootfs is missing. */
     fun ensureResolvers(): List<String> {
-        if (!paths.rootfs.isDirectory) return emptyList()
+        if (!paths.selectedRootfs.isDirectory) return emptyList()
         val servers = activeResolvers()
         val content = buildString {
             servers.forEach { append("nameserver ").append(it).append('\n') }

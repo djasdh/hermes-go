@@ -57,9 +57,7 @@ class HermesRuntimeController private constructor(private val app: Context) {
         },
     )
 
-    @Volatile private var status = HermesRuntimeStatus(
-        phase = if (paths.installed) HermesRuntimePhase.STOPPED else HermesRuntimePhase.NOT_INSTALLED,
-    )
+    @Volatile private var status = initialStatus()
     @Volatile private var config = HermesConnectionConfig.load(app)
     @Volatile private var process: HermesBridgeProcess? = null
     @Volatile private var phoneEndpoint: HermesPhoneEndpoint? = null
@@ -69,7 +67,44 @@ class HermesRuntimeController private constructor(private val app: Context) {
 
     fun statusMap(): Map<String, Any?> = status.toMap()
 
+    fun runtimeMap(): Map<String, Any?> = runtimeSnapshot()
+
     fun connectionConfigMap(): Map<String, Any?> = config.toMap()
+
+    /** Select a fully installed version. A running process must be stopped first. */
+    fun selectRuntime(version: String): Result<Map<String, Any?>> = runCatching {
+        require(HermesRuntimePaths.isSafeVersion(version)) { "Invalid runtime version" }
+        check(process?.alive != true) { "Stop the Hermes runtime before switching versions" }
+        check(paths.versionRootfs(version).isDirectory) { "Runtime version is not installed: $version" }
+        paths.activateVersion(version)
+        val next = runtimeSnapshot()
+        update(status.copy(
+            phase = if (paths.installed) HermesRuntimePhase.STOPPED else HermesRuntimePhase.NOT_INSTALLED,
+            runtimeVersion = next["runtimeVersion"] as? String,
+            runtimeHostVersion = next["hostVersion"] as? String,
+            runtimeCapabilities = (next["capabilities"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+            error = null,
+        ))
+        next
+    }
+
+    fun installedRuntimes(): List<Map<String, Any?>> {
+        if (!paths.versions.isDirectory) return emptyList()
+        return paths.versions.listFiles()
+            ?.asSequence()
+            ?.filter { it.isDirectory && HermesRuntimePaths.isSafeVersion(it.name) }
+            ?.mapNotNull { directory ->
+                val file = paths.versionManifest(directory.name)
+                runCatching {
+                    manifestMap(file).toMutableMap().apply {
+                        put("id", directory.name)
+                        put("active", directory.name == paths.activeVersion)
+                    }
+                }.getOrNull()
+            }
+            ?.toList()
+            ?: emptyList()
+    }
 
     /**
      * Persist a new connection target and, when the Bridge is already up,
@@ -186,7 +221,14 @@ class HermesRuntimeController private constructor(private val app: Context) {
                 update(status.copy(phase = HermesRuntimePhase.NOT_INSTALLED, error = "Hermes runtime is not installed"))
                 false
             } else {
-                update(status.copy(phase = HermesRuntimePhase.STOPPED, installProgress = null))
+                val runtime = runtimeSnapshot()
+                update(status.copy(
+                    phase = HermesRuntimePhase.STOPPED,
+                    installProgress = null,
+                    runtimeVersion = runtime["runtimeVersion"] as? String,
+                    runtimeHostVersion = runtime["hostVersion"] as? String,
+                    runtimeCapabilities = (runtime["capabilities"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+                ))
                 true
             }
         } catch (error: Exception) {
@@ -328,6 +370,57 @@ class HermesRuntimeController private constructor(private val app: Context) {
             logs.addLast("[$stream] $line")
             while (logs.size > LOG_LIMIT) logs.removeFirst()
         }
+    }
+
+    private fun runtimeSnapshot(): Map<String, Any?> {
+        val active = paths.activeVersion
+        val manifest = if (active != null) paths.versionManifest(active) else File(paths.base, "runtime/version.json")
+        return try {
+            manifestMap(manifest).toMutableMap().apply {
+                put("active", active)
+                put("installed", paths.installed)
+                put("versions", installedRuntimes())
+            }
+        } catch (_: Exception) {
+            mapOf(
+                "active" to active,
+                "installed" to paths.installed,
+                "versions" to installedRuntimes(),
+            )
+        }
+    }
+
+    private fun initialStatus(): HermesRuntimeStatus {
+        val runtime = runtimeSnapshot()
+        return HermesRuntimeStatus(
+            phase = if (paths.installed) HermesRuntimePhase.STOPPED else HermesRuntimePhase.NOT_INSTALLED,
+            runtimeVersion = runtime["runtimeVersion"] as? String,
+            runtimeHostVersion = runtime["hostVersion"] as? String,
+            runtimeCapabilities = (runtime["capabilities"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+        )
+    }
+
+    private fun manifestMap(file: File): Map<String, Any?> {
+        val json = JSONObject(file.readText(Charsets.UTF_8))
+        val capabilities = json.optJSONArray("capabilities")?.let { values ->
+            buildList {
+                for (index in 0 until values.length()) add(values.optString(index))
+            }
+        } ?: emptyList<String>()
+        return mapOf(
+            "runtime" to json.optString("runtime", "hermes-headless"),
+            "hostVersion" to json.optString("hostVersion", json.optString("bridgeVersion")),
+            "runtimeVersion" to json.optString("runtimeVersion"),
+            "abi" to json.optString("abi"),
+            "archiveSha256" to json.optString("archiveSha256"),
+            "hermesVersion" to json.optString("hermesVersion"),
+            "hermesCommit" to json.optString("hermesCommit"),
+            "sharedCommit" to json.optString("sharedCommit"),
+            "nodeVersion" to json.optString("nodeVersion"),
+            "nodeMinimumMajor" to json.optInt("nodeMinimumMajor", 24),
+            "bridgeVersion" to json.optString("bridgeVersion"),
+            "capabilities" to capabilities,
+        )
     }
 
     private fun emit(event: Map<String, Any?>) {

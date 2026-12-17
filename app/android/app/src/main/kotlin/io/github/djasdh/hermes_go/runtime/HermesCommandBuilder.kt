@@ -29,7 +29,7 @@ class HermesCommandBuilder(
         val loader = File(nativeLibraryDir, "libproot-loader.so")
         if (!proot.isFile) throw HermesBridgeProcess.Failure("RUNTIME_NOT_INSTALLED", "libproot.so is missing")
         if (!loader.isFile) throw HermesBridgeProcess.Failure("RUNTIME_NOT_INSTALLED", "libproot-loader.so is missing")
-        if (!paths.rootfs.isDirectory) {
+        if (!paths.selectedRootfs.isDirectory) {
             throw HermesBridgeProcess.Failure("RUNTIME_NOT_INSTALLED", "Hermes rootfs is not installed")
         }
 
@@ -38,7 +38,7 @@ class HermesCommandBuilder(
         val argv = mutableListOf(
             proot.absolutePath,
             "--kill-on-exit", "--link2symlink", "--sysvipc", "-L", "-0",
-            "--rootfs=${paths.rootfs.absolutePath}",
+            "--rootfs=${paths.selectedRootfs.absolutePath}",
             "--cwd=${HermesRuntimePaths.GUEST_HOME}",
             "-b", "/dev",
             "-b", "/dev/urandom:/dev/random",

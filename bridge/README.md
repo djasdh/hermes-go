@@ -1,12 +1,14 @@
-# Hermes Go Node Bridge
+# Hermes Go Headless Runtime Host
 
-JSON Lines stdio bridge that wraps the **official Hermes `GatewayClient`**
+JSON Lines stdio host that wraps the **official Hermes `GatewayClient`**
 (`@hermes/shared`, vendored in `third_party/hermes-shared`) so Kotlin/Flutter
 can drive Hermes Agent without reimplementing the WebSocket JSON-RPC protocol.
 
-This is the P0-1 deliverable: it can run standalone on a desktop against a
-Hermes Gateway and is ready to be started inside the PRoot runtime alongside
-Hermes.
+The host is the runtime boundary between Flutter and Hermes. It reuses the
+Node-safe upstream `@hermes/shared` gateway/canonical/reconnect code directly;
+Electron, Chromium, React, browser globals and renderer stores are deliberately
+not loaded. It can run standalone on a desktop against a Hermes Gateway and is
+ready to be started inside the PRoot runtime alongside Hermes.
 
 ## Layout
 
@@ -14,8 +16,11 @@ Hermes.
 bridge/
 ├── src/
 │   ├── main.ts       stdin/stdout entry, stderr diagnostics, bridge.ready
-│   ├── bridge.ts     HermesBridge: state machine, JSON Lines dispatch, GatewayClient lifecycle
+│   ├── bridge.ts     HeadlessRuntimeHost implementation (legacy export retained)
+│   ├── headless-runtime.ts canonical headless host entrypoint
+│   ├── gateway-attach.ts canonical attach seam
 │   ├── attach.ts     attach grants: LocalCliAttachProvider + DirectAttachProvider
+│   ├── runtime-manifest.ts runtime provenance and capabilities
 │   ├── official.ts   single import point for vendored @hermes/shared
 │   ├── websocket.ts  ws-backed DOM-compatible WebSocket (compression disabled)
 │   └── protocol.ts   wire types, BridgeError, error mapping
@@ -31,6 +36,10 @@ In the Android PRoot runtime it is intended to live at
 ```bash
 HERMES_HOME=/home/hermes/.hermes node /opt/hermes-go/bridge/bridge.cjs
 ```
+
+The host exposes `runtime.describe` for diagnostics and runtime selection. Its
+response includes the Hermes source commit, vendored shared-client commit,
+Node version, and the exact Node-safe capabilities loaded by the bundle.
 
 ## Build & test
 
@@ -57,7 +66,7 @@ Rules:
 ### Outbound (bridge → parent)
 
 ```jsonc
-{"type":"event","event":"bridge.ready","data":{"protocolVersion":1,"pid":123,"node":"v24.x","version":"0.1.0"}}
+{"type":"event","event":"bridge.ready","data":{"protocolVersion":1,"runtime":"hermes-headless","pid":123,"node":"v24.x","version":"0.2.0"}}
 {"type":"result","id":"1","result":{...}}
 {"type":"error","id":"1","error":{"code":"...","message":"...","data":{...}}}
 {"type":"event","event":"connection.state","data":{"state":"connected","canonical":true,"profileId":"default","instanceId":"..."}}

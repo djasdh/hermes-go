@@ -1,9 +1,9 @@
 {
   "name": "hermes-go-node-bridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Hermes Go Node Bridge: JSON Lines stdio wrapper around the official @hermes/shared GatewayClient",
+  "description": "Hermes Go headless runtime host: JSON Lines stdio wrapper around the official @hermes/shared GatewayClient",
   "engines": {
     "node": ">=24"
   },

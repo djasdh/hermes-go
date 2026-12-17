@@ -8,7 +8,9 @@ PRoot 进程；该进程内运行 Node Bridge（`bridge.cjs`），Bridge 再通�
 
 ```text
 files/hermes/
-├── runtime/rootfs/          Ubuntu rootfs（Node + Hermes + bridge.cjs）
+├── runtime/versions/<id>/   immutable Ubuntu rootfs + manifest（Node + Hermes + bridge.cjs）
+├── runtime/current          当前激活 runtime id，原子替换
+├── runtime/rootfs/          旧版本安装的兼容回退目录
 ├── home/                    -> guest /root
 │   ├── .hermes/             HERMES_HOME
 │   └── workspace/
@@ -113,7 +115,8 @@ Gradle 的 `arm64` flavor 会把 `runtime/out/arm64-v8a/assets` 和
 HermesRuntimeController.start
   → HermesRuntimeInstaller.installIfNeeded
   → 解压 assets/runtime/hermes-rootfs-arm64-v8a.tar.xz
-  → files/hermes/runtime/rootfs
+  → files/hermes/runtime/versions/<runtimeVersion>/rootfs
+  → 原子更新 files/hermes/runtime/current
   → HermesBridgeProcess (PRoot)
 ```
 
@@ -154,8 +157,19 @@ bridge=222487
 again=false
 ```
 
-也就是说第二次启动会识别版本摘要并跳过重复解压。最终仍需要在 Android
+也就是说第二次启动会识别版本摘要并跳过重复解压。归档会在解包过程中重新计算
+SHA-256，摘要不匹配时 staging 目录会被删除且不会切换 current 指针；替换已有版本
+时会保留旧目录，提交或激活失败可回滚到旧版本。最终仍需要在 Android
 ARM64 真机上验证 PRoot 执行、Gateway 启动和后台保活。
+
+运行时切换：
+
+```text
+Flutter: HermesRuntimeClient.runtimes()
+        → selectRuntime(version)
+Kotlin:  停止中的进程才能切换，校验完整版本目录后原子更新 current
+Node:    下一次启动由 HermesCommandBuilder 使用 selectedRootfs
+```
 
 ## P0-3 真机验证（2026-12-16）
 

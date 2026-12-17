@@ -38,6 +38,9 @@ class HermesRuntimeStatus {
     this.instanceId,
     this.error,
     this.installProgress,
+    this.runtimeVersion,
+    this.runtimeHostVersion,
+    this.runtimeCapabilities = const [],
   });
 
   final HermesRuntimePhase phase;
@@ -50,15 +53,16 @@ class HermesRuntimeStatus {
   final String? instanceId;
   final String? error;
   final int? installProgress;
+  final String? runtimeVersion;
+  final String? runtimeHostVersion;
+  final List<String> runtimeCapabilities;
 
-  bool get installed =>
-      phase != HermesRuntimePhase.notInstalled && phase != HermesRuntimePhase.installing;
+  bool get installed => phase != HermesRuntimePhase.notInstalled && phase != HermesRuntimePhase.installing;
 
   bool get running => phase == HermesRuntimePhase.running;
 
   factory HermesRuntimeStatus.fromMap(Map<Object?, Object?> map) {
-    String? text(Object? value) =>
-        value is String && value.trim().isNotEmpty ? value : null;
+    String? text(Object? value) => value is String && value.trim().isNotEmpty ? value : null;
     bool? flag(Object? value) => value is bool ? value : null;
     int? number(Object? value) => value is num ? value.toInt() : null;
     return HermesRuntimeStatus(
@@ -70,6 +74,14 @@ class HermesRuntimeStatus {
       instanceId: text(map['instanceId']),
       error: text(map['error']),
       installProgress: number(map['installProgress']),
+      runtimeVersion: text(map['runtimeVersion']),
+      runtimeHostVersion: text(map['runtimeHostVersion']),
+      runtimeCapabilities: map['runtimeCapabilities'] is List
+          ? [
+              for (final item in map['runtimeCapabilities'] as List)
+                if (item is String) item,
+            ]
+          : const [],
     );
   }
 }
@@ -92,9 +104,7 @@ class HermesRuntimeClient {
   Future<HermesRuntimeStatus> status() async {
     try {
       final value = await _methods.invokeMethod<Object?>('getStatus');
-      return HermesRuntimeStatus.fromMap(
-        value is Map ? value.cast<Object?, Object?>() : const {},
-      );
+      return HermesRuntimeStatus.fromMap(value is Map ? value.cast<Object?, Object?>() : const {});
     } on PlatformException catch (error) {
       throw HermesRuntimeException(error.code, error.message, error.details);
     }
@@ -124,13 +134,42 @@ class HermesRuntimeClient {
     }
   }
 
+  Future<Map<Object?, Object?>> runtime() async {
+    try {
+      final value = await _methods.invokeMethod<Object?>('getRuntime');
+      return value is Map ? value.cast<Object?, Object?>() : const {};
+    } on PlatformException catch (error) {
+      throw HermesRuntimeException(error.code, error.message, error.details);
+    }
+  }
+
+  Future<List<Map<Object?, Object?>>> runtimes() async {
+    try {
+      final value = await _methods.invokeMethod<Object?>('listRuntimes');
+      return value is List
+          ? [
+              for (final item in value)
+                if (item is Map) item.cast<Object?, Object?>(),
+            ]
+          : const [];
+    } on PlatformException catch (error) {
+      throw HermesRuntimeException(error.code, error.message, error.details);
+    }
+  }
+
+  Future<Map<Object?, Object?>> selectRuntime(String version) async {
+    try {
+      final value = await _methods.invokeMethod<Object?>('selectRuntime', {'version': version});
+      return value is Map ? value.cast<Object?, Object?>() : const {};
+    } on PlatformException catch (error) {
+      throw HermesRuntimeException(error.code, error.message, error.details);
+    }
+  }
+
   /// Calls a Node Bridge method (`connect`, `gateway.request`, `gateway.respond`, …).
   Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
     try {
-      return await _methods.invokeMethod<Object?>('bridgeCall', {
-        'method': method,
-        'params': ?params,
-      });
+      return await _methods.invokeMethod<Object?>('bridgeCall', {'method': method, 'params': ?params});
     } on PlatformException catch (error) {
       throw HermesRuntimeException(error.code, error.message, error.details);
     }
@@ -138,7 +177,12 @@ class HermesRuntimeClient {
 
   Future<List<String>> logs({int limit = 100}) async {
     final value = await _methods.invokeMethod<Object?>('getLogs', {'limit': limit});
-    return value is List ? [for (final line in value) if (line is String) line] : const [];
+    return value is List
+        ? [
+            for (final line in value)
+              if (line is String) line,
+          ]
+        : const [];
   }
 
   Future<Map<Object?, Object?>> connectionConfig() async {

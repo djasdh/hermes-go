@@ -49,6 +49,19 @@ class HermesRuntimePlugin :
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "getStatus" -> result.success(controller.statusMap())
+            "getRuntime" -> result.success(controller.runtimeMap())
+            "listRuntimes" -> result.success(controller.installedRuntimes())
+            "selectRuntime" -> {
+                val version = call.argument<String>("version")
+                if (version.isNullOrBlank()) {
+                    result.error("INVALID_RUNTIME", "selectRuntime requires version", null)
+                    return
+                }
+                controller.selectRuntime(version).fold(
+                    onSuccess = result::success,
+                    onFailure = { error -> result.error("RUNTIME_SWITCH_FAILED", error.message, null) },
+                )
+            }
             "start" -> {
                 HermesRuntimeService.start(appContext)
                 result.success(true)
