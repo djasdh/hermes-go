@@ -5,7 +5,9 @@ import 'package:flutter/services.dart';
 
 import '../../runtime/hermes_chat_controller.dart';
 import '../../runtime/hermes_runtime_client.dart';
+import '../../runtime/live_media_host.dart';
 import '../assistant/hermes_assistant_page.dart';
+import '../assistant/live_binding.dart';
 import 'hermes_chat_page.dart';
 
 /// hermes-go 的主界面：唯一的 Hermes 会话首页。
@@ -18,7 +20,7 @@ class HermesHomePage extends StatefulWidget {
 
   final HermesChatController? controller;
   final HermesRuntimeClient? liveClient;
-  final AssistantMediaHostFactory? mediaHostFactory;
+  final LiveMediaHost Function()? mediaHostFactory;
 
   @override
   State<HermesHomePage> createState() => _HermesHomePageState();
@@ -27,6 +29,7 @@ class HermesHomePage extends StatefulWidget {
 class _HermesHomePageState extends State<HermesHomePage> {
   static const _assistant = MethodChannel('hermes/assistant');
   late final _controller = widget.controller ?? HermesChatController();
+  late final _live = LiveBinding(_controller, client: widget.liveClient, mediaHostFactory: widget.mediaHostFactory);
   bool _showing = false;
 
   @override
@@ -49,15 +52,12 @@ class _HermesHomePageState extends State<HermesHomePage> {
       _showing = true;
       final navigator = Navigator.of(context, rootNavigator: true);
       try {
-        await navigator.push<void>(MaterialPageRoute(
-          fullscreenDialog: true,
-          builder: (_) => HermesAssistantPage(
-            controller: _controller,
-            onExit: navigator.pop,
-            liveClient: widget.liveClient,
-            mediaHostFactory: widget.mediaHostFactory,
+        await navigator.push<void>(
+          MaterialPageRoute(
+            fullscreenDialog: true,
+            builder: (_) => HermesAssistantPage(live: _live, onExit: navigator.pop),
           ),
-        ));
+        );
       } finally {
         _showing = false;
         await _assistant.invokeMethod<void>('finish');
@@ -72,10 +72,11 @@ class _HermesHomePageState extends State<HermesHomePage> {
   @override
   void dispose() {
     _assistant.setMethodCallHandler(null);
+    _live.dispose();
     if (widget.controller == null) _controller.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => HermesChatPage(controller: _controller);
+  Widget build(BuildContext context) => HermesChatPage(live: _live);
 }

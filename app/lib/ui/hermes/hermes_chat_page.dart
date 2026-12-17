@@ -12,6 +12,8 @@ import '../../pet/pet_view.dart';
 import '../../runtime/hermes_chat_controller.dart';
 import '../../runtime/hermes_runtime_client.dart';
 import '../../state/appearance_state.dart';
+import '../assistant/live_binding.dart';
+import '../assistant/live_controls.dart';
 import '../phone/phone_panel.dart';
 import '../theme/theme.dart';
 import 'hermes_command_sheet.dart';
@@ -31,9 +33,9 @@ import 'hermes_theme.dart';
 /// 条，输入条变为排队 + 停止按钮。历史、设置、模型、运行时与手机操控都收在
 /// 「⋯」里。配色全部来自当前主题（默认莱茵橙），宠物形态与旧版完全一致。
 class HermesChatPage extends ConsumerStatefulWidget {
-  const HermesChatPage({super.key, this.controller, this.onFocus, this.promptRelay, this.onPetMood});
+  const HermesChatPage({super.key, required this.live, this.onFocus, this.promptRelay, this.onPetMood});
 
-  final HermesChatController? controller;
+  final LiveBinding live;
 
   final VoidCallback? onFocus;
 
@@ -63,7 +65,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
   @override
   void initState() {
     super.initState();
-    _controller = widget.controller ?? HermesChatController(onFocus: () => widget.onFocus?.call());
+    _controller = widget.live.chat;
     _pet = PetController();
     _controller.addListener(_onControllerChanged);
     widget.promptRelay?.addListener(_onPromptRelay);
@@ -83,7 +85,6 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     widget.promptRelay?.removeListener(_onPromptRelay);
     widget.onPetMood?.call(PetMood.idle);
     _controller.removeListener(_onControllerChanged);
-    if (widget.controller == null) _controller.dispose();
     _pet.dispose();
     _composerFocus.removeListener(_onComposerFocusChanged);
     _composer.dispose();
@@ -364,9 +365,10 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     );
   }
 
-  void _openLivePlaceholder() {
+  void _openLive() {
+    _composerFocus.unfocus();
     Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const _LivePlaceholderPage()),
+      MaterialPageRoute<void>(builder: (_) => _LivePage(live: widget.live)),
     );
   }
 
@@ -551,7 +553,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                 child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary),
               ),
             ),
-          _LiveButton(onTap: _openLivePlaceholder),
+          _LiveButton(onTap: _openLive),
           const SizedBox(width: 8),
           _CircleButton(
             icon: Icons.more_horiz_rounded,
@@ -1065,7 +1067,6 @@ class _CircleButton extends StatelessWidget {
 }
 
 /// 顶栏的独立 Live 入口：莱茵橙四柱声波 + “Live” 玻璃胶囊。
-/// 目前只做前端入口，点击进入占位页，尚未接入语音会话。
 class _LiveButton extends StatelessWidget {
   const _LiveButton({required this.onTap});
 
@@ -1153,9 +1154,27 @@ class _LiveWaveformPainter extends CustomPainter {
   bool shouldRepaint(_LiveWaveformPainter oldDelegate) => oldDelegate.color != color;
 }
 
-/// Live 入口占位页：只验证前端入口与莱茵风格，不发任何请求。
-class _LivePlaceholderPage extends StatelessWidget {
-  const _LivePlaceholderPage();
+/// 独立语音页与助理共用当前通话，最后一个界面退出时挂断。
+class _LivePage extends StatefulWidget {
+  const _LivePage({required this.live});
+  final LiveBinding live;
+
+  @override
+  State<_LivePage> createState() => _LivePageState();
+}
+
+class _LivePageState extends State<_LivePage> {
+  @override
+  void initState() {
+    super.initState();
+    widget.live.attach();
+  }
+
+  @override
+  void dispose() {
+    widget.live.detach();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1190,7 +1209,7 @@ class _LivePlaceholderPage extends StatelessWidget {
                 ),
                 Expanded(
                   child: Center(
-                    child: Padding(
+                    child: SingleChildScrollView(
                       padding: const EdgeInsets.symmetric(horizontal: 28),
                       child: GlassSurface(
                         tier: GlassTier.card,
@@ -1220,11 +1239,21 @@ class _LivePlaceholderPage extends StatelessWidget {
                                 color: scheme.onSurface,
                               ),
                             ),
-                            const SizedBox(height: 10),
-                            Text(
-                              '入口已就绪，语音会话尚未接入。',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 14.5, height: 1.55, color: scheme.onSurfaceVariant),
+                            const SizedBox(height: 16),
+                            LiveControls(live: widget.live, standalone: true),
+                            ListenableBuilder(
+                              listenable: widget.live.chat,
+                              builder: (context, _) => Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  for (final prompt in widget.live.chat.pendingPrompts)
+                                    HermesPromptCard(
+                                      key: ValueKey(prompt.key),
+                                      controller: widget.live.chat,
+                                      prompt: prompt,
+                                    ),
+                                ],
+                              ),
                             ),
                           ],
                         ),
