@@ -8,7 +8,9 @@ PRoot 进程；该进程内运行 Node Bridge（`bridge.cjs`），Bridge 再通�
 
 ```text
 files/hermes/
-├── runtime/rootfs/          Ubuntu rootfs（Node + Hermes + bridge.cjs）
+├── runtime/versions/<id>/   immutable Ubuntu rootfs + manifest（Node + Hermes + bridge.cjs）
+├── runtime/current          当前激活 runtime id，原子替换
+├── runtime/rootfs/          旧版本安装的兼容回退目录
 ├── home/                    -> guest /root
 │   ├── .hermes/             HERMES_HOME
 │   └── workspace/
@@ -77,20 +79,41 @@ ARM64 代码，因此可以在 Windows/macOS/x86_64 Linux 上构建。
 前置：
 
 ```text
-bridge/dist/bridge.cjs
+bridge/src/（`bridge/src/runtime-manifest.ts` 与 `bridge/package.json` 共用 provenance）
+bridge/dist/bridge.cjs + bridge/dist/bridge.meta.json（必须由当前 bridge/src 构建）
 runtime/hermes/locks/hermes-1.0.4/requirements-linux-arm64.txt
 runtime/hermes/locks/hermes-1.0.4/overrides.txt
 uv（交叉安装 aarch64 wheels）
 ```
 
-构建：
+构建（推荐统一入口，先重打 bridge，再确保 runtime 与当前 bridge 一致）：
 
 ```bash
-python runtime/hermes/build_runtime.py --abi arm64-v8a
-# 或复用已解压的 Hermes 源码
-python runtime/hermes/build_runtime.py --abi arm64-v8a \
+python3 tooling/prepare_runtime.py --abi arm64-v8a
+# 或分开执行
+node bridge/scripts/build.mjs
+python3 runtime/hermes/build_runtime.py --abi arm64-v8a
+# 复用已解压的 Hermes 源码
+python3 runtime/hermes/build_runtime.py --abi arm64-v8a \
   --hermes-source /path/to/hermes-agent-1.0.4
 ```
+
+`build_runtime.py` 会直接解析 `bridge/src/runtime-manifest.ts` 和
+`bridge/package.json`（纯 Python，不需要 Node）：`hostVersion`、`runtime`、
+Hermes/shared commit、`nodeMinimumMajor`、`capabilities` 等都从 bridge manifest
+自动读取，包版本或 engines 不一致会明确失败。`bridge/dist/bridge.cjs` 若没有
+`bridge.meta.json` 或与当前 `bridge/src` 摘要不一致会被判定为过期并拒绝使用。
+
+`--reuse-if-current` 只在 `runtime/out/<abi>/build-stamp.json` 证明 builder、
+bridge 源码、bridge 产物、lock 文件和版本全部一致，且 archive/manifest/jniLibs
+完整时才跳过；`tooling/prepare_runtime.py`、`tooling/build-apk.sh` 与 Gradle 的
+`prepareHeadlessRuntime` 任务都走这一路径。缺失 `uv`、bridge 依赖、lock 文件等
+前置条件时会在下载前明确报错，不会静默复用旧的 `runtime/out`。
+
+`runtimeVersion` 形如
+`p0-3-hermes1.0.4-node24.22.1-python3.14.11-host0.2.0`，保留旧版本目录的合法字符
+与语义，同时带上 host 版本；Android 侧旧版本目录仍可识别，不同 host 版本不会再
+写入同一版本目录互相覆盖。
 
 产物：
 
@@ -107,13 +130,21 @@ Gradle 的 `arm64` flavor 会把 `runtime/out/arm64-v8a/assets` 和
 `runtime/out/arm64-v8a/jniLibs` 加入 APK，并启用
 `useLegacyPackaging=true`，让 PRoot 能从 `nativeLibraryDir` 执行。
 
+`runtime/out`、`bridge/dist` 均在 `.gitignore` 中，不提交仓库。CI 中 APK 任务会先
+`npm ci` 安装 bridge 依赖并准备 `uv`，然后由 `tooling/build-apk.sh` 的 arm64
+preflight 按 bridge/src → bridge/dist → runtime archive + manifest 顺序构建。
+本地直接执行 `flutter build apk --flavor arm64` 时，Gradle 的
+`prepareHeadlessRuntime` 任务执行同一 preflight，因此过期或缺资产会先被修复，
+前置依赖缺失则直接失败。
+
 首次点击启动时：
 
 ```text
 HermesRuntimeController.start
   → HermesRuntimeInstaller.installIfNeeded
   → 解压 assets/runtime/hermes-rootfs-arm64-v8a.tar.xz
-  → files/hermes/runtime/rootfs
+  → files/hermes/runtime/versions/<runtimeVersion>/rootfs
+  → 原子更新 files/hermes/runtime/current
   → HermesBridgeProcess (PRoot)
 ```
 
@@ -154,8 +185,19 @@ bridge=222487
 again=false
 ```
 
-也就是说第二次启动会识别版本摘要并跳过重复解压。最终仍需要在 Android
+也就是说第二次启动会识别版本摘要并跳过重复解压。归档会在解包过程中重新计算
+SHA-256，摘要不匹配时 staging 目录会被删除且不会切换 current 指针；替换已有版本
+时会保留旧目录，提交或激活失败可回滚到旧版本。最终仍需要在 Android
 ARM64 真机上验证 PRoot 执行、Gateway 启动和后台保活。
+
+运行时切换：
+
+```text
+Flutter: HermesRuntimeClient.runtimes()
+        → selectRuntime(version)
+Kotlin:  停止中的进程才能切换，校验完整版本目录后原子更新 current
+Node:    下一次启动由 HermesCommandBuilder 使用 selectedRootfs
+```
 
 ## P0-3 真机验证（2026-12-16）
 

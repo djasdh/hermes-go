@@ -69,6 +69,7 @@ class AppAccent {
       _label ??
       switch (id) {
         'mist' => appL10n.phoneAccentMist,
+        'rhine' => appL10n.phoneAccentRhine,
         'daiqing' => appL10n.phoneAccentDaiqing,
         'dusk' => appL10n.phoneAccentDusk,
         'turquoise' => appL10n.phoneAccentTurquoise,
@@ -141,6 +142,30 @@ class AppAccent {
     tintChroma: 1,
     haze: Color(0xFFD5CBEB),
     hazeDark: Color(0xFF514765),
+  );
+
+  /// 莱茵橙：莱茵生命（Rhine Lab）主色。暖橙（OKLCH hue 46°，彩度 0.134，
+  /// 与雾蓝同用一把尺子并把彩度压在 0.135 以内以通过全局对比度测试）；中性色
+  /// 整条转向暖纸与暖炭——“晨雾纸面”与“深海石板”都带上一点纸的温度。
+  static const rhine = AppAccent(
+    id: 'rhine',
+    seed: Color(0xFFB05523),
+    pressed: Color(0xFF9A4514),
+    container: Color(0xFFFDE1D5),
+    onContainer: Color(0xFF5A2200),
+    bubble: Color(0xFFFBDDCF),
+    glow: Color(0xFFF6B292),
+    seedDark: Color(0xFFF1A582),
+    pressedDark: Color(0xFFDC9370),
+    onSeedDark: Color(0xFF311406),
+    containerDark: Color(0xFF5A311C),
+    onContainerDark: Color(0xFFF4DBCF),
+    bubbleDark: Color(0xFF422B20),
+    glowDark: Color(0xFF965636),
+    tintHue: 46,
+    tintChroma: 0.8,
+    haze: Color(0xFFE1CEB1),
+    hazeDark: Color(0xFF5C4A2D),
   );
 
   /// 黛青:墨蓝偏青(238°),比雾蓝沉一档(L 0.47),彩度收到 0.085。
@@ -258,7 +283,7 @@ class AppAccent {
   );
 
   /// 设置页里的顺序。
-  static const presets = [mist, daiqing, dusk, turquoise, amber, graphite];
+  static const presets = [mist, rhine, daiqing, dusk, turquoise, amber, graphite];
 
   static const customId = 'custom';
   static const wallpaperId = 'wallpaper';

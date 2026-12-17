@@ -25,7 +25,11 @@ data class HermesRuntimeStatus(
     val profileId: String? = null,
     val instanceId: String? = null,
     val error: String? = null,
+    val errorCode: String? = null,
     val installProgress: Int? = null,
+    val runtimeVersion: String? = null,
+    val runtimeHostVersion: String? = null,
+    val runtimeCapabilities: List<String> = emptyList(),
 ) {
     fun toMap(): Map<String, Any?> = mapOf(
         "phase" to phase.wire,
@@ -35,7 +39,11 @@ data class HermesRuntimeStatus(
         "profileId" to profileId,
         "instanceId" to instanceId,
         "error" to error,
+        "errorCode" to errorCode,
         "installProgress" to installProgress,
+        "runtimeVersion" to runtimeVersion,
+        "runtimeHostVersion" to runtimeHostVersion,
+        "runtimeCapabilities" to runtimeCapabilities,
     )
 
     /** Fold one bridge event into this status. Pure so it can be unit-tested. */
@@ -51,6 +59,7 @@ data class HermesRuntimeStatus(
                 phase = if (phase == HermesRuntimePhase.RUNNING) phase else HermesRuntimePhase.STARTING,
                 bridgeReady = true,
                 error = null,
+                errorCode = null,
             )
             "connection.state" -> {
                 val state = (data?.get("state") as? String)?.takeIf { it.isNotEmpty() }
@@ -66,6 +75,7 @@ data class HermesRuntimeStatus(
                         "error" -> message ?: error
                         else -> error
                     },
+                    errorCode = if (state == "connected") null else errorCode,
                 )
             }
             else -> this

@@ -21,8 +21,9 @@ import {
   type BridgeOutboundMessage,
   type BridgeRequestId,
 } from './protocol.ts'
+import { HEADLESS_RUNTIME_MANIFEST, runtimeManifestJson } from './runtime-manifest.ts'
 
-const DEFAULT_VERSION = '0.1.0'
+const DEFAULT_VERSION = HEADLESS_RUNTIME_MANIFEST.hostVersion
 const DEFAULT_CONNECT_TIMEOUT_MS = 30_000
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 const MAX_LOG_TAIL = 200
@@ -172,7 +173,7 @@ export function normalizeConnectParams(raw: Record<string, unknown>): ConnectPar
  * as JSON Lines calls/events. Never writes to stdout directly; everything goes
  * through the injected `write` callback (main.ts binds it to stdout).
  */
-export class HermesBridge {
+export class HeadlessRuntimeHost {
   private readonly write: (message: BridgeOutboundMessage) => void
   private readonly log: (line: string) => void
   private readonly version: string
@@ -252,7 +253,15 @@ export class HermesBridge {
 
     switch (method) {
       case 'ping':
-        return { pong: true, protocolVersion: 1, state: this.state, version: this.version }
+        return {
+          pong: true,
+          protocolVersion: 1,
+          state: this.state,
+          version: this.version,
+          runtime: HEADLESS_RUNTIME_MANIFEST.runtime,
+        }
+      case 'runtime.describe':
+        return this.runtimeDescribe()
       case 'status':
         return this.status()
       case 'connect':
@@ -302,6 +311,20 @@ export class HermesBridge {
       instanceId: this.attachMeta.instanceId ?? null,
       pendingServerRequests: [...this.pendingServerRequests.keys()],
       mode: this.connectParams?.mode ?? null,
+      runtime: HEADLESS_RUNTIME_MANIFEST.runtime,
+      runtimeVersion: HEADLESS_RUNTIME_MANIFEST.hostVersion,
+    }
+  }
+
+  private runtimeDescribe(): Record<string, unknown> {
+    return {
+      ...runtimeManifestJson(),
+      process: {
+        pid: process.pid,
+        node: process.version,
+        platform: process.platform,
+        arch: process.arch,
+      },
     }
   }
 
@@ -357,7 +380,7 @@ export class HermesBridge {
           const grant = await provider.attach({
             start,
             recover,
-            timeoutMs: Math.max(1000, timeoutMs),
+            timeoutMs: Math.max(1, timeoutMs),
             profile: params.profile,
           })
           this.attachMeta = { profileId: grant.profile_id, instanceId: grant.instance_id }
@@ -653,3 +676,6 @@ export class HermesBridge {
     }
   }
 }
+
+/** Compatibility alias for existing embedders and tests. */
+export { HeadlessRuntimeHost as HermesBridge }

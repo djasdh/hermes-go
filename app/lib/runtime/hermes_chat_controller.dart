@@ -3714,6 +3714,10 @@ extension on HermesRuntimeStatus {
     profileId: profileId,
     instanceId: instanceId,
     error: error,
+    errorCode: errorCode,
     installProgress: installProgress,
+    runtimeVersion: runtimeVersion,
+    runtimeHostVersion: runtimeHostVersion,
+    runtimeCapabilities: runtimeCapabilities,
   );
 }

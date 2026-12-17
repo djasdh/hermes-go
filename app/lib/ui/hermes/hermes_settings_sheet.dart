@@ -8,7 +8,7 @@ import 'hermes_connection_sheet.dart';
 import 'hermes_model_sheet.dart';
 import 'hermes_runtime_page.dart';
 
-/// Unified settings sheet: connection, model/API key, and approvals.
+/// Unified settings sheet: connection, model/API key, approvals and runtime.
 Future<void> showHermesSettingsSheet(BuildContext context, HermesChatController controller, {int initialTab = 0}) {
   return showModalBottomSheet<void>(
     context: context,

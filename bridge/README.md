@@ -1,4 +1,9 @@
-# Hermes Go Node Bridge
+# Hermes Go Headless Runtime Host
+
+`HeadlessRuntimeHost` 通过 JSON Lines 标准输入输出为 Kotlin 和 Flutter 提供 Hermes 接口。
+宿主复用官方 `@hermes/shared` 的 `GatewayClient`、协议转换和重连逻辑，并在同一条连接上运行
+`DesktopCore`，复用 `apps/desktop` 中可在 Node.js 独立运行的模块。
+宿主可在桌面环境或 Android PRoot 中运行，无需 Electron、Chromium、React、浏览器全局对象或渲染层状态库。
 
 ## 无界面 Desktop 核心
 
@@ -27,22 +32,20 @@
 
 分析排除测试、声明、类型导入；把 `node:` 和同版 `@hermes/shared` 视为可用。标记是保守的静态筛选，不能证明模块可独立执行。比如 `store/session.ts` 依赖 `nanostores`、窗口与浏览器存储；`single-flight-resume.ts` 间接引入 `api/client.ts`，通过显式连接参数移除该依赖。当前复用会话协议、恢复合并、执行归属与分片算法；完整历史缓存、持久化和 UI 仍由宿主或后续模块承担。
 
-JSON Lines stdio bridge that wraps the **official Hermes `GatewayClient`**
-(`@hermes/shared`, vendored in `third_party/hermes-shared`) so Kotlin/Flutter
-can drive Hermes Agent without reimplementing the WebSocket JSON-RPC protocol.
-
-This is the P0-1 deliverable: it can run standalone on a desktop against a
-Hermes Gateway and is ready to be started inside the PRoot runtime alongside
-Hermes.
-
 ## Layout
 
 ```text
 bridge/
 ├── src/
 │   ├── main.ts       stdin/stdout entry, stderr diagnostics, bridge.ready
-│   ├── bridge.ts     HermesBridge: state machine, JSON Lines dispatch, GatewayClient lifecycle
+│   ├── bridge.ts     HeadlessRuntimeHost implementation (legacy export retained)
+│   ├── headless-runtime.ts canonical headless host entrypoint
+│   ├── desktop-core.ts     连接级事件路由、恢复屏障和快照同步
+│   ├── desktop-session.ts  官方 Desktop 协议适配和并发恢复合并
+│   ├── desktop-stream.ts   执行归属、回放水位和流式分片去重
+│   ├── gateway-attach.ts canonical attach seam
 │   ├── attach.ts     attach grants: LocalCliAttachProvider + DirectAttachProvider
+│   ├── runtime-manifest.ts runtime provenance and capabilities
 │   ├── official.ts   single import point for vendored @hermes/shared
 │   ├── websocket.ts  ws-backed DOM-compatible WebSocket (compression disabled)
 │   └── protocol.ts   wire types, BridgeError, error mapping
@@ -59,6 +62,10 @@ In the Android PRoot runtime it is intended to live at
 HERMES_HOME=/home/hermes/.hermes node /opt/hermes-go/bridge/bridge.cjs
 ```
 
+The host exposes `runtime.describe` for diagnostics and runtime selection. Its
+response includes the Hermes source commit, vendored shared-client commit,
+Node version, and the capabilities declared in the host manifest.
+
 ## Build & test
 
 ```bash
@@ -69,6 +76,22 @@ npm run build     # only bundles dist/bridge.cjs
 ```
 
 Requires Node.js >= 24 (same major as the DSH Go PRoot runtime).
+
+`scripts/build.mjs` bundles the current `src/` into `dist/bridge.cjs` and writes
+`dist/bridge.meta.json` with the SHA-256 of `bridge/src` + `package.json` inputs
+and of the bundle itself. Both files are gitignored. `runtime/hermes/build_runtime.py`
+verifies this proof and refuses a stale or unverified bundle; the ARM64 APK
+preflight (`tooling/prepare_runtime.py`, called by `tooling/build-apk.sh` and the
+Gradle `prepareHeadlessRuntime` task) always rebuilds the bundle first, then
+regenerates `runtime/out` unless its build stamp proves it already matches the
+current bridge source, bundle, builder and lock files.
+
+`src/runtime-manifest.ts` (`HEADLESS_RUNTIME_MANIFEST`) is the single source of
+truth for `hostVersion`, upstream Hermes/shared commits, Node minimum major and
+capabilities; `bridge/package.json` must agree on version and `engines.node`.
+The runtime builder reads these directly in Python (without Node), so do not
+hand-copy them into the builder. `runtimeVersion` includes `-host<hostVersion>`
+so two host versions never share an installed runtime directory.
 
 ## Protocol (JSON Lines on stdin/stdout)
 
@@ -84,7 +107,7 @@ Rules:
 ### Outbound (bridge → parent)
 
 ```jsonc
-{"type":"event","event":"bridge.ready","data":{"protocolVersion":1,"pid":123,"node":"v24.x","version":"0.1.0"}}
+{"type":"event","event":"bridge.ready","data":{"protocolVersion":1,"runtime":"hermes-headless","pid":123,"node":"v24.x","version":"0.2.0"}}
 {"type":"result","id":"1","result":{...}}
 {"type":"error","id":"1","error":{"code":"...","message":"...","data":{...}}}
 {"type":"event","event":"connection.state","data":{"state":"connected","canonical":true,"profileId":"default","instanceId":"..."}}
@@ -101,11 +124,13 @@ All inbound calls use `{"type":"call","id":<string|number>,"method":"...","param
 
 | method | params | result |
 | --- | --- | --- |
-| `ping` | — | `{pong:true, protocolVersion:1, state, version}` |
-| `status` | — | `{state, connected, canonical, profileId, instanceId, pendingServerRequests, mode}` |
+| `ping` | — | `{pong:true, protocolVersion:1, state, version, runtime}` |
+| `status` | — | `{state, connected, canonical, profileId, instanceId, pendingServerRequests, mode, runtime, runtimeVersion}` |
+| `runtime.describe` | — | 宿主清单及当前 Node 进程信息 |
 | `connect` | see below | `{connected:true, state:"connected", canonical, profileId?, instanceId?}` |
 | `disconnect` | — | `{state:"disconnected"}` |
 | `gateway.request` | `{method:string, params?:object, timeoutMs?:number}` | official GatewayClient result (canonical translation applied) |
+| `desktop.request` | `{method:string, params?:object, timeoutMs?:number}` | 通过官方 `CanonicalDesktopProtocol` 转换的结果 |
 | `gateway.respond` | `{requestId:string, result?:object}` or `{requestId:string, error:{code?:number, message:string}}` | `{delivered:true}` |
 | `logs` | `{limit?:number}` | `{lines:string[]}` (tail of GatewayClient diagnostics) |
 

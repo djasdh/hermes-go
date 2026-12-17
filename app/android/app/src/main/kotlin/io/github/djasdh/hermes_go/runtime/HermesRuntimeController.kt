@@ -11,10 +11,132 @@ import io.github.djasdh.hermes_go.phone.HermesPhoneEndpoint
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.ArrayDeque
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+
+/**
+ * Single worker queue shared by install, start, stop, connect and version
+ * switching. Blocking callers (e.g. selectRuntime from the method channel) can
+ * wait for a task to finish without racing queued runtime operations.
+ */
+internal class HermesRuntimeWorker(
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, WORKER_THREAD_NAME).apply { isDaemon = true }
+    },
+) {
+    private val onWorkerThread: ThreadLocal<Boolean> = ThreadLocal.withInitial { false }
+
+    fun execute(task: () -> Unit) {
+        executor.execute { runMarked(task) }
+    }
+
+    fun <T> submitAndWait(task: () -> T): Result<T> {
+        if (onWorkerThread.get() == true) return runCatching(task)
+        val future = executor.submit(Callable { runMarked(task) })
+        return try {
+            Result.success(future.get())
+        } catch (error: ExecutionException) {
+            Result.failure(error.cause ?: error)
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            Result.failure(error)
+        }
+    }
+
+    private fun <T> runMarked(task: () -> T): T {
+        val previous = onWorkerThread.get()
+        onWorkerThread.set(true)
+        try {
+            return task()
+        } finally {
+            onWorkerThread.set(previous)
+        }
+    }
+
+    companion object {
+        const val WORKER_THREAD_NAME = "hermes-runtime"
+    }
+}
+
+/**
+ * Validates and activates a runtime version on the shared worker. The check is
+ * repeated on the worker so an operation that changed the phase after the
+ * fast-path check (start/install queued ahead) still prevents a switch.
+ */
+internal class HermesRuntimeSwitchCoordinator(
+    private val paths: HermesRuntimePaths,
+    private val worker: HermesRuntimeWorker,
+    private val currentPhase: () -> HermesRuntimePhase,
+    private val processAlive: () -> Boolean,
+    private val onActivated: () -> Map<String, Any?>,
+) {
+    fun selectRuntime(version: String): Result<Map<String, Any?>> {
+        rejection(version)?.let { return Result.failure(it) }
+        return worker.submitAndWait {
+            rejection(version)?.let { throw it }
+            paths.activateVersion(version)
+            onActivated()
+        }
+    }
+
+    private fun rejection(version: String): HermesRuntimeInstaller.Failure? {
+        paths.selectableVersionFailure(version)?.let { return it }
+        val phase = currentPhase()
+        if (phase in UNSAFE_SWITCH_PHASES) {
+            return HermesRuntimeInstaller.Failure(
+                "RUNTIME_SWITCH_BUSY",
+                "Cannot switch Hermes runtime while it is ${phase.wire}",
+            )
+        }
+        if (processAlive()) {
+            return HermesRuntimeInstaller.Failure(
+                "RUNTIME_SWITCH_RUNNING",
+                "Stop the Hermes runtime before switching versions",
+            )
+        }
+        return null
+    }
+
+    companion object {
+        private val UNSAFE_SWITCH_PHASES = setOf(
+            HermesRuntimePhase.INSTALLING,
+            HermesRuntimePhase.STARTING,
+            HermesRuntimePhase.STOPPING,
+            HermesRuntimePhase.RUNNING,
+        )
+    }
+}
+
+internal fun installFailureStatus(
+    current: HermesRuntimeStatus,
+    remaining: Map<String, Any?>,
+    runtimeAvailable: Boolean,
+    error: Exception,
+    fallbackCode: String = "RUNTIME_INSTALL_FAILED",
+): HermesRuntimeStatus {
+    val code = (error as? HermesRuntimeInstaller.Failure)?.code ?: fallbackCode
+    return current.copy(
+        phase = if (runtimeAvailable) HermesRuntimePhase.STOPPED else HermesRuntimePhase.NOT_INSTALLED,
+        bridgeReady = false,
+        connection = null,
+        installProgress = null,
+        error = error.message ?: "Could not install the Hermes runtime",
+        errorCode = code,
+        runtimeVersion = if (runtimeAvailable) remaining["runtimeVersion"] as? String else null,
+        runtimeHostVersion = if (runtimeAvailable) remaining["hostVersion"] as? String else null,
+        runtimeCapabilities = if (runtimeAvailable) {
+            (remaining["capabilities"] as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+        } else {
+            emptyList()
+        },
+    )
+}
 
 /**
  * Process-wide owner of the local Hermes runtime. The Flutter plugin and the
@@ -40,9 +162,7 @@ class HermesRuntimeController private constructor(private val app: Context) {
     private val paths = HermesRuntimePaths.of(app)
     private val network = HermesRootfsNetwork(app, paths)
     private val main = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "hermes-runtime")
-    }
+    private val worker = HermesRuntimeWorker()
     private val sinks = LinkedHashSet<EventSink>()
     private val logs = ArrayDeque<String>(LOG_LIMIT)
     private val installer = HermesRuntimeInstaller(
@@ -59,9 +179,7 @@ class HermesRuntimeController private constructor(private val app: Context) {
         },
     )
 
-    @Volatile private var status = HermesRuntimeStatus(
-        phase = if (paths.installed) HermesRuntimePhase.STOPPED else HermesRuntimePhase.NOT_INSTALLED,
-    )
+    @Volatile private var status = initialStatus()
     @Volatile private var config = HermesConnectionConfig.load(app)
     @Volatile private var process: HermesBridgeProcess? = null
     @Volatile private var phoneEndpoint: HermesPhoneEndpoint? = null
@@ -80,12 +198,56 @@ class HermesRuntimeController private constructor(private val app: Context) {
         mapOf("type" to "focus", "session_id" to it)
     }
 
+    private val switcher = HermesRuntimeSwitchCoordinator(
+        paths = paths,
+        worker = worker,
+        currentPhase = { status.phase },
+        processAlive = { process?.alive == true },
+        onActivated = {
+            val next = runtimeSnapshot()
+            update(
+                status.copy(
+                    phase = if (paths.installed) HermesRuntimePhase.STOPPED else HermesRuntimePhase.NOT_INSTALLED,
+                    runtimeVersion = next["runtimeVersion"] as? String,
+                    runtimeHostVersion = next["hostVersion"] as? String,
+                    runtimeCapabilities = (next["capabilities"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+                    error = null,
+                    errorCode = null,
+                ),
+            )
+            next
+        },
+    )
+
     fun addSink(sink: EventSink) = synchronized(sinks) { sinks += sink }
     fun removeSink(sink: EventSink) = synchronized(sinks) { sinks -= sink }
 
     fun statusMap(): Map<String, Any?> = status.toMap()
 
+    fun runtimeMap(): Map<String, Any?> = runtimeSnapshot()
+
     fun connectionConfigMap(): Map<String, Any?> = config.toMap()
+
+    /** Select a fully installed version. A running process must be stopped first. */
+    fun selectRuntime(version: String): Result<Map<String, Any?>> = switcher.selectRuntime(version)
+
+    fun installedRuntimes(): List<Map<String, Any?>> {
+        if (!paths.versions.isDirectory) return emptyList()
+        return paths.versions.listFiles()
+            ?.asSequence()
+            ?.filter { it.isDirectory && HermesRuntimePaths.isSafeVersion(it.name) }
+            ?.mapNotNull { directory ->
+                val file = paths.versionManifest(directory.name)
+                runCatching {
+                    manifestMap(file).toMutableMap().apply {
+                        put("id", directory.name)
+                        put("active", directory.name == paths.activeVersion)
+                    }
+                }.getOrNull()
+            }
+            ?.toList()
+            ?: emptyList()
+    }
 
     /**
      * Persist a new connection target and, when the Bridge is already up,
@@ -173,7 +335,10 @@ class HermesRuntimeController private constructor(private val app: Context) {
     }
 
     fun install() {
-        worker.execute { ensureInstalled() }
+        // An explicit install is the user's request to install/update the
+        // packaged runtime. This is intentionally different from start(),
+        // which must preserve an already selected external/versioned runtime.
+        worker.execute { ensureInstalled(forceBundled = true) }
     }
 
     fun stop() {
@@ -189,8 +354,27 @@ class HermesRuntimeController private constructor(private val app: Context) {
         target.call(method, params) { outcome -> main.post { callback(outcome) } }
     }
 
-    private fun ensureInstalled(): Boolean {
-        if (paths.installed && installer.isCurrent()) return true
+    private fun ensureInstalled(forceBundled: Boolean = false): Boolean {
+        if (forceBundled && process?.alive == true) {
+            update(
+                status.copy(
+                    error = "Stop the Hermes runtime before installing a packaged runtime",
+                    errorCode = "RUNTIME_INSTALL_BUSY",
+                ),
+            )
+            return false
+        }
+        // A selected version is an explicit user choice. Do not silently replace
+        // it with the APK-bundled version on every process restart; the bundled
+        // archive is only the bootstrap/update source when there is no usable
+        // versioned runtime yet. Legacy (pre-versioned) installs still use the
+        // archive digest check below.
+        val selected = paths.activeVersion
+        if (!forceBundled && paths.installed && (
+                (selected != null && paths.selectableVersionFailure(selected) == null) ||
+                    (selected == null && installer.isCurrent())
+                )
+        ) return true
         update(
             status.copy(
                 phase = HermesRuntimePhase.INSTALLING,
@@ -203,21 +387,33 @@ class HermesRuntimeController private constructor(private val app: Context) {
         return try {
             installer.installIfNeeded()
             if (!paths.installed) {
-                update(status.copy(phase = HermesRuntimePhase.NOT_INSTALLED, error = "Hermes runtime is not installed"))
+                update(status.copy(
+                    phase = HermesRuntimePhase.NOT_INSTALLED,
+                    error = "Hermes runtime is not installed",
+                    errorCode = "RUNTIME_NOT_INSTALLED",
+                ))
                 false
             } else {
-                update(status.copy(phase = HermesRuntimePhase.STOPPED, installProgress = null))
+                val runtime = runtimeSnapshot()
+                update(status.copy(
+                    phase = HermesRuntimePhase.STOPPED,
+                    installProgress = null,
+                    runtimeVersion = runtime["runtimeVersion"] as? String,
+                    runtimeHostVersion = runtime["hostVersion"] as? String,
+                    runtimeCapabilities = (runtime["capabilities"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+                    error = null,
+                    errorCode = null,
+                ))
                 true
             }
         } catch (error: Exception) {
-            update(
-                status.copy(
-                    phase = HermesRuntimePhase.NOT_INSTALLED,
-                    installProgress = null,
-                    error = error.message ?: "Could not install the Hermes runtime",
-                ),
-            )
-            false
+            // A failed install/update rolls back to the previous complete
+            // version. Keep reporting that version as usable instead of
+            // pretending nothing is installed, and let start use it.
+            val available = paths.installed
+            val remaining = if (available) runtimeSnapshot() else emptyMap()
+            update(installFailureStatus(status, remaining, available, error))
+            available
         }
     }
 
@@ -242,7 +438,13 @@ class HermesRuntimeController private constructor(private val app: Context) {
         )
         phoneEndpoint = endpoint
         process = next
-        update(status.copy(phase = HermesRuntimePhase.STARTING, bridgeReady = false, connection = null, error = null))
+        update(status.copy(
+            phase = HermesRuntimePhase.STARTING,
+            bridgeReady = false,
+            connection = null,
+            error = null,
+            errorCode = null,
+        ))
         try {
             val archive = File(paths.phone, HermesRuntimePaths.PHONE_ARCHIVE)
             val staged = File.createTempFile("plugin-", ".zip", paths.phone)
@@ -250,7 +452,20 @@ class HermesRuntimeController private constructor(private val app: Context) {
                 app.assets.open(HermesRuntimePaths.PHONE_ARCHIVE).use { input ->
                     staged.outputStream().use { input.copyTo(it) }
                 }
-                Files.move(staged.toPath(), archive.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                try {
+                    Files.move(
+                        staged.toPath(),
+                        archive.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(
+                        staged.toPath(),
+                        archive.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                }
             } finally {
                 staged.delete()
             }
@@ -259,12 +474,14 @@ class HermesRuntimeController private constructor(private val app: Context) {
         } catch (error: Exception) {
             process = null
             closePhoneEndpoint()
-            val missing = error is HermesBridgeProcess.Failure && error.code == "RUNTIME_NOT_INSTALLED"
+            val failure = error as? HermesBridgeProcess.Failure
+            val missing = failure?.code == "RUNTIME_NOT_INSTALLED"
             update(
                 status.copy(
                     phase = if (missing) HermesRuntimePhase.NOT_INSTALLED else HermesRuntimePhase.ERROR,
                     bridgeReady = false,
                     error = error.message ?: "Could not start the Hermes bridge",
+                    errorCode = failure?.code ?: "RUNTIME_START_FAILED",
                 ),
             )
         }
@@ -292,6 +509,7 @@ class HermesRuntimeController private constructor(private val app: Context) {
                 bridgeReady = false,
                 connection = "disconnected",
                 error = null,
+                errorCode = null,
             ),
         )
     }
@@ -332,6 +550,7 @@ class HermesRuntimeController private constructor(private val app: Context) {
                     bridgeReady = false,
                     connection = "disconnected",
                     error = if (expected) null else "Hermes bridge exited with code $code",
+                    errorCode = if (expected) null else "BRIDGE_EXITED",
                 ))
             }
         }
@@ -356,6 +575,57 @@ class HermesRuntimeController private constructor(private val app: Context) {
             logs.addLast("[$stream] $line")
             while (logs.size > LOG_LIMIT) logs.removeFirst()
         }
+    }
+
+    private fun runtimeSnapshot(): Map<String, Any?> {
+        val active = paths.activeVersion
+        val manifest = if (active != null) paths.versionManifest(active) else File(paths.base, "runtime/version.json")
+        return try {
+            manifestMap(manifest).toMutableMap().apply {
+                put("active", active)
+                put("installed", paths.installed)
+                put("versions", installedRuntimes())
+            }
+        } catch (_: Exception) {
+            mapOf(
+                "active" to active,
+                "installed" to paths.installed,
+                "versions" to installedRuntimes(),
+            )
+        }
+    }
+
+    private fun initialStatus(): HermesRuntimeStatus {
+        val runtime = runtimeSnapshot()
+        return HermesRuntimeStatus(
+            phase = if (paths.installed) HermesRuntimePhase.STOPPED else HermesRuntimePhase.NOT_INSTALLED,
+            runtimeVersion = runtime["runtimeVersion"] as? String,
+            runtimeHostVersion = runtime["hostVersion"] as? String,
+            runtimeCapabilities = (runtime["capabilities"] as? List<*>)?.filterIsInstance<String>() ?: emptyList(),
+        )
+    }
+
+    private fun manifestMap(file: File): Map<String, Any?> {
+        val json = JSONObject(file.readText(Charsets.UTF_8))
+        val capabilities = json.optJSONArray("capabilities")?.let { values ->
+            buildList {
+                for (index in 0 until values.length()) add(values.optString(index))
+            }
+        } ?: emptyList<String>()
+        return mapOf(
+            "runtime" to json.optString("runtime", "hermes-headless"),
+            "hostVersion" to json.optString("hostVersion", json.optString("bridgeVersion")),
+            "runtimeVersion" to json.optString("runtimeVersion"),
+            "abi" to json.optString("abi"),
+            "archiveSha256" to json.optString("archiveSha256"),
+            "hermesVersion" to json.optString("hermesVersion"),
+            "hermesCommit" to json.optString("hermesCommit"),
+            "sharedCommit" to json.optString("sharedCommit"),
+            "nodeVersion" to json.optString("nodeVersion"),
+            "nodeMinimumMajor" to json.optInt("nodeMinimumMajor", 24),
+            "bridgeVersion" to json.optString("bridgeVersion"),
+            "capabilities" to capabilities,
+        )
     }
 
     private fun emit(event: Map<String, Any?>) {

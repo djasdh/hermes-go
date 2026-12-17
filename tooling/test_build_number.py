@@ -17,6 +17,32 @@ from build_number import MAX_VERSION_CODE, UTC_OFFSET, build_number, check, deco
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
+def find_bash():
+    override = os.environ.get("HERMES_TEST_BASH")
+    if override:
+        return override
+    if os.name == "nt":
+        candidates = []
+        git = shutil.which("git")
+        if git:
+            git_root = pathlib.Path(git).resolve().parent.parent
+            candidates += [str(git_root / "bin/bash.exe"), str(git_root / "usr/bin/bash.exe")]
+        for env in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            base = os.environ.get(env)
+            if not base:
+                continue
+            candidates += [
+                str(pathlib.Path(base) / "Git/bin/bash.exe"),
+                str(pathlib.Path(base) / "Git/usr/bin/bash.exe"),
+                str(pathlib.Path(base) / "Programs/Git/bin/bash.exe"),
+            ]
+        candidates.append(r"C:\Program Files\Git\bin\bash.exe")
+        for candidate in candidates:
+            if pathlib.Path(candidate).is_file():
+                return candidate
+    return shutil.which("bash") or "bash"
+
+
 def at(text: str) -> datetime.datetime:
     return datetime.datetime.fromisoformat(text)
 
@@ -90,17 +116,19 @@ class BuildApkDryRunTest(unittest.TestCase):
         for name in ("build-apk.sh", "build_number.py"):
             shutil.copy2(ROOT / "tooling" / name, self.root / "tooling" / name)
         (self.root / "app/pubspec.yaml").write_text("version: 1.0.0+1\n", encoding="utf-8")
+        self.bash = find_bash()
 
     def run_script(self, *args: str, env=None) -> subprocess.CompletedProcess:
-        return subprocess.run(["bash", str(self.root / "tooling/build-apk.sh"), "--dry-run", *args],
-                              capture_output=True, text=True, env=env)
+        return subprocess.run([self.bash, str(self.root / "tooling/build-apk.sh"), "--dry-run", *args],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
 
     def test_relative_script_ignores_exported_cdpath(self):
         expected = self.run_script("-n", "10251234")
         self.assertEqual(expected.returncode, 0, expected.stderr)
         result = subprocess.run(
-            ["bash", "tooling/build-apk.sh", "--dry-run", "-n", "10251234"],
+            [self.bash, "tooling/build-apk.sh", "--dry-run", "-n", "10251234"],
             cwd=self.root, env=dict(os.environ, CDPATH="."), capture_output=True, text=True,
+            encoding="utf-8", errors="replace",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, expected.stdout)

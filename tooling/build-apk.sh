@@ -11,6 +11,10 @@
 #   tooling/build-apk.sh --dry-run -f all      print the commands, build nothing
 #   tooling/build-apk.sh -- --dart-define=K=V  extra flags for `flutter build apk`
 #
+# Before any arm64 APK, tooling/prepare_runtime.py rebuilds bridge/dist/bridge.cjs
+# from current bridge/src and ensures runtime/out matches it; stale runtime/out is
+# never reused silently. Both direct Flutter builds and CI go through the same step.
+#
 #   -f, --flavor arm64|x64|all       default arm64
 #   --release | --debug | --profile  default --release
 #   -t, --target FILE                Dart entry point, relative to app/
@@ -27,8 +31,27 @@ ROOT=$(CDPATH= cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 APP="$ROOT/app"
 OUT="$APP/build/app/outputs/flutter-apk"
 
-usage() { sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 die() { echo "build-apk: $*" >&2; exit 1; }
+
+# Python command: honor HERMES_PYTHON, default to python on Windows shells
+# (the "python3" alias there can be the Microsoft Store stub) and python3 elsewhere.
+case $(uname -s 2>/dev/null || true) in
+  MINGW* | MSYS* | CYGWIN* | Windows_NT) default_python=python ;;
+  *) default_python=python3 ;;
+esac
+python=${HERMES_PYTHON:-$default_python}
+if ! command -v "$python" >/dev/null 2>&1; then
+  if [[ $python == python3 ]] && command -v python >/dev/null 2>&1; then
+    python=python
+  elif [[ $python == python ]] && command -v python3 >/dev/null 2>&1; then
+    python=python3
+  elif [[ $python == "$default_python" ]]; then
+    die "Python 3 is required (set HERMES_PYTHON or put python3/python on PATH)"
+  else
+    die "cannot execute Python ($python): set HERMES_PYTHON to a Python 3 interpreter"
+  fi
+fi
 
 flavor=arm64 mode=release target='' code='' name='' dry=0 keep_daemon=0
 extra=()
@@ -74,17 +97,21 @@ fi
 
 # Build number: the build minute unless given.
 if [[ -z $code ]]; then
-  code=$(python3 "$ROOT/tooling/build_number.py")
+  code=$("$python" "$ROOT/tooling/build_number.py")
 else
   [[ $code =~ ^[0-9]+$ ]] || die "build number is a positive integer: $code"
-  python3 "$ROOT/tooling/build_number.py" --check "$code" || exit 1
+  "$python" "$ROOT/tooling/build_number.py" --check "$code" || exit 1
   code=$((10#$code))
   # Gradle treats 1 as pubspec's placeholder and replaces it with the build minute.
   ((code != 1)) || die "build number 1 is reserved for the pubspec placeholder; omit --build-number for automatic numbering"
 fi
-when=$(python3 "$ROOT/tooling/build_number.py" --decode "$code" 2>/dev/null || echo "custom")
+when=$("$python" "$ROOT/tooling/build_number.py" --decode "$code" 2>/dev/null || echo "custom")
 
 platform_of() { case "$1" in arm64) echo android-arm64 ;; x64) echo android-x64 ;; esac; }
+
+needs_runtime=0
+for f in "${flavors[@]}"; do [[ $f == arm64 ]] && needs_runtime=1; done
+prepare_cmd=("$python" "$ROOT/tooling/prepare_runtime.py" --abi arm64-v8a)
 
 commands=()
 for f in "${flavors[@]}"; do
@@ -97,6 +124,7 @@ done
 
 echo "Hermes Go $name ($code, $when) · $mode · ${flavors[*]}"
 if ((dry)); then
+  ((needs_runtime)) && echo "(cd $ROOT && $(printf '%q ' "${prepare_cmd[@]}"))"
   for c in "${commands[@]}"; do echo "(cd app && ${c% })"; done
   ((keep_daemon)) || echo "(cd app/android && ./gradlew --stop)"
   exit 0
@@ -113,6 +141,14 @@ stop_daemon() {
   (cd "$APP/android" && ./gradlew --stop -q >/dev/null 2>&1) || true
 }
 trap stop_daemon EXIT
+
+# ARM64 APKs embed the headless runtime: build the bridge from current src and
+# make sure runtime/out was generated from that bridge before Flutter/Gradle runs.
+if ((needs_runtime)); then
+  command -v "$python" >/dev/null 2>&1 || die "$python is required to prepare the headless runtime"
+  echo "→ preparing headless runtime (bridge/src -> bridge/dist -> runtime/out)"
+  (cd "$ROOT" && "${prepare_cmd[@]}") || die "headless runtime preparation failed"
+fi
 
 # aapt2 to read back what was built (optional).
 aapt2=$(command -v aapt2 || true)

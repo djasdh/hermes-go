@@ -12,7 +12,7 @@ enum AccentSource { preset, custom }
 class AppearanceSettings {
   const AppearanceSettings({
     this.source = AccentSource.preset,
-    this.presetId = 'mist',
+    this.presetId = 'rhine',
     this.customColor = defaultCustom,
     this.loaded = false,
   });

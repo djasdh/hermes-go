@@ -3,6 +3,7 @@ package io.github.djasdh.hermes_go.runtime
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.tukaani.xz.LZMA2Options
@@ -23,6 +24,8 @@ class HermesRuntimeInstallerTest {
             .joinToString("") { "%02x".format(it) }
         val manifest = """
             {
+              "runtime": "hermes-headless",
+              "hostVersion": "0.2.0",
               "runtimeVersion": "test",
               "abi": "arm64-v8a",
               "archive": "${archive.name}",
@@ -30,9 +33,13 @@ class HermesRuntimeInstallerTest {
               "archiveSha256": "$sha",
               "uncompressedBytes": 4,
               "hermesVersion": "1.0.4",
+              "hermesCommit": "hermes-test",
+              "sharedCommit": "shared-test",
               "nodeVersion": "24.22.1",
+              "nodeMinimumMajor": 24,
               "pythonVersion": "3.14.11",
-              "bridgeVersion": "0.1.0"
+              "bridgeVersion": "0.2.0",
+              "capabilities": ["gateway-client"]
             }
         """.trimIndent().toByteArray()
 
@@ -59,10 +66,128 @@ class HermesRuntimeInstallerTest {
 
         assertTrue(installer.installIfNeeded())
         assertTrue(paths.installed)
-        assertTrue(File(paths.rootfs, "opt/hermes-go/bridge/bridge.cjs").isFile)
-        assertTrue(File(paths.rootfs, "opt/hermes-go/bin/hermes").isFile)
-        assertTrue(File(paths.rootfs, "opt/hermes-go/python/bin/python3.14").isFile)
+        assertEquals("test", paths.activeVersion)
+        assertTrue(File(paths.selectedRootfs, "opt/hermes-go/bridge/bridge.cjs").isFile)
+        assertTrue(File(paths.selectedRootfs, "opt/hermes-go/bin/hermes").isFile)
+        assertTrue(File(paths.selectedRootfs, "opt/hermes-go/python/bin/python3.14").isFile)
         assertFalse(installer.installIfNeeded())
+    }
+
+    @Test
+    fun rejectsArchiveWithWrongDigestWithoutActivatingIt() {
+        val temp = Files.createTempDirectory("hermes-installer-digest").toFile()
+        val archive = File(temp, "hermes-rootfs-test.tar.xz")
+        writeArchive(archive)
+        val manifest = """
+            {
+              "runtime": "hermes-headless",
+              "hostVersion": "0.2.0",
+              "runtimeVersion": "bad-digest",
+              "abi": "arm64-v8a",
+              "archive": "${archive.name}",
+              "archiveBytes": ${archive.length()},
+              "archiveSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+              "uncompressedBytes": 4,
+              "hermesVersion": "1.0.4",
+              "hermesCommit": "hermes-test",
+              "sharedCommit": "shared-test",
+              "nodeVersion": "24.22.1",
+              "nodeMinimumMajor": 24,
+              "pythonVersion": "3.14.11",
+              "bridgeVersion": "0.2.0",
+              "capabilities": ["gateway-client"]
+            }
+        """.trimIndent().toByteArray()
+        val paths = HermesRuntimePaths(
+            base = File(temp, "base"),
+            rootfs = File(temp, "base/runtime/rootfs"),
+            home = File(temp, "base/home"),
+            support = File(temp, "base/support"),
+            tmp = File(temp, "tmp"),
+            logs = File(temp, "base/logs"),
+        )
+        paths.ensure()
+        val installer = HermesRuntimeInstaller(
+            openAsset = { name ->
+                when (name) {
+                    HermesRuntimeManifest.ASSET -> ByteArrayInputStream(manifest)
+                    "runtime/${archive.name}" -> ByteArrayInputStream(archive.readBytes())
+                    else -> throw IllegalArgumentException(name)
+                }
+            },
+            paths = paths,
+        )
+
+        try {
+            installer.installIfNeeded()
+            throw AssertionError("expected digest failure")
+        } catch (error: HermesRuntimeInstaller.Failure) {
+            assertEquals("RUNTIME_ARCHIVE_DIGEST_MISMATCH", error.code)
+        }
+        assertTrue(paths.activeVersion == null)
+        assertFalse(paths.versionRootfs("bad-digest").exists())
+    }
+
+    @Test
+    fun rejectsManifestWithInvalidUncompressedBytesBeforeExtracting() {
+        val temp = Files.createTempDirectory("hermes-installer-manifest").toFile()
+        val archive = File(temp, "hermes-rootfs-test.tar.xz")
+        writeArchive(archive)
+        val sha = MessageDigest.getInstance("SHA-256").digest(archive.readBytes())
+            .joinToString("") { "%02x".format(it) }
+        val manifest = """
+            {
+              "runtime": "hermes-headless",
+              "hostVersion": "0.2.0",
+              "runtimeVersion": "bad-manifest",
+              "abi": "arm64-v8a",
+              "archive": "${archive.name}",
+              "archiveBytes": ${archive.length()},
+              "archiveSha256": "$sha",
+              "uncompressedBytes": 0,
+              "hermesVersion": "1.0.4",
+              "hermesCommit": "hermes-test",
+              "sharedCommit": "shared-test",
+              "nodeVersion": "24.22.1",
+              "nodeMinimumMajor": 24,
+              "pythonVersion": "3.14.11",
+              "bridgeVersion": "0.2.0",
+              "capabilities": ["gateway-client"]
+            }
+        """.trimIndent().toByteArray()
+        val paths = HermesRuntimePaths(
+            base = File(temp, "base"),
+            rootfs = File(temp, "base/runtime/rootfs"),
+            home = File(temp, "base/home"),
+            support = File(temp, "base/support"),
+            tmp = File(temp, "tmp"),
+            logs = File(temp, "base/logs"),
+        )
+        paths.ensure()
+        var openedArchive = false
+        val installer = HermesRuntimeInstaller(
+            openAsset = { name ->
+                when (name) {
+                    HermesRuntimeManifest.ASSET -> ByteArrayInputStream(manifest)
+                    "runtime/${archive.name}" -> {
+                        openedArchive = true
+                        ByteArrayInputStream(archive.readBytes())
+                    }
+                    else -> throw IllegalArgumentException(name)
+                }
+            },
+            paths = paths,
+        )
+
+        try {
+            installer.installIfNeeded()
+            throw AssertionError("expected manifest validation failure")
+        } catch (error: HermesRuntimeInstaller.Failure) {
+            assertEquals("RUNTIME_MANIFEST_INVALID", error.code)
+        }
+        assertFalse(openedArchive)
+        assertEquals(null, paths.activeVersion)
+        assertFalse(paths.versionRootfs("bad-manifest").exists())
     }
 
     private fun writeArchive(archive: File) {

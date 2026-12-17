@@ -44,6 +44,7 @@ void main() {
     });
 
     tearDown(() async {
+      gateway.dispose();
       await runtime.close();
     });
 
@@ -197,6 +198,262 @@ void main() {
       expect(await gateway.describe(), isNull);
       expect(await gateway.capabilities(), isEmpty);
       expect(await gateway.supports('plugin-rpc-v1'), isFalse);
+    });
+
+    test('legacy gateway negative describe result is cached until reset', () async {
+      var calls = 0;
+      runtime.onBridge = (method, params) async {
+        calls++;
+        throw const HermesRuntimeException('GATEWAY_RPC_ERROR', 'unknown method: runtime.describe', {
+          'rpcCode': -32601,
+        });
+      };
+
+      expect(await gateway.describe(), isNull);
+      expect(await gateway.capabilities(), isEmpty);
+      expect(await gateway.supports('plugin-rpc-v1'), isFalse);
+      expect(calls, 1, reason: 'a legacy gateway should not be probed on every capability check');
+
+      gateway.resetCapabilities();
+      expect(await gateway.describe(), isNull);
+      expect(calls, 2);
+    });
+
+    test('reset during an in-flight describe cannot let the stale result repopulate the cache', () async {
+      final pending = <Completer<Object?>>[];
+      runtime.onBridge = (method, params) {
+        if (method == 'gateway.request' && params['method'] == 'runtime.describe') {
+          final completer = Completer<Object?>();
+          pending.add(completer);
+          return completer.future;
+        }
+        return Future<Object?>.value(null);
+      };
+
+      final stale = gateway.describe();
+      expect(pending, hasLength(1));
+      gateway.resetCapabilities();
+      final fresh = gateway.describe();
+      expect(pending, hasLength(2));
+
+      pending[1].complete({'capabilities': ['fresh-cap']});
+      expect((await fresh)?['capabilities'], ['fresh-cap']);
+      pending[0].complete({'capabilities': ['stale-cap']});
+      expect((await stale)?['capabilities'], ['stale-cap']);
+
+      expect(await gateway.capabilities(), ['fresh-cap']);
+      expect(pending, hasLength(2), reason: 'the fresh result should still be cached');
+    });
+
+    test('newer refresh wins over an older out-of-order refresh response', () async {
+      final pending = <Completer<Object?>>[];
+      runtime.onBridge = (method, params) {
+        if (method == 'gateway.request' && params['method'] == 'runtime.describe') {
+          final completer = Completer<Object?>();
+          pending.add(completer);
+          return completer.future;
+        }
+        return Future<Object?>.value(null);
+      };
+
+      final first = gateway.describe();
+      pending[0].complete({'capabilities': ['v1']});
+      await first;
+
+      final olderRefresh = gateway.describe(refresh: true);
+      final newerRefresh = gateway.describe(refresh: true);
+      expect(pending, hasLength(3));
+
+      pending[2].complete({'capabilities': ['v3']});
+      expect((await newerRefresh)?['capabilities'], ['v3']);
+      pending[1].complete({'capabilities': ['v2']});
+      await olderRefresh;
+
+      expect(await gateway.capabilities(), ['v3']);
+      expect(pending, hasLength(3));
+    });
+
+    test('reconnect and connection switch invalidate cached capabilities automatically', () async {
+      var calls = 0;
+      var capabilities = <String>['v1'];
+      runtime.onBridge = (method, params) async {
+        if (method == 'gateway.request' && params['method'] == 'runtime.describe') {
+          calls++;
+          return {'capabilities': List<Object?>.from(capabilities)};
+        }
+        return null;
+      };
+
+      expect(await gateway.capabilities(), ['v1']);
+      expect(calls, 1);
+
+      // Connection identity arrives (initial status/reconnect): cache resets.
+      runtime.emit({
+        'type': 'status',
+        'status': {
+          'connection': 'connected',
+          'profileId': 'p1',
+          'instanceId': 'i1',
+          'canonical': true,
+        },
+      });
+      await Future<void>.delayed(Duration.zero);
+      capabilities = <String>['v2'];
+      expect(await gateway.capabilities(), ['v2']);
+      expect(calls, 2);
+
+      // Repeated status with the same connection target must not thrash cache.
+      runtime.emit({
+        'type': 'status',
+        'status': {
+          'connection': 'connected',
+          'profileId': 'p1',
+          'instanceId': 'i1',
+          'canonical': true,
+        },
+      });
+      runtime.emit({
+        'type': 'bridge',
+        'event': 'gateway.event',
+        'data': {'type': 'message.delta', 'payload': {'text': 'hi'}},
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(await gateway.capabilities(), ['v2']);
+      expect(calls, 2);
+
+      // Profile/instance switch while staying connected invalidates via target change.
+      capabilities = <String>['v3'];
+      runtime.emit({
+        'type': 'bridge',
+        'event': 'connection.state',
+        'data': {
+          'state': 'connected',
+          'profileId': 'p2',
+          'instanceId': 'i2',
+          'canonical': true,
+        },
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(await gateway.capabilities(), ['v3']);
+      expect(calls, 3);
+
+      // Transport reconnect: reconnecting and ready each drop the old cache.
+      capabilities = <String>['v4'];
+      runtime.emit({
+        'type': 'bridge',
+        'event': 'connection.state',
+        'data': {'state': 'reconnecting'},
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(await gateway.capabilities(), ['v4']);
+      expect(calls, 4);
+
+      capabilities = <String>['v5'];
+      runtime.emit({
+        'type': 'bridge',
+        'event': 'gateway.event',
+        'data': {'type': 'gateway.ready', 'payload': const <String, Object?>{}},
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(await gateway.capabilities(), ['v5']);
+      expect(calls, 5);
+    });
+
+    test('plain describe failures are treated as unsupported but never cached', () async {
+      var calls = 0;
+      runtime.onBridge = (method, params) async {
+        if (method == 'gateway.request' && params['method'] == 'runtime.describe') {
+          calls++;
+          if (calls == 1) throw StateError('transport hiccup');
+          return {'capabilities': ['plugin-rpc-v1']};
+        }
+        return null;
+      };
+
+      expect(await gateway.describe(), isNull);
+      expect(calls, 1);
+      expect(await gateway.capabilities(), ['plugin-rpc-v1']);
+      expect(calls, 2);
+      expect(await gateway.capabilities(), ['plugin-rpc-v1']);
+      expect(calls, 2, reason: 'the successful retry should be cached');
+    });
+
+    test('first connection identity with an unchanged state still invalidates capabilities', () async {
+      var calls = 0;
+      var capabilities = <String>['v1'];
+      runtime.onBridge = (method, params) async {
+        if (method == 'gateway.request' && params['method'] == 'runtime.describe') {
+          calls++;
+          return {'capabilities': List<Object?>.from(capabilities)};
+        }
+        return null;
+      };
+
+      runtime.emit({
+        'type': 'bridge',
+        'event': 'connection.state',
+        'data': {'state': 'connected'},
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(await gateway.capabilities(), ['v1']);
+      expect(calls, 1);
+
+      capabilities = <String>['v2'];
+      runtime.emit({
+        'type': 'bridge',
+        'event': 'connection.state',
+        'data': {
+          'state': 'connected',
+          'profileId': 'p1',
+          'instanceId': 'i1',
+          'canonical': true,
+        },
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(await gateway.capabilities(), ['v2']);
+      expect(calls, 2);
+    });
+
+    test('gateway lifecycle events invalidate capabilities and dispose stops listening', () async {
+      var calls = 0;
+      runtime.onBridge = (method, params) async {
+        if (method == 'gateway.request' && params['method'] == 'runtime.describe') {
+          calls++;
+          return {'capabilities': ['plugin-rpc-v1']};
+        }
+        return null;
+      };
+
+      expect(await gateway.capabilities(), ['plugin-rpc-v1']);
+      expect(calls, 1);
+
+      runtime.emit({
+        'type': 'bridge',
+        'event': 'gateway.event',
+        'data': {'type': 'gateway.reconnecting', 'payload': const <String, Object?>{}},
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(await gateway.capabilities(), ['plugin-rpc-v1']);
+      expect(calls, 2);
+
+      runtime.emit({
+        'type': 'bridge',
+        'event': 'gateway.event',
+        'data': {'type': 'gateway.start_timeout', 'payload': const <String, Object?>{}},
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(await gateway.capabilities(), ['plugin-rpc-v1']);
+      expect(calls, 3);
+
+      gateway.dispose();
+      runtime.emit({
+        'type': 'bridge',
+        'event': 'gateway.event',
+        'data': {'type': 'gateway.ready', 'payload': const <String, Object?>{}},
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(await gateway.capabilities(), ['plugin-rpc-v1']);
+      expect(calls, 3, reason: 'a disposed client should stop auto-invalidating');
     });
 
     test('RPC error helpers extract code, reason and data', () {

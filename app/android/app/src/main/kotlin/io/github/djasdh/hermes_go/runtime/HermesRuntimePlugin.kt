@@ -50,6 +50,23 @@ class HermesRuntimePlugin :
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "getStatus" -> result.success(controller.statusMap())
+            "getRuntime" -> result.success(controller.runtimeMap())
+            "listRuntimes" -> result.success(controller.installedRuntimes())
+            "selectRuntime" -> {
+                val version = call.argument<String>("version")
+                if (version.isNullOrBlank()) {
+                    result.error("INVALID_RUNTIME", "selectRuntime requires version", null)
+                    return
+                }
+                controller.selectRuntime(version).fold(
+                    onSuccess = result::success,
+                    onFailure = { error ->
+                        val code = (error as? HermesRuntimeInstaller.Failure)?.code
+                            ?: "RUNTIME_SWITCH_FAILED"
+                        result.error(code, error.message, null)
+                    },
+                )
+            }
             "respondInteraction" -> controller.notifications.answer(call.arguments.fields()) { result.success(it) }
             "pendingInteraction" -> result.success(controller.notifications.promptEvent(call.arguments as? String ?: ""))
             "start" -> {
@@ -57,8 +74,9 @@ class HermesRuntimePlugin :
                 result.success(true)
             }
             "install" -> {
-                HermesRuntimeService.start(appContext)
-                HermesRuntimeController.get(appContext).install()
+                // Install is deliberately separate from start. This avoids
+                // racing a newly started process with an archive replacement.
+                controller.install()
                 result.success(true)
             }
             "stop" -> {

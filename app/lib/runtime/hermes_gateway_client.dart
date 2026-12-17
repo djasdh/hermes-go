@@ -53,12 +53,27 @@ class HermesGatewayServerRequest {
 
 /// Transport-level call to the Hermes Gateway through the Node Bridge.
 class HermesGatewayClient {
-  HermesGatewayClient({HermesRuntimeClient? client}) : runtime = client ?? HermesRuntimeClient();
+  HermesGatewayClient({HermesRuntimeClient? client})
+      : runtime = client ?? HermesRuntimeClient() {
+    _eventSubscription = runtime.events.listen(
+      _handleRuntimeEvent,
+      onError: (Object _) {
+        // Lifecycle invalidation is best-effort; RPC failures surface through
+        // the calls that made them.
+      },
+    );
+  }
 
   final HermesRuntimeClient runtime;
 
+  StreamSubscription<Map<Object?, Object?>>? _eventSubscription;
   Map<String, Object?>? _describeCache;
+  bool _describeCached = false;
   Future<Map<String, Object?>?>? _describeInFlight;
+  int _capabilityGeneration = 0;
+  String? _lastConnectionState;
+  String? _lastConnectionTarget;
+  bool _disposed = false;
 
   // ------------------------------------------------------------- runtime / lifecycle
 
@@ -157,15 +172,16 @@ class HermesGatewayClient {
   // ------------------------------------------------------------- capabilities
 
   /// Cached `runtime.describe` result. Returns null when the connected backend
-  /// does not support the method (legacy gateway).
+  /// does not support the method (legacy gateway); that negative result is
+  /// cached too until the connection changes or [resetCapabilities] is called.
   Future<Map<String, Object?>?> describe({bool refresh = false}) async {
+    if (!refresh && _describeCached) return _describeCache;
     if (!refresh) {
-      final cached = _describeCache;
-      if (cached != null) return cached;
       final pending = _describeInFlight;
       if (pending != null) return pending;
     }
-    final future = _loadDescribe();
+    final generation = ++_capabilityGeneration;
+    final future = _loadDescribe(generation);
     _describeInFlight = future;
     try {
       return await future;
@@ -174,19 +190,28 @@ class HermesGatewayClient {
     }
   }
 
-  Future<Map<String, Object?>?> _loadDescribe() async {
+  Future<Map<String, Object?>?> _loadDescribe(int generation) async {
+    Map<String, Object?>? result;
+    var cacheable = true;
     try {
-      final result = await callEmpty('runtime.describe');
-      _describeCache = result;
-      return result;
+      result = await callEmpty('runtime.describe');
     } on HermesRuntimeException catch (failure) {
-      if (_isMethodMissing(failure)) return null;
-      rethrow;
+      if (!_isMethodMissing(failure)) rethrow;
+      result = null;
     } catch (_) {
       // Tests and legacy Bridge doubles may report unknown methods as plain
       // errors; treat those as "not supported" instead of failing discovery.
-      return null;
+      // Do not cache these: a plain error may be a transient transport failure.
+      result = null;
+      cacheable = false;
     }
+    // A reset/connection switch or a newer refresh supersedes this in-flight
+    // discovery: still answer this caller, but never poison the new cache.
+    if (cacheable && generation == _capabilityGeneration) {
+      _describeCache = result;
+      _describeCached = true;
+    }
+    return result;
   }
 
   /// Capability names advertised by `runtime.describe`.
@@ -208,8 +233,68 @@ class HermesGatewayClient {
 
   /// Drops cached `runtime.describe` state (connection switched or reconnected).
   void resetCapabilities() {
+    _capabilityGeneration++;
     _describeCache = null;
+    _describeCached = false;
     _describeInFlight = null;
+  }
+
+  /// Stops listening for Bridge lifecycle events. The client remains usable
+  /// for direct calls, but will no longer auto-invalidate cached capabilities.
+  void dispose() {
+    _disposed = true;
+    final subscription = _eventSubscription;
+    _eventSubscription = null;
+    if (subscription != null) unawaited(subscription.cancel());
+  }
+
+  void _handleRuntimeEvent(Map<Object?, Object?> event) {
+    if (_disposed) return;
+    final type = _text(event['type']);
+    if (type == 'bridge') {
+      final name = _text(event['event']);
+      final data = _asMap(event['data']);
+      if (name == 'connection.state') {
+        _handleConnectionState(data);
+      } else if (name == 'gateway.event') {
+        final eventType = _text(data['type']);
+        if (eventType == 'gateway.ready' ||
+            eventType == 'gateway.reconnecting' ||
+            eventType == 'gateway.start_timeout') {
+          resetCapabilities();
+        }
+      }
+      return;
+    }
+    if (type == 'status') {
+      final status = _asMap(event['status']);
+      final state = _text(status['connection']);
+      if (state != null) _handleConnectionState(status);
+    }
+  }
+
+  void _handleConnectionState(Map<String, Object?> data) {
+    final state =
+        _text(data['state']) ?? _text(data['connection']);
+    if (state == null) return;
+    final profileId =
+        _text(data['profileId']) ?? _text(data['profile_id']);
+    final instanceId =
+        _text(data['instanceId']) ?? _text(data['instance_id']);
+    final canonical = data['canonical'];
+    final hasTarget = profileId != null || instanceId != null || canonical is bool;
+    final target = [
+      profileId ?? '',
+      instanceId ?? '',
+      canonical is bool ? '$canonical' : '',
+    ].join('\u0000');
+    final stateChanged = state != _lastConnectionState;
+    final targetChanged = hasTarget && target != _lastConnectionTarget;
+    if (stateChanged || targetChanged) {
+      resetCapabilities();
+    }
+    _lastConnectionState = state;
+    if (hasTarget) _lastConnectionTarget = target;
   }
 
   // ------------------------------------------------------------- parsing helpers

@@ -158,6 +158,12 @@ abstract class L10n {
   /// **'雾蓝'**
   String get phoneAccentMist;
 
+  /// No description provided for @phoneAccentRhine.
+  ///
+  /// In zh, this message translates to:
+  /// **'莱茵橙'**
+  String get phoneAccentRhine;
+
   /// No description provided for @phoneAccentTurquoise.
   ///
   /// In zh, this message translates to:

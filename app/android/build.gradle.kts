@@ -1,9 +1,6 @@
 allprojects {
     repositories {
-        if (System.getenv("HERMES_MAVEN_MIRRORS") != "0") {
-            maven { url = uri("https://maven.aliyun.com/repository/google") }
-            maven { url = uri("https://maven.aliyun.com/repository/central") }
-        }
+        maven { url = uri("https://mirrors.tuna.tsinghua.edu.cn/maven/repository/maven-public/") }
         google()
         mavenCentral()
         // libadb-android (不打扰模式 self-ADB path) is published on JitPack only.

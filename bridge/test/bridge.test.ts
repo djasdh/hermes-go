@@ -11,6 +11,12 @@ test('ping, status and pre-connect validation errors', async () => {
   const ping = (await harness.call('ping')) as Record<string, unknown>
   assert.equal(ping.pong, true)
   assert.equal(ping.state, 'idle')
+  assert.equal(ping.runtime, 'hermes-headless')
+
+  const runtime = (await harness.call('runtime.describe')) as Record<string, unknown>
+  assert.equal(runtime.runtime, 'hermes-headless')
+  assert.equal((runtime.process as Record<string, unknown>).node, process.version)
+  assert.ok((runtime.capabilities as string[]).includes('gateway-client'))
 
   const status = (await harness.call('status')) as Record<string, unknown>
   assert.equal(status.state, 'idle')

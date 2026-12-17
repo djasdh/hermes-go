@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../pet/pet_theme.dart';
 import '../../runtime/hermes_chat_controller.dart';
 import '../../runtime/hermes_runtime_client.dart';
 import 'hermes_command_sheet.dart';
@@ -15,8 +16,15 @@ import 'hermes_queued_prompts.dart';
 import 'hermes_settings_sheet.dart';
 
 class HermesChatPage extends StatefulWidget {
-  const HermesChatPage({super.key, this.onFocus});
+  const HermesChatPage({super.key, this.onFocus, this.promptRelay, this.onPetMood});
+
   final VoidCallback? onFocus;
+
+  /// 宠物首页写入非空字符串时，本页把它当作已输入的消息直接发出（忙时放回输入框）。
+  final ValueNotifier<String?>? promptRelay;
+
+  /// 把「思考 / 待机」上报给宠物首页，作为 R-01 的环境态。
+  final ValueChanged<PetMood>? onPetMood;
 
   @override
   State<HermesChatPage> createState() => _HermesChatPageState();
@@ -34,11 +42,14 @@ class _HermesChatPageState extends State<HermesChatPage> {
     super.initState();
     _controller = HermesChatController(onFocus: () => widget.onFocus?.call());
     _controller.addListener(_onControllerChanged);
+    widget.promptRelay?.addListener(_onPromptRelay);
     unawaited(_controller.initialize());
   }
 
   @override
   void dispose() {
+    widget.promptRelay?.removeListener(_onPromptRelay);
+    widget.onPetMood?.call(PetMood.idle);
     _controller.removeListener(_onControllerChanged);
     _controller.dispose();
     _composer.dispose();
@@ -47,8 +58,31 @@ class _HermesChatPageState extends State<HermesChatPage> {
     super.dispose();
   }
 
+  void _onPromptRelay() {
+    final relay = widget.promptRelay;
+    if (relay == null) return;
+    final text = relay.value?.trim() ?? '';
+    if (text.isEmpty) return;
+    relay.value = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final busy = _controller.commandRunning || _controller.turnRunning || _controller.sessionBusy || _controller.starting;
+      _composer.text = text;
+      _composer.selection = TextSelection.collapsed(offset: text.length);
+      if (busy) {
+        _composerFocus.requestFocus();
+        setState(() {});
+        _showSnackBar('Hermes 正在处理上一条，已把消息放进输入框');
+        return;
+      }
+      unawaited(_send());
+    });
+  }
+
   void _onControllerChanged() {
     _scrollToEnd();
+    final busy = _controller.turnRunning || _controller.commandRunning || _controller.starting;
+    widget.onPetMood?.call(busy ? PetMood.thinking : PetMood.idle);
     final prefill = _controller.prefillText;
     if (prefill == null) return;
     final text = _controller.consumePrefill();

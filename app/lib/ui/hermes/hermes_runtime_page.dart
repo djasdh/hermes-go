@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -5,20 +6,27 @@ import 'package:flutter/material.dart';
 import '../../runtime/hermes_gateway_client.dart';
 import '../../runtime/hermes_runtime_api.dart';
 import '../../runtime/hermes_runtime_client.dart';
+import '../../state/hermes_runtime_state.dart';
 
 /// Runtime capability browser and action console.
 ///
-/// Every card calls the upstream Hermes Gateway method through
-/// [HermesRuntimeApi] and renders the raw JSON response. It exists to verify
-/// and operate Hermes' base runtime features (tools, skills, MCP, cron,
-/// projects, profiles, session rollback/subagents) without duplicating each
-/// feature's full UI in Dart. Anything not covered by a card can be invoked
-/// from the custom RPC section at the bottom.
+/// The top section manages the local runtime installation and its installed
+/// versions (install / start / stop / select). Every other card calls the
+/// upstream Hermes Gateway method through [HermesRuntimeApi] and renders the
+/// raw JSON response. It exists to verify and operate Hermes' base runtime
+/// features (tools, skills, MCP, cron, projects, profiles, session
+/// rollback/subagents) without duplicating each feature's full UI in Dart.
+/// Anything not covered by a card can be invoked from the custom RPC section
+/// at the bottom.
 class HermesRuntimePanel extends StatelessWidget {
-  const HermesRuntimePanel({super.key, required this.api, this.sessionId});
+  const HermesRuntimePanel({super.key, required this.api, this.sessionId, this.runtimeClient});
 
   final HermesRuntimeApi api;
   final String? sessionId;
+
+  /// Optional runtime channel client override (used by widget tests and hosts
+  /// that already own a [HermesRuntimeClient]).
+  final HermesRuntimeClient? runtimeClient;
 
   @override
   Widget build(BuildContext context) {
@@ -27,6 +35,9 @@ class HermesRuntimePanel extends StatelessWidget {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
       children: [
+        const _SectionTitle('本机运行时'),
+        _RuntimeVersionSection(client: runtimeClient),
+        const _SectionTitle('运行时调试'),
         Text(
           '以下入口直接调用 Hermes Gateway RPC，展示上游运行时的原始返回。'
           '工具集、技能、MCP、定时任务、项目、档案和会话操作都可直接执行；'
@@ -406,6 +417,389 @@ Widget _actionButton(BuildContext context, String label, VoidCallback? onPressed
       child: Text(label, style: const TextStyle(fontSize: 12)),
     ),
   );
+}
+
+// ------------------------------------------------------------------ local runtime versions
+
+String _runtimePhaseLabel(HermesRuntimeStatus? status, {required bool loading}) {
+  if (status == null) return loading ? '正在读取运行时状态…' : '运行时状态未知';
+  return switch (status.phase) {
+    HermesRuntimePhase.notInstalled => '未安装',
+    HermesRuntimePhase.installing => '正在安装',
+    HermesRuntimePhase.starting => '正在启动',
+    HermesRuntimePhase.running => status.connection == 'connected' ? '运行中 · 已连接' : '运行中 · 连接中',
+    HermesRuntimePhase.stopping => '正在停止',
+    HermesRuntimePhase.stopped => '已停止',
+    HermesRuntimePhase.error => '运行出错',
+  };
+}
+
+IconData _runtimePhaseIcon(HermesRuntimePhase phase) => switch (phase) {
+  HermesRuntimePhase.notInstalled => Icons.download_for_offline_outlined,
+  HermesRuntimePhase.installing => Icons.downloading,
+  HermesRuntimePhase.starting => Icons.hourglass_top,
+  HermesRuntimePhase.running => Icons.check_circle_outline,
+  HermesRuntimePhase.stopping => Icons.hourglass_bottom,
+  HermesRuntimePhase.stopped => Icons.stop_circle_outlined,
+  HermesRuntimePhase.error => Icons.error_outline,
+};
+
+Color _runtimePhaseColor(ColorScheme scheme, HermesRuntimeStatus? status) {
+  final phase = status?.phase ?? HermesRuntimePhase.notInstalled;
+  return switch (phase) {
+    HermesRuntimePhase.running when status?.connection == 'connected' => scheme.primary,
+    HermesRuntimePhase.installing || HermesRuntimePhase.starting => scheme.tertiary,
+    HermesRuntimePhase.error => scheme.error,
+    _ => scheme.onSurfaceVariant,
+  };
+}
+
+String _runtimeVersionMeta(Map<String, Object?> row) {
+  final parts = <String>[];
+  final host = _text(row['hostVersion']).trim();
+  if (host.isNotEmpty) parts.add('宿主 $host');
+  final hermes = _text(row['hermesVersion']).trim();
+  if (hermes.isNotEmpty) parts.add('Hermes $hermes');
+  final node = _text(row['nodeVersion']).trim();
+  if (node.isNotEmpty) parts.add('Node $node');
+  final abi = _text(row['abi']).trim();
+  if (abi.isNotEmpty) parts.add(abi);
+  return parts.join(' · ');
+}
+
+class _RuntimeVersionSection extends StatefulWidget {
+  const _RuntimeVersionSection({this.client});
+
+  final HermesRuntimeClient? client;
+
+  @override
+  State<_RuntimeVersionSection> createState() => _RuntimeVersionSectionState();
+}
+
+class _RuntimeVersionSectionState extends State<_RuntimeVersionSection> {
+  late HermesRuntimeController _controller;
+  String? _pendingVersion;
+
+  @override
+  void initState() {
+    super.initState();
+    _attach();
+  }
+
+  void _attach() {
+    _controller = HermesRuntimeController(widget.client ?? HermesRuntimeClient());
+    unawaited(_controller.startListening());
+  }
+
+  @override
+  void didUpdateWidget(covariant _RuntimeVersionSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.client != widget.client) {
+      _controller.dispose();
+      _attach();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  ButtonStyle _buttonStyle() => OutlinedButton.styleFrom(
+    visualDensity: VisualDensity.compact,
+    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+    textStyle: const TextStyle(fontSize: 12),
+  );
+
+  Future<void> _run(Future<bool> Function() operation, String success) async {
+    final ok = await operation();
+    if (!mounted) return;
+    _showSnack(context, ok ? success : (_controller.error ?? '操作失败'), error: !ok);
+  }
+
+  Future<void> _selectVersion(String version) async {
+    if (_pendingVersion != null) return;
+    setState(() => _pendingVersion = version);
+    try {
+      await _run(() => _controller.selectVersion(version), '已切换到运行时版本 $version');
+    } finally {
+      if (mounted) setState(() => _pendingVersion = null);
+    }
+  }
+
+  String? _activeVersionOf(HermesRuntimeStatus? status, List<Map<Object?, Object?>> versions) {
+    final fromStatus = status?.runtimeVersion?.trim();
+    if (fromStatus != null && fromStatus.isNotEmpty) return fromStatus;
+    for (final row in versions) {
+      if (!_truthy(row['active'])) continue;
+      final id = _text(row['id']).trim();
+      if (id.isNotEmpty) return id;
+      final runtimeVersion = _text(row['runtimeVersion']).trim();
+      if (runtimeVersion.isNotEmpty) return runtimeVersion;
+    }
+    return null;
+  }
+
+  Widget _infoLine(BuildContext context, String label, String value) {
+    final scheme = Theme.of(context).colorScheme;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 64,
+          child: Text(label, style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant)),
+        ),
+        Expanded(
+          child: Text(value, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final scheme = Theme.of(context).colorScheme;
+        final controller = _controller;
+        final status = controller.status;
+        final phase = status?.phase ?? HermesRuntimePhase.notInstalled;
+        final busy = controller.busy;
+        final refreshing = controller.loading;
+        final switching = controller.action == 'select';
+        final activeVersion = _activeVersionOf(status, controller.versions);
+        final statusError = status == null ? null : runtimeStatusErrorText(status);
+        final canManage =
+            !busy &&
+            !refreshing &&
+            status != null &&
+            (phase == HermesRuntimePhase.stopped ||
+                phase == HermesRuntimePhase.error ||
+                phase == HermesRuntimePhase.notInstalled);
+        final canInstall = canManage;
+        final canStart = canManage;
+        final canStop =
+            !busy &&
+            !refreshing &&
+            status != null &&
+            (phase == HermesRuntimePhase.running ||
+                phase == HermesRuntimePhase.starting ||
+                phase == HermesRuntimePhase.error);
+        final canSwitch = canManage;
+        final phaseColor = _runtimePhaseColor(scheme, status);
+        final phaseLabel = _runtimePhaseLabel(status, loading: controller.loading);
+
+        return Column(
+          children: [
+            _SectionHeader(
+              title: '运行时状态',
+              subtitle: phaseLabel,
+              loading: controller.loading,
+              onRefresh: busy || controller.loading ? null : () => unawaited(controller.refresh()),
+            ),
+            if (controller.error != null) ...[
+              _MessageBox(controller.error!, error: true),
+              const SizedBox(height: 8),
+            ],
+            if (statusError != null && statusError != controller.error) ...[
+              _MessageBox('运行时错误：$statusError', error: true),
+              const SizedBox(height: 8),
+            ],
+            _SectionCard(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(_runtimePhaseIcon(phase), size: 18, color: phaseColor),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          phaseLabel,
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: phaseColor),
+                        ),
+                      ),
+                      if (busy && !switching)
+                        const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  _infoLine(
+                    context,
+                    '当前版本',
+                    activeVersion == null || activeVersion.isEmpty
+                        ? (phase == HermesRuntimePhase.installing ? '安装完成后显示' : '未安装 / 未记录')
+                        : activeVersion,
+                  ),
+                  if (status?.runtimeHostVersion != null) ...[
+                    const SizedBox(height: 4),
+                    _infoLine(context, '宿主版本', status!.runtimeHostVersion!),
+                  ],
+                  if (phase == HermesRuntimePhase.installing) ...[
+                    const SizedBox(height: 8),
+                    LinearProgressIndicator(
+                      value: status?.installProgress == null ? null : status!.installProgress!.clamp(0, 100) / 100,
+                    ),
+                    if (status?.installProgress != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        '安装进度 ${status!.installProgress}%',
+                        style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ],
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      OutlinedButton.icon(
+                        style: _buttonStyle(),
+                        onPressed: canInstall
+                            ? () => _run(
+                                  controller.install,
+                                  status.installed ? '已开始更新运行时' : '已开始安装运行时',
+                                )
+                            : null,
+                        icon: const Icon(Icons.download_outlined, size: 16),
+                        label: Text(status?.installed == true ? '安装 / 更新' : '安装'),
+                      ),
+                      OutlinedButton.icon(
+                        style: _buttonStyle(),
+                        onPressed: canStart ? () => _run(controller.start, '正在启动运行时') : null,
+                        icon: const Icon(Icons.play_circle_outline, size: 16),
+                        label: const Text('启动'),
+                      ),
+                      OutlinedButton.icon(
+                        style: _buttonStyle(),
+                        onPressed: canStop ? () => _run(controller.stop, '已请求停止运行时') : null,
+                        icon: const Icon(Icons.stop_circle_outlined, size: 16),
+                        label: const Text('停止'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 8, 4, 6),
+              child: Row(
+                children: [
+                  Text(
+                    '已安装版本',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: scheme.onSurfaceVariant),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    '${controller.versions.length} 个',
+                    style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+                  ),
+                  const Spacer(),
+                  if (controller.versionsLoading)
+                    const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                ],
+              ),
+            ),
+            if (controller.versionsError != null) ...[
+              _MessageBox('读取版本列表失败：${controller.versionsError}', error: true),
+              const SizedBox(height: 8),
+            ],
+            if (!busy && !refreshing && status != null && !canSwitch && controller.versions.isNotEmpty) ...[
+              const _MessageBox('切换版本前请先停止运行时。'),
+              const SizedBox(height: 8),
+            ],
+            if (controller.versionsLoading && controller.versions.isEmpty)
+              const _MessageBox('正在读取已安装版本…')
+            else if (controller.versions.isEmpty && controller.versionsError == null)
+              _MessageBox(
+                status?.installed == true
+                    ? '未发现可切换的版本目录（可能是旧版单版本安装）。'
+                    : '暂无已安装版本，点「安装」获取内置运行时。',
+              )
+            else
+              for (final row in controller.versions)
+                _versionCard(
+                  context,
+                  row,
+                  activeVersion: activeVersion,
+                  canSwitch: canSwitch,
+                  switching: switching && _pendingVersion == _versionId(row),
+                ),
+          ],
+        );
+      },
+    );
+  }
+
+  String _versionId(Map<Object?, Object?> row) {
+    final id = _text(row['id']).trim();
+    return id.isNotEmpty ? id : _text(row['runtimeVersion']).trim();
+  }
+
+  Widget _versionCard(
+    BuildContext context,
+    Map<Object?, Object?> raw, {
+    required String? activeVersion,
+    required bool canSwitch,
+    required bool switching,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final row = <String, Object?>{
+      for (final entry in raw.entries) '${entry.key}': entry.value,
+    };
+    final id = _versionId(row);
+    final active = _truthy(row['active']) || (id.isNotEmpty && activeVersion != null && id == activeVersion);
+    final meta = _runtimeVersionMeta(row);
+    return _SectionCard(
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        id.isEmpty ? '未知版本' : id,
+                        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    if (active) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: scheme.secondaryContainer,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text('当前', style: TextStyle(fontSize: 10.5)),
+                      ),
+                    ],
+                  ],
+                ),
+                if (meta.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(meta, style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
+                ],
+              ],
+            ),
+          ),
+          if (active)
+            Icon(Icons.check_circle, size: 18, color: scheme.primary)
+          else
+            _actionButton(
+              context,
+              switching ? '切换中…' : '切换',
+              canSwitch && id.isNotEmpty ? () => _selectVersion(id) : null,
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 // ------------------------------------------------------------------ workspaces: tools

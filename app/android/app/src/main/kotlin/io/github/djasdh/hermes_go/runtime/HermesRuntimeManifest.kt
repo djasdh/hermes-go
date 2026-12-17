@@ -8,6 +8,8 @@ import org.json.JSONObject
  * assets/runtime/hermes-manifest.json for the arm64 flavor.
  */
 data class HermesRuntimeManifest(
+    val runtime: String,
+    val hostVersion: String,
     val runtimeVersion: String,
     val abi: String,
     val archive: String,
@@ -15,9 +17,13 @@ data class HermesRuntimeManifest(
     val archiveSha256: String,
     val uncompressedBytes: Long,
     val hermesVersion: String,
+    val hermesCommit: String,
+    val sharedCommit: String,
     val nodeVersion: String,
+    val nodeMinimumMajor: Int,
     val pythonVersion: String,
     val bridgeVersion: String,
+    val capabilities: List<String>,
 ) {
     companion object {
         const val ASSET = "runtime/hermes-manifest.json"
@@ -29,6 +35,8 @@ data class HermesRuntimeManifest(
             val text = input.bufferedReader(Charsets.UTF_8).use { it.readText() }
             val json = JSONObject(text)
             return HermesRuntimeManifest(
+                runtime = json.optString("runtime", "hermes-headless"),
+                hostVersion = json.optString("hostVersion", json.optString("bridgeVersion")),
                 runtimeVersion = json.getString("runtimeVersion"),
                 abi = json.getString("abi"),
                 archive = json.getString("archive"),
@@ -36,9 +44,18 @@ data class HermesRuntimeManifest(
                 archiveSha256 = json.getString("archiveSha256"),
                 uncompressedBytes = json.optLong("uncompressedBytes", -1L),
                 hermesVersion = json.optString("hermesVersion"),
+                hermesCommit = json.optString("hermesCommit"),
+                sharedCommit = json.optString("sharedCommit"),
                 nodeVersion = json.optString("nodeVersion"),
+                nodeMinimumMajor = json.optInt("nodeMinimumMajor", 24),
                 pythonVersion = json.optString("pythonVersion"),
                 bridgeVersion = json.optString("bridgeVersion"),
+                capabilities = buildList {
+                    val values = json.optJSONArray("capabilities") ?: return@buildList
+                    for (index in 0 until values.length()) {
+                        values.optString(index).takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                },
             )
         }
     }

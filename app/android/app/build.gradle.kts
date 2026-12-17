@@ -8,6 +8,22 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val repoRoot = rootProject.projectDir.resolve("../..")
+val preparePython = System.getenv("HERMES_PYTHON")?.takeIf { it.isNotBlank() }
+    ?: if (System.getProperty("os.name").lowercase().contains("win")) "python" else "python3"
+
+// ARM64 APK 内嵌 headless runtime：先由当前 bridge/src 生成 bridge.cjs，再确认/生成
+// runtime archive 与 manifest。脚本在产物已与当前输入一致时快速跳过，因此本地手工
+// `flutter build apk --flavor arm64` 仍然可用；过期或缺失时不会被静默复用。
+val prepareHeadlessRuntime = tasks.register<Exec>("prepareHeadlessRuntime") {
+    group = "hermes"
+    description = "Build bridge/dist/bridge.cjs and synchronize the arm64 headless runtime"
+    workingDir = repoRoot
+    commandLine(preparePython, "tooling/prepare_runtime.py", "--abi", "arm64-v8a")
+    outputs.upToDateWhen { false }
+    doFirst { logger.lifecycle("Hermes Go: preparing headless runtime (bridge/src -> runtime/out)") }
+}
+
 // 手机插件随 APK 更新，已解压的 Ubuntu 也能使用新工具。仅打包运行所需源码。
 val phonePlugin = tasks.register<Zip>("packageHermesPhonePlugin") {
     archiveFileName.set("hermes-phone.zip")
@@ -29,7 +45,9 @@ androidComponents {
         variant.sources.assets?.addGeneratedSourceDirectory(phonePlugin) { it.destinationDirectory }
         // Zip 的输出是归档文件，AGP 无法从其父目录推导生产任务。
         val mergeAssets = "merge${variant.name.replaceFirstChar { it.uppercaseChar() }}Assets"
-        tasks.matching { it.name == mergeAssets }.configureEach { dependsOn(phonePlugin) }
+        tasks.matching { it.name == mergeAssets }.configureEach {
+            dependsOn(phonePlugin, prepareHeadlessRuntime)
+        }
     }
 }
 

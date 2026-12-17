@@ -62,6 +62,9 @@ class L10nEn extends L10n {
   String get phoneAccentMist => 'Mist';
 
   @override
+  String get phoneAccentRhine => 'Rhine';
+
+  @override
   String get phoneAccentTurquoise => 'Aqua';
 
   @override
