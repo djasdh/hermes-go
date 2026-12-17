@@ -37,7 +37,7 @@ class HermesRuntimeStatusTest {
     @Test
     fun unrelatedEventsAreIgnored() {
         val initial = HermesRuntimeStatus(phase = HermesRuntimePhase.RUNNING, connection = "connected")
-        val next = initial.reduce(HermesBridgeFrame.Event("gateway.event", mapOf("type" to "message.delta")))
+        val next = initial.reduce(HermesBridgeFrame.Event("desktop.changed", mapOf("session_id" to "s")))
         assertEquals(initial, next)
     }
 }

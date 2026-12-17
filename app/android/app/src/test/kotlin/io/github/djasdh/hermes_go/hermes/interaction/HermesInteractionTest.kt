@@ -7,53 +7,57 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HermesInteractionTest {
-    @Test fun explicitRestrictionsOverrideBroaderChoices() {
-        val data = approvalEvent(listOf("once", "deny", "session", "always"))
-        for (flags in listOf(mapOf("allow_session" to false, "allow_permanent" to false), mapOf("smart_denied" to true))) {
-            val raw = (data["payload"] as Map<*, *>) + flags
-            val prompt = HermesInteraction.fromEvent(data + ("payload" to raw))!!
-            assertEquals(listOf("once", "deny"), prompt.choices)
-            assertNull(prompt.respond("session"))
-            assertNull(prompt.respond("always"))
-        }
-    }
-
-    private fun approvalEvent(choices: List<String> = listOf("once", "deny")) = mapOf(
-        "type" to "approval.request",
+    private fun approvalPrompt(
+        choices: List<String> = listOf("once", "deny"),
+        promptId: String = "p1",
+        generation: Long? = 3L,
+        requestId: String? = null,
+    ): Map<String, Any?> = mapOf(
+        "kind" to "approval",
+        "approvalKind" to if (requestId == null) "approval" else null,
+        "prompt_id" to promptId,
+        "requestId" to requestId,
+        "execution_generation" to generation,
+        "choices" to choices,
         "session_id" to "s1",
-        "execution_generation" to 3,
-        "payload" to mapOf(
-            "kind" to "approval",
-            "prompt_id" to "p1",
-            "request_id" to "p1",
-            "execution_generation" to 3,
-            "command" to "curl -H 'Authorization: Bearer secret' https://example.invalid",
-            "description" to "secret-token-description",
-            "choices" to choices,
-        ),
+        "command" to "curl -H 'Authorization: Bearer secret' https://example.invalid",
+        "description" to "secret-token-description",
     )
 
-    private fun clarifyEvent(
+    private fun clarifyPrompt(
         choices: List<String> = listOf("A", "B"),
         multiSelect: Boolean = false,
         question: String = "Choose target?",
-    ) = mapOf(
-        "type" to "clarify.request",
+        promptId: String = "c1",
+        generation: Long? = 4L,
+        requestId: String? = null,
+    ): Map<String, Any?> = mapOf(
+        "kind" to "clarify",
+        "approvalKind" to null,
+        "prompt_id" to promptId,
+        "requestId" to requestId,
+        "execution_generation" to generation,
+        "choices" to choices,
         "session_id" to "s1",
-        "execution_generation" to 4,
-        "payload" to mapOf(
-            "kind" to "clarify",
-            "prompt_id" to "c1",
-            "execution_generation" to 4,
-            "question" to question,
-            "choices" to choices,
-            "multi_select" to multiSelect,
-        ),
+        "question" to question,
+        "multi_select" to multiSelect,
     )
 
+    private fun params(call: Map<String, Any?>): Map<String, Any?> = call
+
+    @Test fun explicitRestrictionsOverrideBroaderChoices() {
+        val data = approvalPrompt(listOf("once", "deny", "session", "always"))
+        for (flags in listOf(mapOf("allow_session" to false, "allow_permanent" to false), mapOf("smart_denied" to true))) {
+            val prompt = HermesInteraction.fromPrompt(data + flags)!!
+            assertEquals(listOf("once", "deny"), prompt.choices)
+            assertNull(prompt.answerParams("session", profile = "work", epoch = "e1"))
+            assertNull(prompt.answerParams("always", profile = "work", epoch = "e1"))
+        }
+    }
+
     @Test
-    fun parsesCanonicalApprovalWithoutLeakingCommandAndRespondsWithExactRpc() {
-        val request = HermesInteraction.fromEvent(approvalEvent())!!
+    fun parsesCanonicalApprovalWithoutLeakingCommandAndBuildsDesktopAnswerParams() {
+        val request = HermesInteraction.fromPrompt(approvalPrompt())!!
         assertEquals("s1", request.sessionId)
         assertEquals(3L, request.generation)
         assertEquals("p1", request.promptId)
@@ -66,40 +70,45 @@ class HermesInteractionTest {
         assertFalse(request.text.contains("curl"))
         assertFalse(request.text.contains("secret"))
         assertFalse(request.text.contains("example.invalid"))
+        assertFalse(request.toString().contains("secret"))
 
-        val call = request.respond("once")!!
-        assertEquals("gateway.request", call.first)
-        assertEquals("approval.respond", call.second["method"])
+        val params = request.answerParams("once", profile = "work", epoch = 7L)!!
         assertEquals(
             mapOf(
                 "session_id" to "s1",
                 "execution_generation" to 3L,
                 "prompt_id" to "p1",
-                "choice" to "once",
+                "requestId" to null,
+                "kind" to "approval",
+                "answer" to "once",
+                "profile" to "work",
+                "epoch" to 7L,
             ),
-            call.second["params"],
+            params(params),
         )
-        assertNull(request.respond("always"))
-        assertNull(request.respond("once "))
-        assertNull(request.respond(""))
+        assertNull(request.answerParams("always", profile = "work", epoch = 7L))
+        assertNull(request.answerParams("once ", profile = "work", epoch = 7L))
+        assertNull(request.answerParams("", profile = "work", epoch = 7L))
+        assertNull(request.answerParams("once", answers = mapOf("p1" to "once"), profile = "work", epoch = 7L))
+        assertNull(request.answerParams("x".repeat(16385), profile = "work", epoch = 7L))
     }
 
     @Test
     fun approvalNeedsReviewForLongLivedOrExtraChoicesAndEdit() {
-        val longLived = HermesInteraction.fromEvent(
-            approvalEvent(listOf("once", "deny", "session", "always")),
+        val longLived = HermesInteraction.fromPrompt(
+            approvalPrompt(listOf("once", "deny", "session", "always")),
         )!!
         assertTrue(longLived.needsReview)
-        assertNull(longLived.respond("root"))
+        assertNull(longLived.answerParams("root", profile = "work", epoch = "e"))
 
-        val edited = approvalEvent().toMutableMap()
-        edited["payload"] = (edited["payload"] as Map<*, *>) + mapOf("edit" to mapOf("text" to "x"))
-        assertTrue(HermesInteraction.fromEvent(edited)!!.needsReview)
+        val edited = HermesInteraction.fromPrompt(approvalPrompt() + mapOf("edit" to mapOf("text" to "x")))!!
+        assertTrue(edited.needsReview)
+        assertTrue(edited.edited)
     }
 
     @Test
     fun parsesCanonicalClarifyAndValidatesChoicesOrFreeText() {
-        val chosen = HermesInteraction.fromEvent(clarifyEvent())!!
+        val chosen = HermesInteraction.fromPrompt(clarifyPrompt())!!
         assertEquals("clarify", chosen.kind)
         assertEquals(4L, chosen.generation)
         assertEquals(listOf("A", "B"), chosen.choices)
@@ -109,71 +118,63 @@ class HermesInteractionTest {
         assertEquals(1, chosen.questions.size)
         assertEquals("qid should default to prompt id", "c1", chosen.questions[0].qid)
 
-        val reply = chosen.respond("B")!!
-        assertEquals("gateway.request", reply.first)
-        assertEquals("clarify.respond", reply.second["method"])
-        assertEquals(
-            mapOf(
-                "session_id" to "s1",
-                "execution_generation" to 4L,
-                "prompt_id" to "c1",
-                "answer" to "B",
-            ),
-            reply.second["params"],
-        )
-        assertNull(chosen.respond("C"))
+        val reply = chosen.answerParams("B", profile = "work", epoch = "e1")!!
+        assertEquals("B", reply["answer"])
+        assertEquals("clarify", reply["kind"])
+        assertEquals("c1", reply["prompt_id"])
+        assertEquals(null, reply["requestId"])
+        assertEquals("work", reply["profile"])
+        assertEquals("e1", reply["epoch"])
+        assertNull(chosen.answerParams("C", profile = "work", epoch = "e1"))
         assertEquals(
             "B",
-            (chosen.respondAnswers(mapOf("c1" to "B"))!!.second["params"] as Map<*, *>)["answer"],
+            chosen.answerParams("B", answers = mapOf("c1" to "B"), profile = "work", epoch = "e1")!!["answer"],
         )
+        assertEquals(
+            mapOf("c1" to "B"),
+            chosen.answerParams("B", answers = mapOf("c1" to "B"), profile = "work", epoch = "e1")!!["answers"],
+        )
+        assertNull(chosen.answerParams("B", answers = mapOf("q1" to "B"), profile = "work", epoch = "e1"))
 
-        val open = HermesInteraction.fromEvent(clarifyEvent(choices = emptyList()))!!
+        val open = HermesInteraction.fromPrompt(clarifyPrompt(choices = emptyList()))!!
         assertTrue(open.freeForm)
         assertEquals(emptyList<String>(), open.choices)
-        assertEquals("任意文本", (open.respond("任意文本")!!.second["params"] as Map<*, *>)["answer"])
-        assertEquals("", (open.respond("")!!.second["params"] as Map<*, *>)["answer"])
+        assertEquals("任意文本", open.answerParams("任意文本", profile = "work", epoch = "e1")!!["answer"])
+        assertEquals("", open.answerParams("", profile = "work", epoch = "e1")!!["answer"])
     }
 
     @Test
     fun canonicalMultiSelectIsStructuredAndNeedsReview() {
-        val request = HermesInteraction.fromEvent(clarifyEvent(listOf("A", "B"), multiSelect = true))!!
+        val request = HermesInteraction.fromPrompt(clarifyPrompt(listOf("A", "B"), multiSelect = true))!!
         assertTrue(request.needsReview)
         assertTrue(request.multiSelect)
-        val selection = request.respondSelection(listOf("A", "B"))!!
-        val params = selection.second["params"] as Map<*, *>
-        assertEquals("[\"A\",\"B\"]", params["answer"])
-        assertNull(request.respondSelection(listOf("A", "C")))
-        assertNull(request.respondSelection(listOf("A", "A")))
-        assertNull(request.respond("[\"A\",\"C\"]"))
+        val selection = request.answerParams("[\"A\",\"B\"]", profile = "work", epoch = "e1")!!
+        assertEquals("[\"A\",\"B\"]", selection["answer"])
+        assertNull(request.answerParams("[\"A\",\"C\"]", profile = "work", epoch = "e1"))
+        assertNull(request.answerParams("[\"A\",\"A\"]", profile = "work", epoch = "e1"))
+        assertNull(request.answerParams("[\"A\",\"C\"]", profile = "work", epoch = "e1"))
     }
 
     @Test
     fun canonicalBatchQuestionsAreExposedForStructuredUi() {
-        val event = mapOf(
-            "type" to "clarify.request",
-            "session_id" to "s1",
-            "payload" to mapOf(
-                "kind" to "clarify",
-                "prompt_id" to "batch-1",
-                "execution_generation" to 9,
-                "questions" to listOf(
-                    mapOf(
-                        "qid" to "q0",
-                        "question" to "环境？",
-                        "choices" to listOf("staging", "prod"),
-                        "multi_select" to false,
-                    ),
-                    mapOf(
-                        "qid" to "q1",
-                        "question" to "需要哪些检查？",
-                        "choices" to listOf("lint", "tests"),
-                        "multi_select" to true,
-                    ),
-                    mapOf("qid" to "q2", "question" to "备注？", "choices" to emptyList<String>()),
+        val event = clarifyPrompt(question = "unused") + mapOf(
+            "questions" to listOf(
+                mapOf(
+                    "qid" to "q0",
+                    "question" to "环境？",
+                    "choices" to listOf("staging", "prod"),
+                    "multi_select" to false,
                 ),
+                mapOf(
+                    "qid" to "q1",
+                    "question" to "需要哪些检查？",
+                    "choices" to listOf("lint", "tests"),
+                    "multi_select" to true,
+                ),
+                mapOf("qid" to "q2", "question" to "备注？", "choices" to emptyList<String>()),
             ),
-        )
-        val request = HermesInteraction.fromEvent(event)!!
+        ) + mapOf("prompt_id" to "batch-1", "execution_generation" to 9L)
+        val request = HermesInteraction.fromPrompt(event)!!
         assertEquals(9L, request.generation)
         assertTrue(request.needsReview)
         assertEquals(3, request.questions.size)
@@ -183,24 +184,19 @@ class HermesInteractionTest {
         assertTrue(request.questions[2].freeForm)
         assertTrue(request.text.contains("环境？"))
         assertTrue(request.text.contains("备注？"))
-        assertNull(request.respond("staging"))
+        assertNull(request.answerParams("staging", profile = "work", epoch = "e"))
+        assertNull(request.answerParams("[\"lint\"]", answers = mapOf("q1" to "[\"lint\"]"), profile = "work", epoch = "e"))
     }
 
     @Test
-    fun parsesRealServerApprovalPathAndAnswersThroughGatewayRespond() {
-        val data = mapOf(
-            "requestId" to "srq-1",
-            "method" to "approval",
-            "params" to mapOf(
-                "session_id" to "s1",
-                "request_id" to "req-1",
-                "command" to "rm -rf /secret",
-                "description" to "sensitive description",
-                "choices" to listOf("once", "session", "always", "deny"),
-                "allow_permanent" to true,
-            ),
-        )
-        val request = HermesInteraction.fromServer(data)!!
+    fun parsesRealServerApprovalPathAndBuildsDesktopAnswerWithReason() {
+        val data = approvalPrompt(
+            choices = listOf("once", "session", "always", "deny"),
+            promptId = "req-1",
+            requestId = "srq-1",
+            generation = null,
+        ) + mapOf("allow_permanent" to true)
+        val request = HermesInteraction.fromPrompt(data)!!
         assertEquals("s1", request.sessionId)
         assertNull(request.generation)
         assertEquals("req-1", request.promptId)
@@ -208,100 +204,71 @@ class HermesInteractionTest {
         assertEquals("approval", request.kind)
         assertTrue(request.needsReview)
         assertTrue(request.text.isNotBlank())
-        assertFalse(request.text.contains("rm -rf"))
-        assertFalse(request.text.contains("sensitive"))
+        assertFalse(request.text.contains("curl"))
+        assertFalse(request.text.contains("secret"))
         assertEquals(listOf("once", "session", "always", "deny"), request.choices)
 
-        val call = request.respond("session")!!
-        assertEquals("gateway.respond", call.first)
-        assertEquals("srq-1", call.second["requestId"])
-        assertEquals(mapOf("choice" to "session"), call.second["result"])
-        assertNull(request.respond("root"))
+        val allow = request.answerParams("session", profile = "work", epoch = 2L)!!
+        assertEquals("srq-1", allow["requestId"])
+        assertEquals("session", allow["answer"])
+        assertFalse(allow.containsKey("reason"))
+        assertNull(request.answerParams("root", profile = "work", epoch = 2L))
 
-        val simple = HermesInteraction.fromServer(
-            mapOf(
-                "requestId" to "srq-2",
-                "method" to "approval",
-                "params" to mapOf(
-                    "session_id" to "s1",
-                    "request_id" to "req-2",
-                    "choices" to listOf("once", "deny"),
-                ),
-            ),
+        val deny = request.answerParams("deny", reason = " 目录不匹配 ", profile = "work", epoch = 2L)!!
+        assertEquals("目录不匹配", deny["reason"])
+        val denyWithoutReason = request.answerParams("deny", reason = "   ", profile = "work", epoch = 2L)!!
+        assertFalse(denyWithoutReason.containsKey("reason"))
+
+        val simple = HermesInteraction.fromPrompt(
+            approvalPrompt(promptId = "req-2", requestId = "srq-2", generation = null),
         )!!
         assertFalse(simple.needsReview)
-        assertEquals(mapOf("choice" to "deny"), simple.respond("deny")!!.second["result"])
+        assertEquals("deny", simple.answerParams("deny", profile = "work", epoch = 2L)!!["answer"])
     }
 
     @Test
     fun rejectsMalformedOrPrivilegeExpandingApprovals() {
-        assertNull(
-            HermesInteraction.fromServer(
-                mapOf(
-                    "requestId" to "srq-3",
-                    "method" to "approval",
-                    "params" to mapOf("session_id" to "s1", "request_id" to "req-3"),
-                ),
-            ),
+        val base = mapOf(
+            "kind" to "approval",
+            "prompt_id" to "req-3",
+            "requestId" to "srq-3",
+            "execution_generation" to null,
+            "session_id" to "s1",
         )
-        assertNull(
-            HermesInteraction.fromServer(
-                mapOf(
-                    "requestId" to "srq-3",
-                    "method" to "approval",
-                    "params" to mapOf(
-                        "session_id" to "s1",
-                        "request_id" to "req-3",
-                        "choices" to listOf("once", "always", "root"),
-                    ),
-                ),
-            ),
-        )
-        assertNull(
-            HermesInteraction.fromServer(
-                mapOf(
-                    "requestId" to "srq-4",
-                    "method" to "approval",
-                    "params" to mapOf(
-                        "session_id" to "s1",
-                        "request_id" to "req-4",
-                        "kind" to "access",
-                        "choices" to listOf("once", "deny"),
-                    ),
-                ),
-            ),
-        )
-        assertNull(
-            HermesInteraction.fromServer(
-                mapOf(
-                    "requestId" to "srq-5",
-                    "method" to "approval",
-                    "params" to mapOf(
-                        "session_id" to "s1",
-                        "request_id" to "req-5",
-                        "kind" to "network",
-                        "choices" to listOf("once", "deny"),
-                    ),
-                ),
-            ),
-        )
+        assertNull(HermesInteraction.fromPrompt(base))
+        assertNull(HermesInteraction.fromPrompt(base + mapOf("approvalKind" to "command",
+            "choices" to listOf("once", "always", "root"))))
+        assertNull(HermesInteraction.fromPrompt(base + mapOf("approvalKind" to "access",
+            "choices" to listOf("once", "deny"))))
+        assertNull(HermesInteraction.fromPrompt(base + mapOf("approvalKind" to "network",
+            "choices" to listOf("once", "deny"))))
+        assertNull(HermesInteraction.fromPrompt(base + mapOf("approvalKind" to "approval",
+            "choices" to listOf("once", "deny"))))
+        assertNull(HermesInteraction.fromPrompt(base + mapOf("approvalKind" to 42,
+            "choices" to listOf("once", "deny"))))
+        assertNull(HermesInteraction.fromPrompt(base + mapOf("approvalKind" to "access",
+            "path" to " ", "choices" to listOf("once", "deny"))))
+        assertNull(HermesInteraction.fromPrompt(base + mapOf("approvalKind" to "network",
+            "host" to "", "choices" to listOf("once", "deny"))))
     }
 
     @Test
-    fun parsesServerClarifySingleQuestionAndBatchStructure() {
-        val single = HermesInteraction.fromServer(
+    fun serverClarifySingleAndBatchQuestionsUseUnifiedAnswers() {
+        val single = HermesInteraction.fromPrompt(
             mapOf(
+                "kind" to "clarify",
+                "approvalKind" to null,
+                "prompt_id" to "srq-c1",
                 "requestId" to "srq-c1",
-                "method" to "clarify",
-                "params" to mapOf(
-                    "session_id" to "s1",
-                    "questions" to listOf(
-                        mapOf(
-                            "qid" to "q0",
-                            "question" to "Which environment?",
-                            "choices" to listOf("staging", "prod"),
-                            "multi_select" to false,
-                        ),
+                "execution_generation" to null,
+                "choices" to listOf("staging", "prod"),
+                "session_id" to "s1",
+                "questions" to listOf(
+                    mapOf(
+                        "qid" to "q0",
+                        "question" to "Which environment?",
+                        "choices" to listOf("staging", "prod"),
+                        "multi_select" to false,
                     ),
                 ),
             ),
@@ -312,33 +279,34 @@ class HermesInteractionTest {
         assertFalse(single.needsReview)
         assertFalse(single.freeForm)
         assertEquals(listOf("staging", "prod"), single.choices)
-        val reply = single.respond("prod")!!
-        assertEquals("gateway.respond", reply.first)
-        assertEquals("srq-c1", reply.second["requestId"])
-        assertEquals(mapOf("answers" to mapOf("q0" to "prod")), reply.second["result"])
-        assertNull(single.respond("dev"))
+        val reply = single.answerParams("prod", profile = "work", epoch = 3L)!!
+        assertEquals("srq-c1", reply["requestId"])
+        assertEquals("prod", reply["answer"])
+        assertNull(single.answerParams("dev", profile = "work", epoch = 3L))
 
-        val batch = HermesInteraction.fromServer(
+        val batch = HermesInteraction.fromPrompt(
             mapOf(
+                "kind" to "clarify",
+                "approvalKind" to null,
+                "prompt_id" to "srq-c2",
                 "requestId" to "srq-c2",
-                "method" to "clarify",
-                "params" to mapOf(
-                    "session_id" to "s1",
-                    "questions" to listOf(
-                        mapOf(
-                            "qid" to "q0",
-                            "question" to "Which environment?",
-                            "choices" to listOf("staging", "prod"),
-                            "multi_select" to false,
-                        ),
-                        mapOf(
-                            "qid" to "q1",
-                            "question" to "Which checks?",
-                            "choices" to listOf("lint", "tests"),
-                            "multi_select" to true,
-                        ),
-                        mapOf("qid" to "q2", "question" to "Anything else?", "choices" to null),
+                "execution_generation" to null,
+                "choices" to listOf("staging", "prod"),
+                "session_id" to "s1",
+                "questions" to listOf(
+                    mapOf(
+                        "qid" to "q0",
+                        "question" to "Which environment?",
+                        "choices" to listOf("staging", "prod"),
+                        "multi_select" to false,
                     ),
+                    mapOf(
+                        "qid" to "q1",
+                        "question" to "Which checks?",
+                        "choices" to listOf("lint", "tests"),
+                        "multi_select" to true,
+                    ),
+                    mapOf("qid" to "q2", "question" to "Anything else?", "choices" to null),
                 ),
             ),
         )!!
@@ -346,176 +314,112 @@ class HermesInteractionTest {
         assertEquals(3, batch.questions.size)
         assertTrue(batch.questions[1].multiSelect)
         assertTrue(batch.questions[2].freeForm)
-        assertNull(batch.respond("staging"))
+        assertNull(batch.answerParams("staging", profile = "work", epoch = 3L))
 
-        val structured = batch.respondAnswers(
-            mapOf("q0" to "staging", "q1" to "[\"lint\",\"tests\"]", "q2" to null),
+        val structured = batch.answerParams(
+            "staging",
+            answers = mapOf("q0" to "staging", "q1" to "[\"lint\",\"tests\"]", "q2" to ""),
+            profile = "work",
+            epoch = 3L,
         )!!
-        assertEquals("gateway.respond", structured.first)
         assertEquals(
-            mapOf(
-                "answers" to mapOf(
-                    "q0" to "staging",
-                    "q1" to "[\"lint\",\"tests\"]",
-                    "q2" to null,
-                ),
-            ),
-            structured.second["result"],
+            mapOf("q0" to "staging", "q1" to "[\"lint\",\"tests\"]", "q2" to ""),
+            structured["answers"],
         )
-        assertNull(batch.respondAnswers(mapOf("q0" to "staging", "q1" to "[\"docs\"]")))
-        assertNull(batch.respondAnswers(mapOf("unknown" to "x")))
-        assertNull(batch.respondAnswers(emptyMap()))
-
-        val lock = batch.respondLock("q1", "[\"tests\"]")!!
-        assertEquals("gateway.request", lock.first)
-        assertEquals("clarify.lock", lock.second["method"])
-        assertEquals(
-            mapOf("request_id" to "srq-c2", "question_id" to "q1", "answer" to "[\"tests\"]"),
-            lock.second["params"],
-        )
-        assertNull(batch.respondLock("q9", "x"))
+        assertNull(batch.answerParams("staging", answers = mapOf(
+            "q0" to "staging", "q1" to "[\"docs\"]", "q2" to ""), profile = "work", epoch = 3L))
+        assertNull(batch.answerParams("staging", answers = mapOf("unknown" to "x"), profile = "work", epoch = 3L))
+        assertNull(batch.answerParams("staging", answers = emptyMap(), profile = "work", epoch = 3L))
+        assertNull(batch.answerParams("staging", answers = mapOf(
+            "q0" to "staging", "q1" to "lint", "q2" to null), profile = "work", epoch = 3L))
     }
 
     @Test
-    fun serverClarifyMultiSelectValidatesBothArrayAndSingleChoice() {
-        val request = HermesInteraction.fromServer(
+    fun serverClarifyMultiSelectValidatesArraysAndSingleChoices() {
+        val request = HermesInteraction.fromPrompt(
             mapOf(
+                "kind" to "clarify",
+                "approvalKind" to null,
+                "prompt_id" to "srq-c3",
                 "requestId" to "srq-c3",
-                "method" to "clarify",
-                "params" to mapOf(
-                    "session_id" to "s1",
-                    "questions" to listOf(
-                        mapOf(
-                            "qid" to "q0",
-                            "question" to "Which checks?",
-                            "choices" to listOf("lint", "tests"),
-                            "multi_select" to true,
-                        ),
+                "execution_generation" to null,
+                "choices" to listOf("lint", "tests"),
+                "session_id" to "s1",
+                "questions" to listOf(
+                    mapOf(
+                        "qid" to "q0",
+                        "question" to "Which checks?",
+                        "choices" to listOf("lint", "tests"),
+                        "multi_select" to true,
                     ),
                 ),
             ),
         )!!
         assertTrue(request.needsReview)
         assertEquals(
-            mapOf("answers" to mapOf("q0" to "lint")),
-            request.respond("lint")!!.second["result"],
+            mapOf("q0" to "lint"),
+            request.answerParams("lint", answers = mapOf("q0" to "lint"), profile = "work", epoch = 3L)!!["answers"],
         )
         assertEquals(
-            mapOf("answers" to mapOf("q0" to "[\"lint\",\"tests\"]")),
-            request.respond("[\"lint\",\"tests\"]")!!.second["result"],
+            mapOf("q0" to "[\"lint\",\"tests\"]"),
+            request.answerParams(
+                "[\"lint\",\"tests\"]",
+                answers = mapOf("q0" to "[\"lint\",\"tests\"]"),
+                profile = "work",
+                epoch = 3L,
+            )!!["answers"],
         )
-        assertNull(request.respond("[\"lint\",\"docs\"]"))
-        assertNull(request.respond("docs"))
-        assertEquals(
-            mapOf("answers" to mapOf("q0" to "[\"lint\"]")),
-            request.respondSelection(listOf("lint"))!!.second["result"],
-        )
-        assertNull(request.respondSelection(listOf("lint", "lint")))
+        assertNull(request.answerParams("[\"lint\",\"docs\"]", profile = "work", epoch = 3L))
+        assertNull(request.answerParams("docs", profile = "work", epoch = 3L))
+        assertNull(request.answerParams("[\"lint\",\"lint\"]", profile = "work", epoch = 3L))
+        assertEquals("lint", request.answerParams("lint", profile = "work", epoch = 3L)!!["answer"])
     }
 
     @Test
-    fun serverPathRejectsUnknownOrEventStyleMethodsAndUnsafeInput() {
-        val base = mapOf(
-            "requestId" to "srq-x",
-            "params" to mapOf("session_id" to "s1"),
-        )
-        for (method in listOf("approval.request", "clarify.request", "sudo", "secret", "approval.respond", "")) {
-            assertNull(HermesInteraction.fromServer(base + mapOf("method" to method)))
-        }
-        assertNull(HermesInteraction.fromServer(mapOf("requestId" to "", "method" to "approval", "params" to emptyMap<String, Any?>())))
-        assertNull(HermesInteraction.fromServer(mapOf("requestId" to "srq", "method" to "clarify", "params" to mapOf(
-            "session_id" to "s1",
-            "questions" to emptyList<Any>(),
-        ))))
-        assertNull(HermesInteraction.fromServer(mapOf("requestId" to "srq", "method" to "clarify", "params" to mapOf(
-            "session_id" to "s1",
-            "questions" to listOf(mapOf("question" to "缺少 qid")),
-        ))))
-        assertNull(HermesInteraction.fromServer(mapOf("requestId" to "srq", "method" to "clarify", "params" to mapOf(
-            "session_id" to "s1",
-            "questions" to listOf(
-                mapOf("qid" to "q0", "question" to "Q1"),
-                mapOf("qid" to "q0", "question" to "Q2"),
-            ),
-        ))))
-    }
-
-    @Test
-    fun fromEventRejectsMalformedEvents() {
-        assertNull(HermesInteraction.fromEvent(emptyMap()))
-        assertNull(HermesInteraction.fromEvent(approvalEvent() - "type"))
-        assertNull(HermesInteraction.fromEvent(approvalEvent() - "session_id"))
-        assertNull(HermesInteraction.fromEvent(approvalEvent() - "payload"))
-        assertNull(HermesInteraction.fromEvent(approvalEvent().toMutableMap().also {
-            it["type"] = "approval.settled"
-        }))
-        assertNull(HermesInteraction.fromEvent(approvalEvent().toMutableMap().also {
-            it["execution_generation"] = "3"
-        }))
-        assertNull(HermesInteraction.fromEvent(approvalEvent().toMutableMap().also {
-            it["type"] = "clarify.request"
-        }))
-        assertNull(HermesInteraction.fromEvent(mapOf(
-            "type" to "approval.request",
-            "session_id" to "s1",
-            "payload" to mapOf(
-                "kind" to "approval",
-                "prompt_id" to "p1",
-                "execution_generation" to -1,
-                "choices" to listOf("once", "deny"),
-            ),
-        )))
-        assertNull(HermesInteraction.fromEvent(mapOf(
-            "type" to "approval.request",
-            "session_id" to "s1",
-            "payload" to mapOf(
-                "kind" to "approval",
-                "prompt_id" to "p1",
-                "execution_generation" to 1,
-                "choices" to listOf("once", "admin"),
-            ),
-        )))
-        assertNull(HermesInteraction.fromEvent(mapOf(
-            "type" to "clarify.request",
-            "session_id" to "s1",
-            "payload" to mapOf(
+    fun fromPromptRejectsMalformedProjectionsAndUnsafeInput() {
+        assertNull(HermesInteraction.fromPrompt(emptyMap()))
+        assertNull(HermesInteraction.fromPrompt(approvalPrompt() - "kind"))
+        assertNull(HermesInteraction.fromPrompt(approvalPrompt() - "session_id"))
+        assertNull(HermesInteraction.fromPrompt(approvalPrompt() + mapOf("kind" to "approval.settled")))
+        assertNull(HermesInteraction.fromPrompt(approvalPrompt() + mapOf("execution_generation" to "3")))
+        assertNull(HermesInteraction.fromPrompt(approvalPrompt() + mapOf("execution_generation" to -1)))
+        assertNull(HermesInteraction.fromPrompt(approvalPrompt() + mapOf("requestId" to "")))
+        assertNull(HermesInteraction.fromPrompt(approvalPrompt() + mapOf("prompt_id" to 123)))
+        assertNull(HermesInteraction.fromPrompt(approvalPrompt() + mapOf("choices" to listOf("once", "admin"))))
+        assertNull(HermesInteraction.fromPrompt(clarifyPrompt() + mapOf("question" to " ")))
+        assertNull(HermesInteraction.fromPrompt(clarifyPrompt() + mapOf("prompt_id" to "x".repeat(513))))
+        assertNull(HermesInteraction.fromPrompt(
+            mapOf(
                 "kind" to "clarify",
-                "prompt_id" to "c1",
-                "execution_generation" to 1,
-                "question" to " ",
+                "prompt_id" to "srq",
+                "requestId" to "srq",
+                "execution_generation" to null,
+                "session_id" to "s1",
+                "questions" to emptyList<Any>(),
             ),
-        )))
-    }
-
-    @Test
-    fun matchesSettledChecksKindSessionGenerationAndPrompt() {
-        val approval = HermesInteraction.fromEvent(approvalEvent())!!
-        val clarify = HermesInteraction.fromEvent(clarifyEvent())!!
-
-        val good = mapOf(
-            "type" to "approval.settled",
-            "session_id" to "s1",
-            "payload" to mapOf("prompt_id" to "p1", "execution_generation" to 3),
-        )
-        assertTrue(approval.matchesSettled(good))
-        assertFalse(approval.matchesSettled(good + mapOf("type" to "clarify.settled")))
-        assertFalse(approval.matchesSettled(good + mapOf("session_id" to "s2")))
-        assertFalse(approval.matchesSettled(good + mapOf("payload" to mapOf("prompt_id" to "p1", "execution_generation" to 2))))
-        assertFalse(approval.matchesSettled(good + mapOf("payload" to mapOf("prompt_id" to "p2", "execution_generation" to 3))))
-        assertFalse(approval.matchesSettled(good - "payload"))
-        assertFalse(approval.matchesSettled(mapOf(
-            "type" to "approval.settled",
-            "session_id" to "s1",
-            "payload" to mapOf("prompt_id" to "p1"),
-        )))
-
-        val goodClarify = mapOf(
-            "type" to "clarify.settled",
-            "session_id" to "s1",
-            "execution_generation" to 4,
-            "payload" to mapOf("prompt_id" to "c1", "execution_generation" to 4),
-        )
-        assertTrue(clarify.matchesSettled(goodClarify))
-        assertFalse(clarify.matchesSettled(goodClarify + mapOf("session_id" to "other")))
+        ))
+        assertNull(HermesInteraction.fromPrompt(
+            mapOf(
+                "kind" to "clarify",
+                "prompt_id" to "srq",
+                "requestId" to "srq",
+                "execution_generation" to null,
+                "session_id" to "s1",
+                "questions" to listOf(mapOf("question" to "缺少 qid")),
+            ),
+        ))
+        assertNull(HermesInteraction.fromPrompt(
+            mapOf(
+                "kind" to "clarify",
+                "prompt_id" to "srq",
+                "requestId" to "srq",
+                "execution_generation" to null,
+                "session_id" to "s1",
+                "questions" to listOf(
+                    mapOf("qid" to "q0", "question" to "Q1"),
+                    mapOf("qid" to "q0", "question" to "Q2"),
+                ),
+            ),
+        ))
     }
 }

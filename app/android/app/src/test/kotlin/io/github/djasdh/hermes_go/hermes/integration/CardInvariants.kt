@@ -16,7 +16,7 @@ internal object CardInvariants {
     private val DESKTOP_KEYS = setOf(
         "title", "body", "silent", "kind", "sessionId", "focusSessionId", "tag", "icon", "activate", "notifyId", "actions",
     )
-    private val CALL_METHODS = setOf("gateway.respond", "gateway.request")
+    private val CALL_METHODS = setOf("desktop.answer", "desktop.request")
 
     @Suppress("UNCHECKED_CAST")
     private fun asMap(raw: Any?): Map<String, Any?>? {
@@ -133,56 +133,47 @@ internal object CardInvariants {
         assertTrue(prefix + "回执参数必须只包含可序列化值", jsonSafe(params))
 
         when (method) {
-            "gateway.respond" -> {
-                assertEquals(prefix + "gateway.respond 参数键", setOf("requestId", "result"), params.keys)
-                assertNonBlankString(params["requestId"], prefix + "requestId")
-                val result = asMap(params["result"])
-                assertNotNull(prefix + "gateway.respond 必须带 result 对象", result)
-                assertEquals(prefix + "result 只允许标准结果键", 1, result!!.size)
-                if ("choice" in result) {
-                    assertTrue(prefix + "result.choice 必须是字符串", result["choice"] is String)
-                } else {
-                    assertEquals(prefix + "只允许 choice 或 answers", setOf("answers"), result.keys)
-                    val answers = asMap(result["answers"])
+            "desktop.answer" -> {
+                val allowed = setOf(
+                    "session_id", "execution_generation", "prompt_id", "requestId",
+                    "kind", "answer", "profile", "epoch", "answers", "reason",
+                )
+                assertTrue(prefix + "desktop.answer 出现未知参数: ${params.keys - allowed}", params.keys.all { it in allowed })
+                for (required in listOf(
+                    "session_id", "execution_generation", "prompt_id", "requestId",
+                    "kind", "answer", "profile", "epoch",
+                )) {
+                    assertTrue(prefix + "desktop.answer 缺少 $required", params.containsKey(required))
+                }
+                assertNonBlankString(params["session_id"], prefix + "session_id")
+                assertNonBlankString(params["prompt_id"], prefix + "prompt_id")
+                assertNonBlankString(params["profile"], prefix + "profile")
+                assertTrue(prefix + "epoch 不能为空", params["epoch"] != null)
+                params["execution_generation"]?.let {
+                    assertTrue(prefix + "execution_generation 必须是整数", it is Number)
+                }
+                params["requestId"]?.let { assertNonBlankString(it, prefix + "requestId") }
+                assertTrue(prefix + "kind 必须是 approval/clarify", params["kind"] in setOf("approval", "clarify"))
+                assertTrue(prefix + "answer 必须是字符串", params["answer"] is String)
+                params["answers"]?.let { raw ->
+                    val answers = asMap(raw)
                     assertNotNull(prefix + "answers 必须是对象", answers)
-                    assertTrue(prefix + "answers 值必须是字符串", answers!!.isNotEmpty() && answers.values.all { it is String })
+                    assertTrue(prefix + "answers 不能为空", answers!!.isNotEmpty())
+                    assertTrue(prefix + "answers 值必须是字符串", answers.values.all { it is String })
                     assertTrue(prefix + "answers qid 必须非空", answers.keys.all { it.isNotBlank() })
                 }
+                params["reason"]?.let { assertTrue(prefix + "reason 必须是字符串", it is String) }
             }
-            "gateway.request" -> {
-                assertEquals(prefix + "gateway.request 参数键", setOf("method", "params"), params.keys)
+            "desktop.request" -> {
+                assertEquals(prefix + "desktop.request 参数键", setOf("method", "params"), params.keys)
+                assertEquals(prefix + "desktop.request method", "session.interrupt", params["method"])
                 val inner = asMap(params["params"])
-                assertNotNull(prefix + "gateway.request 需要 params", inner)
-                when (val innerMethod = params["method"]) {
-                    "session.interrupt" -> {
-                        assertEquals(prefix + "interrupt 参数键", setOf("session_id", "execution_generation"), inner!!.keys)
-                        assertNonBlankString(inner["session_id"], prefix + "session_id")
-                        assertTrue(prefix + "interrupt generation 必须是整数", inner["execution_generation"] is Number)
-                    }
-                    "approval.respond" -> {
-                        assertEquals(
-                            prefix + "approval.respond 参数键",
-                            setOf("session_id", "execution_generation", "prompt_id", "choice"),
-                            inner!!.keys,
-                        )
-                        assertNonBlankString(inner["session_id"], prefix + "session_id")
-                        assertNonBlankString(inner["prompt_id"], prefix + "prompt_id")
-                        assertTrue(prefix + "execution_generation 必须是整数", inner["execution_generation"] is Number)
-                        assertTrue(prefix + "choice 必须是字符串", inner["choice"] is String)
-                    }
-                    "clarify.respond" -> {
-                        assertEquals(
-                            prefix + "clarify.respond 参数键",
-                            setOf("session_id", "execution_generation", "prompt_id", "answer"),
-                            inner!!.keys,
-                        )
-                        assertNonBlankString(inner["session_id"], prefix + "session_id")
-                        assertNonBlankString(inner["prompt_id"], prefix + "prompt_id")
-                        assertTrue(prefix + "execution_generation 必须是整数", inner["execution_generation"] is Number)
-                        assertTrue(prefix + "answer 必须是字符串", inner["answer"] is String)
-                    }
-                    else -> assertTrue(prefix + "未知 gateway.request method: $innerMethod", false)
-                }
+                assertNotNull(prefix + "desktop.request 需要 params", inner)
+                val allowed = setOf("session_id", "execution_generation", "profile")
+                assertTrue(prefix + "interrupt 参数出现未知键", inner!!.keys.all { it in allowed })
+                assertNonBlankString(inner["session_id"], prefix + "session_id")
+                assertTrue(prefix + "interrupt generation 必须是整数", inner["execution_generation"] is Number)
+                inner["profile"]?.let { assertNonBlankString(it, prefix + "profile") }
             }
         }
     }

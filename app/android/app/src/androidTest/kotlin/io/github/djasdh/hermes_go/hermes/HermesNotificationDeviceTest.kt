@@ -29,17 +29,33 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
     private val app get() = instrumentation.targetContext
     private val manager get() = app.getSystemService(NotificationManager::class.java)
     private val calls = LinkedBlockingQueue<BridgeCall>()
+    private var version = 0L
+    private var deferredAnswer: ((Result<Any?>) -> Unit)? = null
+    private var deferAnswer = false
+    private var stateSnapshot: Fields? = null
     private lateinit var host: HermesNotifications
 
     override fun setUp() {
         super.setUp()
         assertTrue("需要模拟器授予通知权限", manager.areNotificationsEnabled())
         manager.createNotificationChannel(NotificationChannel("hermes_runtime", "Hermes 本机运行时", NotificationManager.IMPORTANCE_LOW))
+        version = 0L
+        deferredAnswer = null
+        deferAnswer = false
+        stateSnapshot = null
+        calls.clear()
         instrumentation.runOnMainSync {
             host = HermesNotifications(app, { method, args, done ->
                 calls.add(method to args)
-                done(Result.success(if (method == "gateway.respond") mapOf("delivered" to true) else
-                    mapOf("status" to "resolved", "prompt_id" to args["params"].fields()["prompt_id"])))
+                when (method) {
+                    "desktop.answer" -> if (deferAnswer) deferredAnswer = done else done(Result.success(true))
+                    "desktop.state" -> done(Result.success(stateSnapshot ?: mapOf(
+                        "epoch" to "epoch", "profile" to "default", "session_id" to "chat",
+                        "stored_session_id" to null, "version" to version,
+                        "state" to mapOf("busy" to false, "messages" to emptyList<Any?>()),
+                    )))
+                    else -> done(Result.success(mapOf("ok" to true)))
+                }
             }, {})
             host.start()
         }
@@ -50,15 +66,99 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
         super.tearDown()
     }
 
-    private fun frame(data: Fields, event: String = "gateway.event"): HermesBridgeFrame.Event {
+    private fun frame(data: Fields, event: String = "desktop.changed"): HermesBridgeFrame.Event {
         val json = HermesJson.fromMap(mapOf("type" to "event", "event" to event, "data" to data))
         return HermesBridgeProtocol.parse(json.toString()) as HermesBridgeFrame.Event
     }
 
-    private fun emit(type: String, seq: Int, payload: Fields = emptyMap()) {
-        val event = frame(mapOf("session_id" to "chat", "type" to type, "seq" to seq, "execution_generation" to 3,
-            "payload" to payload, "authority_epoch" to 10, "replay_epoch" to "epoch"))
+    private fun changed(
+        patch: Fields = emptyMap(),
+        session: String = "chat",
+        profile: String = "default",
+        epoch: String = "epoch",
+        messageStart: Long? = null,
+        messageTail: List<Any?>? = null,
+    ): Fields {
+        val base = version
+        version += 1
+        val data = linkedMapOf<String, Any?>(
+            "epoch" to epoch,
+            "profile" to profile,
+            "session_id" to session,
+            "stored_session_id" to null,
+            "version" to version,
+            "baseVersion" to base,
+            "patch" to patch,
+        )
+        if (messageStart != null || messageTail != null) {
+            data["messageStart"] = messageStart ?: 0L
+            data["messageTail"] = messageTail ?: emptyList<Any?>()
+        }
+        return data
+    }
+
+    private fun emitChanged(
+        patch: Fields = emptyMap(),
+        session: String = "chat",
+        profile: String = "default",
+        epoch: String = "epoch",
+        messageStart: Long? = null,
+        messageTail: List<Any?>? = null,
+    ) {
+        val event = frame(changed(patch, session, profile, epoch, messageStart, messageTail))
         instrumentation.runOnMainSync { host.bridge(event.name, event.data.fields()) }
+    }
+
+    private fun assistant(
+        text: String? = null,
+        pending: Boolean? = null,
+        extraParts: List<Map<String, Any?>> = emptyList(),
+    ): Map<String, Any?> = buildMap {
+        put("id", "m-${text.hashCode()}")
+        put("role", "assistant")
+        put("parts", listOfNotNull(text?.let { mapOf("type" to "text", "text" to it) }) + extraParts)
+        if (pending != null) put("pending", pending)
+    }
+
+    private fun approvalPrompt(
+        promptId: String,
+        requestId: String? = null,
+        generation: Long? = 3L,
+        choices: List<String> = listOf("once", "deny"),
+        approvalKind: Any? = if (requestId == null) "approval" else null,
+        session: String = "chat",
+        description: String = "访问示例目录",
+    ): Map<String, Any?> = linkedMapOf(
+        "kind" to "approval",
+        "approvalKind" to approvalKind,
+        "prompt_id" to promptId,
+        "requestId" to requestId,
+        "execution_generation" to generation,
+        "choices" to choices,
+        "session_id" to session,
+        "description" to description,
+    )
+
+    private fun clarifyPrompt(
+        promptId: String,
+        requestId: String? = null,
+        generation: Long? = 3L,
+        question: String? = "查询哪个城市？",
+        choices: List<String> = emptyList(),
+        questions: List<Map<String, Any?>>? = null,
+        session: String = "chat",
+    ): Map<String, Any?> = linkedMapOf<String, Any?>(
+        "kind" to "clarify",
+        "approvalKind" to null,
+        "prompt_id" to promptId,
+        "requestId" to requestId,
+        "execution_generation" to generation,
+        "choices" to choices,
+        "session_id" to session,
+        "question" to (question ?: ""),
+        "multi_select" to false,
+    ).apply {
+        if (questions != null) put("questions", questions)
     }
 
     private fun posted(marker: String, field: String = Notification.EXTRA_TEXT): Notification {
@@ -72,10 +172,23 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
     }
 
     fun testStreamingApprovalReplyAndSettle() {
-        emit("message.start", 1, mapOf("turn_id" to "t"))
-        emit("message.delta", 2, mapOf("text" to "正在查询天气 🌤", "offset" to 0, "turn_id" to "t", "segment" to 0))
-        emit("tool.start", 3, mapOf("tool_id" to "t1", "name" to "phone_apps", "args_text" to "绝密输入"))
-        emit("tool.progress", 4, mapOf("tool_id" to "t1", "name" to "phone_apps", "progress" to 42, "total" to 100, "percent" to 42))
+        emitChanged(
+            patch = mapOf(
+                "busy" to true,
+                "executionGeneration" to 3L,
+                "toolProgress" to mapOf("t1" to mapOf("message" to "运行中", "percent" to 42)),
+            ),
+            messageStart = 0,
+            messageTail = listOf(
+                assistant(
+                    "正在查询天气 🌤",
+                    pending = true,
+                    extraParts = listOf(
+                        mapOf("type" to "tool-call", "toolName" to "phone_apps", "args" to "绝密输入"),
+                    ),
+                ),
+            ),
+        )
         val tool = posted("正在查询天气")
         assertTrue(tool.flags and Notification.FLAG_ONGOING_EVENT != 0)
         assertEquals(42, tool.extras.getInt(Notification.EXTRA_PROGRESS))
@@ -87,8 +200,12 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
             Log.i("HermesNativeTest", "allowed=$allowed eligible=${tool.hasPromotableCharacteristics()} promoted=$promoted chip=${tool.shortCriticalText}")
             if (allowed) assertTrue(tool.hasPromotableCharacteristics())
         }
-        emit("approval.request", 5, mapOf("kind" to "approval", "prompt_id" to "p1", "execution_generation" to 3,
-            "description" to "访问示例目录", "choices" to listOf("once", "deny")))
+
+        emitChanged(
+            patch = mapOf(
+                "prompts" to listOf(approvalPrompt("p1", description = "访问示例目录")),
+            ),
+        )
         val approval = posted("请求授权")
         assertFalse(approval.extras.toString().contains("访问示例目录"))
         val allow = approval.actions.first { it.title.toString() == "允许一次" }.actionIntent
@@ -96,25 +213,32 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
         assertFalse(approval.actions.any { it.title.toString() == "始终允许" })
         allow.send()
         val result = checkNotNull(calls.poll(5, TimeUnit.SECONDS))
-        assertEquals("gateway.request", result.first)
-        assertEquals("approval.respond", result.second["method"])
-        val params = result.second["params"].fields()
-        assertEquals("once", params["choice"])
+        assertEquals("desktop.answer", result.first)
+        val params = result.second
+        assertEquals("once", params["answer"])
         assertEquals("p1", params["prompt_id"])
         assertEquals(3L, (params["execution_generation"] as Number).toLong())
-        emit("clarify.request", 6, mapOf("kind" to "clarify", "prompt_id" to "p2", "execution_generation" to 3,
-            "question" to "查询哪个城市？", "choices" to emptyList<String>()))
+        assertEquals("default", params["profile"])
+        assertEquals("epoch", params["epoch"])
+
+        emitChanged(patch = mapOf("prompts" to listOf(clarifyPrompt("p2"))))
         val prompt = posted("查询哪个城市")
-        allow.send()
         val reply = prompt.actions.single { !it.remoteInputs.isNullOrEmpty() }
         val input = Intent()
         RemoteInput.addResultsToIntent(reply.remoteInputs, input, Bundle().apply { putCharSequence("hermes.reply", "杭州") })
         reply.actionIntent.send(app, 0, input)
         val answer = checkNotNull(calls.poll(5, TimeUnit.SECONDS))
-        assertEquals("clarify.respond", answer.second["method"])
-        assertEquals("杭州", answer.second["params"].fields()["answer"])
-        assertEquals("p2", answer.second["params"].fields()["prompt_id"])
-        emit("message.complete", 7, mapOf("status" to "complete", "text" to "杭州今天多云"))
+        assertEquals("desktop.answer", answer.first)
+        assertEquals("杭州", answer.second["answer"])
+        assertEquals("p2", answer.second["prompt_id"])
+        assertEquals("default", answer.second["profile"])
+        assertEquals("epoch", answer.second["epoch"])
+
+        emitChanged(
+            patch = mapOf("busy" to false, "prompts" to emptyList<Any?>()),
+            messageStart = 0,
+            messageTail = listOf(assistant("杭州今天多云", pending = false)),
+        )
         val done = posted("杭州今天多云")
         assertTrue(done.actions.isNullOrEmpty())
         assertEquals(0, done.flags and Notification.FLAG_ONGOING_EVENT)
@@ -122,44 +246,123 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
     }
 
     fun testServerFrameToAndroidAndBack() {
-        val input = frame(mapOf("method" to "approval", "requestId" to "transport-5", "params" to mapOf(
-            "session_id" to "chat", "request_id" to "gateway-6", "description" to "准备写入文件",
-            "choices" to listOf("once", "deny"))), "gateway.server_request")
-        instrumentation.runOnMainSync { host.bridge(input.name, input.data.fields()) }
-        posted("请求授权").actions.first { it.title.toString() == "拒绝" }.actionIntent.send()
+        emitChanged(
+            patch = mapOf(
+                "busy" to true,
+                "executionGeneration" to 3L,
+                "prompts" to listOf(
+                    approvalPrompt(
+                        "gateway-6",
+                        requestId = "transport-5",
+                        generation = null,
+                        description = "准备写入文件",
+                    ),
+                ),
+            ),
+        )
+        val approval = posted("请求授权")
+        approval.actions.first { it.title.toString() == "拒绝" }.actionIntent.send()
         val response = checkNotNull(calls.poll(5, TimeUnit.SECONDS))
-        assertEquals("gateway.respond", response.first)
+        assertEquals("desktop.answer", response.first)
         assertEquals("transport-5", response.second["requestId"])
-        assertEquals("deny", response.second["result"].fields()["choice"])
+        assertEquals("deny", response.second["answer"])
+        assertEquals("gateway-6", response.second["prompt_id"])
+        assertEquals("default", response.second["profile"])
+        assertEquals("epoch", response.second["epoch"])
     }
 
     fun testBatchReviewUsesOriginalQuestionIdsAndSingleReceipt() {
-        val event = frame(mapOf("method" to "clarify", "requestId" to "batch", "params" to mapOf(
-            "session_id" to "chat", "questions" to listOf(
-                mapOf("qid" to "a", "question" to "选择区域", "choices" to listOf("北京", "上海"), "multi_select" to true),
-                mapOf("qid" to "b", "question" to "备注")))), "gateway.server_request")
-        instrumentation.runOnMainSync { host.bridge(event.name, event.data.fields()) }
+        emitChanged(
+            patch = mapOf(
+                "busy" to true,
+                "executionGeneration" to 3L,
+                "prompts" to listOf(
+                    clarifyPrompt(
+                        "batch",
+                        requestId = "batch",
+                        generation = null,
+                        question = null,
+                        questions = listOf(
+                            mapOf("qid" to "a", "question" to "选择区域", "choices" to listOf("北京", "上海"), "multi_select" to true),
+                            mapOf("qid" to "b", "question" to "备注"),
+                        ),
+                    ),
+                ),
+            ),
+        )
         val review = posted("选择区域")
         assertEquals(listOf("查看问题"), review.actions.map { it.title.toString() })
         val answers = mapOf("a" to "[\"上海\",\"北京\"]", "b" to "仅工作日")
         var delivered = false
         var duplicate = true
+        deferAnswer = true
         instrumentation.runOnMainSync {
             val args = host.promptEvent("chat")["prompt"].fields() + mapOf("answer" to answers["a"], "answers" to answers)
             host.answer(args) { delivered = it }
             host.answer(args) { duplicate = it }
+            val pending = requireNotNull(deferredAnswer)
+            deferredAnswer = null
+            deferAnswer = false
+            pending(Result.success(true))
         }
         assertTrue(delivered)
         assertFalse(duplicate)
         val response = checkNotNull(calls.poll())
-        assertEquals("gateway.respond", response.first)
-        assertEquals(answers, response.second["result"].fields()["answers"])
+        assertEquals("desktop.answer", response.first)
+        assertEquals("batch", response.second["requestId"])
+        assertEquals(answers, response.second["answers"])
+        assertEquals(answers["a"], response.second["answer"])
+        assertEquals("default", response.second["profile"])
+        assertEquals("epoch", response.second["epoch"])
         assertTrue(calls.isEmpty())
+    }
+
+    fun testMissedFrameRequestsDesktopStateSnapshot() {
+        emitChanged(patch = mapOf("busy" to true, "executionGeneration" to 3L))
+        posted("正在处理任务")
+        val snapshot = mapOf(
+            "epoch" to "epoch",
+            "profile" to "default",
+            "session_id" to "chat",
+            "stored_session_id" to null,
+            "version" to 9,
+            "state" to mapOf(
+                "busy" to false,
+                "executionGeneration" to 3L,
+                "messages" to listOf(assistant("快照恢复完成", pending = false)),
+            ),
+        )
+        stateSnapshot = snapshot
+        val base = version
+        version = 8
+        val gapEvent = frame(
+            changed(
+                patch = mapOf("busy" to false),
+                messageStart = null,
+                messageTail = null,
+            ).toMutableMap().apply {
+                put("version", 9L)
+                put("baseVersion", 4L)
+            },
+        )
+        version = base + 1
+        instrumentation.runOnMainSync { host.bridge(gapEvent.name, gapEvent.data.fields()) }
+        val call = checkNotNull(calls.poll(5, TimeUnit.SECONDS))
+        assertEquals("desktop.state", call.first)
+        assertEquals(mapOf("session_id" to "chat", "profile" to "default"), call.second)
+        posted("快照恢复完成")
     }
 
     fun testPhoneStateAndReplayDoNotLeakAnotherSession() {
         val coordinator = HermesCoordinator()
-        coordinator.bridge("gateway.event", mapOf("type" to "message.start", "session_id" to "chat", "execution_generation" to 7))
+        coordinator.bridge(
+            "desktop.changed",
+            mapOf(
+                "epoch" to "epoch", "profile" to "default", "session_id" to "chat",
+                "stored_session_id" to null, "version" to 1, "baseVersion" to 0,
+                "patch" to mapOf("busy" to true, "executionGeneration" to 7L),
+            ),
+        )
         fun status(revision: Int, paused: Boolean) = mapOf("statusRevision" to revision, "enabled" to true, "tasks" to listOf(
             mapOf("sessionId" to "other", "active" to true, "app" to "其他会话", "id" to 111),
             mapOf("sessionId" to "chat", "active" to true, "paused" to paused, "backgroundSlot" to true,
@@ -180,8 +383,15 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
         phone.beginLaunch()
         try {
             if (!enabled) assertTrue(control.setEnabled(true))
-            emit("message.start", 1, mapOf("turn_id" to "stream-id"))
-            emit("tool.start", 2, mapOf("name" to "phone_apps", "tool_id" to "query"))
+            emitChanged(
+                patch = mapOf(
+                    "busy" to true,
+                    "executionGeneration" to 3L,
+                    "toolProgress" to mapOf("query" to mapOf("message" to "phone_apps", "percent" to 10)),
+                ),
+                messageStart = 0,
+                messageTail = listOf(assistant("正在操控手机", pending = true)),
+            )
             val call = phone.admit(PhoneCaller("chat", "engine-id", "query", 1))
             assertFalse(call.run("apps", mapOf("query" to "com.android.settings")).isError)
             val live = posted("操控中", Notification.EXTRA_TITLE)
@@ -212,23 +422,88 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
         val renderer = LiveNotification(app)
         val coordinator = HermesCoordinator()
         val pending = PendingIntent.getActivity(app, 99, Intent(app, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        fun frameMap(
+            patch: Fields,
+            messageStart: Long? = null,
+            messageTail: List<Any?>? = null,
+        ): Fields = linkedMapOf<String, Any?>(
+            "epoch" to "epoch",
+            "profile" to "default",
+            "session_id" to "s",
+            "stored_session_id" to null,
+            "version" to 1,
+            "baseVersion" to 0,
+            "patch" to patch,
+        ).apply {
+            if (messageStart != null || messageTail != null) {
+                put("messageStart", messageStart ?: 0L)
+                put("messageTail", messageTail ?: emptyList<Any?>())
+            }
+        }
         repeat(512) { index ->
             try {
                 val text = listOf("", "𠮷🍀", "\u0000\n", "A".repeat(6000), "العربية", "反问？", "e\u0301").random(rng)
-                val (type, payload) = when (rng.nextInt(6)) {
-                    0 -> "message.delta" to mapOf("text" to text)
-                    1 -> "approval.request" to mapOf("prompt_id" to "p", "description" to text, "choices" to listOf("deny"), "execution_generation" to index)
-                    2 -> "clarify.request" to mapOf("prompt_id" to "q", "question" to text, "execution_generation" to index)
-                    3 -> "message.complete" to mapOf("text" to text, "status" to "complete")
-                    4 -> "tool.start" to mapOf("name" to "phone_type", "args_text" to "隐藏输入", "tool_id" to "t")
-                    else -> "tool.progress" to mapOf("percent" to rng.nextInt(), "name" to "phone_type", "tool_id" to "t")
+                val patch = linkedMapOf<String, Any?>("busy" to true, "executionGeneration" to index.toLong())
+                var messageStart: Long? = null
+                var messageTail: List<Any?>? = null
+                when (rng.nextInt(6)) {
+                    0 -> {
+                        messageStart = 0L
+                        messageTail = listOf(assistant(text.ifEmpty { " " }, pending = true))
+                    }
+                    1 -> patch["prompts"] = listOf(
+                        approvalPrompt(
+                            "p",
+                            generation = index.toLong(),
+                            choices = listOf("deny"),
+                            description = text,
+                            session = "s",
+                        ),
+                    )
+                    2 -> patch["prompts"] = listOf(
+                        clarifyPrompt("q", generation = index.toLong(), question = text.ifBlank { "问题" }, session = "s"),
+                    )
+                    3 -> {
+                        patch["busy"] = false
+                        messageStart = 0L
+                        messageTail = listOf(assistant(text, pending = false))
+                    }
+                    4 -> {
+                        patch["toolProgress"] = mapOf("t" to mapOf("message" to "phone_type", "percent" to rng.nextInt(-10, 130)))
+                        messageStart = 0L
+                        messageTail = listOf(
+                            assistant(
+                                text,
+                                pending = true,
+                                extraParts = listOf(
+                                    mapOf("type" to "tool-call", "toolName" to "phone_type", "args" to "隐藏输入"),
+                                ),
+                            ),
+                        )
+                    }
+                    else -> patch["toolProgress"] = mapOf("t" to mapOf(
+                        "message" to "phone_type",
+                        "percent" to rng.nextInt(0, 101),
+                    ))
                 }
                 coordinator.reset()
-                for ((name, body) in listOf("message.start" to emptyMap<String, Any?>(), type to payload)) {
-                    val event = frame(mapOf("type" to name, "session_id" to "s", "execution_generation" to index, "payload" to body))
-                    coordinator.bridge(event.name, event.data.fields())
-                }
-                val n = renderer.build(checkNotNull(coordinator.card), pending, { _, _ -> pending }, pending)
+                coordinator.bridge(
+                    "desktop.changed",
+                    frameMap(
+                        mapOf("busy" to true, "executionGeneration" to index.toLong()),
+                        messageStart = 0L,
+                        messageTail = listOf(assistant("开始", pending = true)),
+                    ),
+                )
+                val next = LinkedHashMap(frameMap(patch, messageStart, messageTail))
+                next["version"] = 2L
+                next["baseVersion"] = 1L
+                coordinator.bridge("desktop.changed", next)
+                val n = renderer.build(checkNotNull(coordinator.card ?: coordinator.let {
+                    coordinator.reset()
+                    coordinator.bridge("desktop.changed", frameMap(patch, messageStart, messageTail))
+                    checkNotNull(coordinator.card)
+                }), pending, { _, _ -> pending }, pending)
                 val parcel = Parcel.obtain()
                 try {
                     n.writeToParcel(parcel, 0)
