@@ -44,7 +44,7 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
   Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
     final safe = params ?? const <String, Object?>{};
     calls.add(_FakeCall(method, safe));
-    if (method == 'gateway.request') {
+    if (method == 'desktop.request') {
       final gatewayMethod = safe['method'] as String? ?? '';
       final rawParams = safe['params'];
       final gatewayParams = rawParams is Map ? rawParams.cast<String, Object?>() : const <String, Object?>{};
@@ -52,12 +52,13 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
       if (handler != null) return handler(gatewayMethod, gatewayParams);
       return _defaultGateway(gatewayMethod, gatewayParams);
     }
+    if (method == 'desktop.answer') return true;
     return null;
   }
 
   List<Map<String, Object?>> gatewayParamsFor(String gatewayMethod) => [
     for (final call in calls)
-      if (call.method == 'gateway.request' && call.params['method'] == gatewayMethod) _innerParams(call),
+      if (call.method == 'desktop.request' && call.params['method'] == gatewayMethod) _innerParams(call),
   ];
 
   void emitEvent(Map<Object?, Object?> event) => _events.add(event);
@@ -157,7 +158,11 @@ Map<String, Object?> _snapshot({
   String approvalMode = 'smart',
   List<Object?> messages = const [],
   List<Object?> prompts = const [],
+  List<Object?> queue = const [],
   String? subscriptionId,
+  String epoch = 'epoch-1',
+  String profile = 'default',
+  int version = 1,
 }) => {
   'session_id': sessionId,
   'stored_session_id': storedSessionId,
@@ -166,8 +171,24 @@ Map<String, Object?> _snapshot({
   'subscription_id': ?subscriptionId,
   'running': running,
   'info': {'model': model, 'provider': provider, 'approval_mode': approvalMode, 'title': title},
-  'messages': messages,
-  'prompts': prompts,
+  'desktopState': {
+    'epoch': epoch,
+    'profile': profile,
+    'session_id': sessionId,
+    'stored_session_id': storedSessionId,
+    'version': version,
+    'state': {
+      'messages': messages,
+      'busy': running,
+      'model': model,
+      'provider': provider,
+      'revision': revision,
+      'executionGeneration': executionGeneration,
+      'title': title,
+      'prompts': prompts,
+      'queue': queue,
+    },
+  },
 };
 
 Future<void> _waitFor(bool Function() condition, {int attempts = 40}) async {
@@ -378,23 +399,56 @@ void main() {
           expect(params['session_id'], 'stored-1');
           return _snapshot(
             messages: [
-              {'role': 'user', 'text': '你好', 'timestamp': 1700000000},
-              {'role': 'assistant', 'text': '你好！', 'reasoning': '思考'},
               {
-                'role': 'tool',
-                'name': 'terminal',
-                'context': r'$ ls',
-                'tool_call_id': 't1',
-                'content': 'output',
-                'args': {'command': 'ls'},
+                'id': 'u1',
+                'role': 'user',
+                'parts': [
+                  {'type': 'text', 'text': '你好'},
+                ],
               },
-              {'role': 'system', 'text': '系统提示'},
-              {'role': 'assistant', 'text': '隐藏行', 'display_kind': 'hidden'},
+              {
+                'id': 'a1',
+                'role': 'assistant',
+                'parts': [
+                  {'type': 'text', 'text': '你好！'},
+                  {'type': 'reasoning', 'text': '思考'},
+                ],
+              },
+              {
+                'id': 'a2',
+                'role': 'assistant',
+                'parts': [
+                  {
+                    'type': 'tool-call',
+                    'toolName': 'terminal',
+                    'toolCallId': 't1',
+                    'args': {'command': 'ls'},
+                    'result': {'output': r'$ ls\noutput'},
+                    'completedAt': 10,
+                  },
+                ],
+              },
+              {
+                'id': 's1',
+                'role': 'system',
+                'parts': [
+                  {'type': 'text', 'text': '系统提示'},
+                ],
+              },
+              {
+                'id': 'h1',
+                'role': 'assistant',
+                'hidden': true,
+                'parts': [
+                  {'type': 'text', 'text': '隐藏行'},
+                ],
+              },
             ],
             prompts: [
               {
                 'kind': 'approval',
                 'prompt_id': 'p1',
+                'session_id': 'runtime-1',
                 'command': 'rm -rf /tmp/x',
                 'description': '删除临时文件',
                 'choices': ['once', 'deny'],
@@ -423,7 +477,7 @@ void main() {
       final tool = controller.messages[2];
       expect(tool.toolName, 'terminal');
       expect(tool.detail, isNotNull);
-      expect(tool.detail, contains('ls'));
+      expect(tool.detail, contains('output'));
       expect(controller.messages[3].text, '系统提示');
       expect(controller.messages.any((message) => message.text.contains('隐藏行')), isFalse);
 
@@ -465,8 +519,20 @@ void main() {
             executionGeneration: 1,
             title: '最近会话',
             messages: [
-              {'role': 'user', 'text': '恢复的问题', 'timestamp': 1700000000},
-              {'role': 'assistant', 'text': '恢复的回答'},
+              {
+                'id': 'u1',
+                'role': 'user',
+                'parts': [
+                  {'type': 'text', 'text': '恢复的问题'},
+                ],
+              },
+              {
+                'id': 'a1',
+                'role': 'assistant',
+                'parts': [
+                  {'type': 'text', 'text': '恢复的回答'},
+                ],
+              },
             ],
           );
         }
@@ -523,7 +589,13 @@ void main() {
               title: '旧会话',
               subscriptionId: 'sub-old',
               messages: [
-                {'role': 'user', 'text': '旧问题'},
+                {
+                  'id': 'u1',
+                  'role': 'user',
+                  'parts': [
+                    {'type': 'text', 'text': '旧问题'},
+                  ],
+                },
               ],
             );
           }
@@ -536,7 +608,13 @@ void main() {
             title: '新会话',
             subscriptionId: 'sub-new',
             messages: [
-              {'role': 'user', 'text': '新问题'},
+              {
+                'id': 'u1',
+                'role': 'user',
+                'parts': [
+                  {'type': 'text', 'text': '新问题'},
+                ],
+              },
             ],
           );
         }
@@ -561,20 +639,48 @@ void main() {
 
       client.emitEvent({
         'type': 'bridge',
-        'event': 'gateway.event',
+        'event': 'desktop.changed',
         'data': {
-          'type': 'message.delta',
+          'epoch': 'epoch-1',
+          'profile': 'default',
           'session_id': 'runtime-old',
-          'payload': {'text': '过期输出', 'session_id': 'runtime-old'},
+          'stored_session_id': 'stored-old',
+          'baseVersion': 1,
+          'version': 2,
+          'patch': <String, Object?>{},
+          'messageStart': 1,
+          'messageTail': [
+            {
+              'id': 'a-old',
+              'role': 'assistant',
+              'parts': [
+                {'type': 'text', 'text': '过期输出'},
+              ],
+            },
+          ],
         },
       });
       client.emitEvent({
         'type': 'bridge',
-        'event': 'gateway.event',
+        'event': 'desktop.changed',
         'data': {
-          'type': 'message.delta',
+          'epoch': 'epoch-1',
+          'profile': 'default',
           'session_id': 'runtime-new',
-          'payload': {'text': '新输出', 'session_id': 'runtime-new'},
+          'stored_session_id': 'stored-new',
+          'baseVersion': 1,
+          'version': 2,
+          'patch': <String, Object?>{},
+          'messageStart': 1,
+          'messageTail': [
+            {
+              'id': 'a-new',
+              'role': 'assistant',
+              'parts': [
+                {'type': 'text', 'text': '新输出'},
+              ],
+            },
+          ],
         },
       });
       await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -710,7 +816,7 @@ void main() {
 
       expect(renamed, isTrue);
       final historyMethods = client.calls
-          .where((call) => call.method == 'gateway.request')
+          .where((call) => call.method == 'desktop.request')
           .map((call) => call.params['method'])
           .where((method) => method == 'session.resume' || method == 'session.mutate' || method == 'session.detach')
           .toList();
@@ -790,27 +896,30 @@ void main() {
       expect(controller.sessionBusy, isFalse);
     });
 
-    test('resumeSession hydrates open_requests with bridge ids and batch clarify', () async {
+    test('resumeSession hydrates state prompts and answers batch clarify via desktop.answer', () async {
       await setUpController();
       client.onGateway = (method, params) async {
         if (method == 'session.resume') {
-          final snapshot = _snapshot(revision: 3, executionGeneration: 3, messages: const []);
-          snapshot['open_requests'] = [
-            {
-              'id': 'srq-approval',
-              'method': 'approval',
-              'params': {
-                'request_id': 'appr-1',
+          return _snapshot(
+            revision: 3,
+            executionGeneration: 3,
+            messages: const [],
+            prompts: [
+              {
+                'kind': 'approval',
+                'prompt_id': 'appr-1',
+                'requestId': 'srq-approval',
+                'session_id': 'runtime-1',
                 'command': 'rm -rf /tmp/x',
                 'description': '删除临时文件',
                 'choices': ['once', 'deny'],
                 'execution_generation': 3,
               },
-            },
-            {
-              'id': 'srq-clarify',
-              'method': 'clarify',
-              'params': {
+              {
+                'kind': 'clarify',
+                'prompt_id': 'srq-clarify',
+                'requestId': 'srq-clarify',
+                'session_id': 'runtime-1',
                 'execution_generation': 3,
                 'questions': [
                   {
@@ -821,9 +930,8 @@ void main() {
                   {'qid': 'q2', 'question': '是否继续'},
                 ],
               },
-            },
-          ];
-          return snapshot;
+            ],
+          );
         }
         return _defaultGateway(method, params);
       };
@@ -839,23 +947,21 @@ void main() {
 
       final clarify = controller.pendingPrompts.firstWhere((prompt) => prompt.kind == HermesPromptKind.clarify);
       expect(clarify.bridgeRequestId, 'srq-clarify');
-      expect(clarify.promptId, 'q1');
+      expect(clarify.promptId, 'srq-clarify');
       expect(clarify.clarifyQids, ['q1', 'q2']);
       expect(clarify.question, contains('选择分支'));
       expect(clarify.question, contains('是否继续'));
 
-      await controller.respondToPrompt(clarify, 'main');
+      await controller.respondToPrompt(clarify, 'main', answers: {'q1': 'main', 'q2': 'main'});
       await controller.respondToPrompt(approval, 'once');
-      final responses = client.calls.where((call) => call.method == 'gateway.respond').toList();
-      expect(responses, hasLength(2));
-      final clarifyResult =
-          (responses.firstWhere((call) => call.params['requestId'] == 'srq-clarify').params['result'] as Map)
-              .cast<String, Object?>();
-      expect(clarifyResult['answers'], {'q1': 'main', 'q2': 'main'});
-      final approvalResult =
-          (responses.firstWhere((call) => call.params['requestId'] == 'srq-approval').params['result'] as Map)
-              .cast<String, Object?>();
-      expect(approvalResult['choice'], 'once');
+      final answers = client.calls.where((call) => call.method == 'desktop.answer').toList();
+      expect(answers, hasLength(2));
+      final clarifyArgs = answers.firstWhere((call) => call.params['requestId'] == 'srq-clarify').params;
+      expect(clarifyArgs['answers'], {'q1': 'main', 'q2': 'main'});
+      expect(clarifyArgs['kind'], 'clarify');
+      final approvalArgs = answers.firstWhere((call) => call.params['requestId'] == 'srq-approval').params;
+      expect(approvalArgs['answer'], 'once');
+      expect(approvalArgs['kind'], 'approval');
     });
 
     test('loadSessions surfaces fielded invalid_params and validates query length', () async {
@@ -905,7 +1011,13 @@ void main() {
             storedSessionId: 'stored-stale',
             subscriptionId: 'sub-stale',
             messages: [
-              {'role': 'user', 'text': 'stale'},
+              {
+                'id': 'u1',
+                'role': 'user',
+                'parts': [
+                  {'type': 'text', 'text': 'stale'},
+                ],
+              },
             ],
           );
         }
@@ -930,7 +1042,7 @@ void main() {
       expect(controller.messages.any((message) => message.text == 'stale'), isFalse);
     });
 
-    test('reconnect reattaches the current stored session', () async {
+    test('reconnect relies on Node recovery and renders the initializing desktop.changed snapshot', () async {
       await setUpController();
       client.onGateway = (method, params) async {
         if (method == 'session.resume') {
@@ -942,7 +1054,13 @@ void main() {
             subscriptionId: 'sub-1',
             title: '当前会话',
             messages: [
-              {'role': 'user', 'text': '断线前'},
+              {
+                'id': 'u1',
+                'role': 'user',
+                'parts': [
+                  {'type': 'text', 'text': '断线前'},
+                ],
+              },
             ],
           );
         }
@@ -957,38 +1075,56 @@ void main() {
       });
       await Future<void>.delayed(const Duration(milliseconds: 10));
       expect(controller.status.connection, 'disconnected');
-
-      var resumes = 0;
       client.calls.clear();
-      client.onGateway = (method, params) async {
-        if (method == 'session.resume') {
-          resumes++;
-          expect(params['session_id'], 'stored-1');
-          return _snapshot(
-            sessionId: 'runtime-2',
-            storedSessionId: 'stored-1',
-            revision: 2,
-            executionGeneration: 1,
-            subscriptionId: 'sub-2',
-            title: '当前会话',
-            messages: [
-              {'role': 'user', 'text': '断线前'},
-              {'role': 'assistant', 'text': '重连后恢复'},
-            ],
-          );
-        }
-        if (method == 'session.list') {
-          return {'sessions': <Object?>[], 'scope': params['scope'] == 'live' ? 'live' : 'stored', 'next_cursor': null};
-        }
-        return _defaultGateway(method, params);
-      };
+
       client.emitEvent({
         'type': 'status',
         'status': {'phase': 'running', 'connection': 'connected', 'canonical': true},
       });
-      await _waitFor(() => controller.sessionId == 'runtime-2');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(client.gatewayParamsFor('session.resume'), isEmpty);
 
-      expect(resumes, 1);
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-2',
+          'profile': 'default',
+          'session_id': 'runtime-1',
+          'stored_session_id': 'stored-1',
+          'baseVersion': 0,
+          'version': 1,
+          'patch': {
+            'busy': false,
+            'model': 'deepseek-chat',
+            'provider': 'deepseek',
+            'revision': 2,
+            'executionGeneration': 1,
+            'title': '当前会话',
+            'prompts': <Object?>[],
+            'queue': <Object?>[],
+          },
+          'messageStart': 0,
+          'messageTail': [
+            {
+              'id': 'u1',
+              'role': 'user',
+              'parts': [
+                {'type': 'text', 'text': '断线前'},
+              ],
+            },
+            {
+              'id': 'a1',
+              'role': 'assistant',
+              'parts': [
+                {'type': 'text', 'text': '重连后恢复'},
+              ],
+            },
+          ],
+        },
+      });
+      await _waitFor(() => controller.messages.any((message) => message.text == '重连后恢复'));
+
       expect(controller.storedSessionId, 'stored-1');
       expect(controller.messages.map((message) => message.text), containsAll(['断线前', '重连后恢复']));
     });
@@ -1025,8 +1161,20 @@ void main() {
               title: '当前会话',
               subscriptionId: 'sub-cur',
               messages: [
-                {'role': 'user', 'text': '将被清除', 'timestamp': 1700000000},
-                {'role': 'assistant', 'text': '将被清除的回答'},
+                {
+                  'id': 'u1',
+                  'role': 'user',
+                  'parts': [
+                    {'type': 'text', 'text': '将被清除'},
+                  ],
+                },
+                {
+                  'id': 'a1',
+                  'role': 'assistant',
+                  'parts': [
+                    {'type': 'text', 'text': '将被清除的回答'},
+                  ],
+                },
               ],
               prompts: const [],
             );

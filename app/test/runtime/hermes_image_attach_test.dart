@@ -40,7 +40,7 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
   Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
     final safe = params ?? const <String, Object?>{};
     calls.add(_FakeCall(method, safe));
-    if (method == 'gateway.request') {
+    if (method == 'desktop.request') {
       final gatewayMethod = safe['method'] as String? ?? '';
       final gatewayParams = (safe['params'] as Map?)?.cast<String, Object?>() ?? const <String, Object?>{};
       final handler = onGateway;
@@ -52,7 +52,7 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
 
   List<Map<String, Object?>> gatewayParamsFor(String gatewayMethod) => [
     for (final call in calls)
-      if (call.method == 'gateway.request' && call.params['method'] == gatewayMethod)
+      if (call.method == 'desktop.request' && call.params['method'] == gatewayMethod)
         (call.params['params'] as Map).cast<String, Object?>(),
   ];
 

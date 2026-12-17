@@ -30,7 +30,7 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
   Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
     final safe = params ?? const <String, Object?>{};
     calls.add(_FakeCall(method, safe));
-    if (method != 'gateway.request') return null;
+    if (method != 'desktop.request') return null;
     final rpc = safe['method'] as String? ?? '';
     final rpcParams = (safe['params'] as Map?)?.cast<String, Object?>() ?? const <String, Object?>{};
     if (rpc == 'runtime.describe') return describeResult;
@@ -39,7 +39,7 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
 
   List<_FakeCall> rpcCalls(String method) => [
     for (final call in calls)
-      if (call.method == 'gateway.request' && call.params['method'] == method) call,
+      if (call.method == 'desktop.request' && call.params['method'] == method) call,
   ];
 
   Future<void> close() => _events.close();
