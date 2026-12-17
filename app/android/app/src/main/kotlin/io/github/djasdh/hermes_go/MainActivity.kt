@@ -2,7 +2,6 @@ package io.github.djasdh.hermes_go
 
 import android.content.Context
 import android.app.NotificationManager
-import android.app.role.RoleManager
 import android.provider.Settings
 import android.content.Intent
 import android.content.res.Configuration
@@ -271,12 +270,8 @@ class MainActivity : FlutterActivity() {
 
     /** 打开系统“默认数字助理”设置页；只提供入口，不自动设置默认项。 */
     private fun openAssistantSettings(): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val roles = getSystemService(RoleManager::class.java)
-            if (roles.isRoleAvailable(RoleManager.ROLE_ASSISTANT) && !roles.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
-                if (runCatching { startActivity(roles.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)) }.isSuccess) return true
-            }
-        }
+        // AOSP 的 ASSISTANT 角色 requestable=false，createRequestRoleIntent 会被
+        // RequestRoleActivity 直接取消；应打开系统的“数字助理应用”设置页。
         for (action in listOf(Settings.ACTION_VOICE_INPUT_SETTINGS, Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) {
             if (runCatching { startActivity(Intent(action)) }.isSuccess) return true
         }
