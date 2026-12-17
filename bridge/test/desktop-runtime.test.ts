@@ -161,3 +161,34 @@ test('冷恢复以持久行号比较 REST 和 WS，补页重叠只渲染一次',
   assert.deepEqual(final.state.messages.map((m: Row) => m.rowId), [1, 2, 3])
   assert.equal(final.state.historyTail.possiblyTruncated, false)
 })
+
+test('关闭进程前冲刷流式尾部：同一准入恢复续写，已结算的准入不复活', async t => {
+  const { gateway, h, request, state, emit, flush, connect } = await fixture(t)
+  let running = true
+  gateway.reply = ({ method }) => method === 'session.resume' ? {
+    ...base, running, pending: running ? [{ admission_id: 'a', input_id: 'input', status: 'started' }] : [],
+  } : undefined
+  await request('session.resume')
+  emit('message.start', { turn_id: 't' }, 1)
+  emit('message.delta', { turn_id: 't', segment: 0, offset: 0, text: '未完' }, 2)
+  await flush()
+  const first = (await state()).state
+  assert.equal(first.messages.at(-1).parts[0].text, '未完')
+  await h.call('disconnect')
+  await connect()
+  const restored = (await request('session.resume')).desktopState.state
+  assert.equal(restored.messages.at(-1)?.parts[0].text, '未完')
+  assert.equal(restored.streamId, restored.messages.at(-1).id)
+  assert.equal(restored.turnAdmissionId, 'a')
+  emit('message.delta', { turn_id: 't', segment: 0, offset: 2, text: '继续' }, 3)
+  await flush()
+  const continued = (await state()).state
+  assert.equal(continued.messages.length, 1)
+  assert.equal(continued.messages[0].parts[0].text, '未完继续')
+  await h.call('disconnect')
+  running = false
+  await connect()
+  const done = (await request('session.resume')).desktopState.state
+  assert.equal(done.busy, false)
+  assert.deepEqual(done.messages, [])
+})
