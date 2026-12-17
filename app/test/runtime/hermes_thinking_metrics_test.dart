@@ -351,4 +351,87 @@ void main() {
     expect(controller.turnRunning, isTrue);
     expect(controller.tokensPerSecond, isNull);
   });
+
+  test('assistant reasoning, tool calls and text render in timeline order', () async {
+    await setUpController();
+    runtime.onRequest = (method, params) async {
+      if (method == 'session.resume') {
+        return _snapshot(
+          messages: [
+            {
+              'id': 'u1',
+              'role': 'user',
+              'parts': [
+                {'type': 'text', 'text': '画齿轮'},
+              ],
+            },
+            {
+              'id': 'a1',
+              'role': 'assistant',
+              'parts': [
+                {'type': 'reasoning', 'text': '先写 SVG 再检查'},
+                {
+                  'type': 'tool-call',
+                  'toolName': 'terminal',
+                  'toolCallId': 'tc1',
+                  'args': {'command': 'ls'},
+                  'result': {'output': 'ok', 'exit_code': 0},
+                  'completedAt': 10,
+                },
+                {'type': 'text', 'text': '完成了'},
+              ],
+            },
+          ],
+        );
+      }
+      return _defaultRequest(method, params);
+    };
+
+    expect(await controller.resumeSession('stored-1'), isTrue);
+    final rendered = controller.messages;
+    expect(rendered.map((m) => m.role).toList(), [
+      HermesChatRole.user,
+      HermesChatRole.assistant,
+      HermesChatRole.tool,
+      HermesChatRole.assistant,
+    ]);
+    expect(rendered[1].reasoning, '先写 SVG 再检查');
+    expect(rendered[1].text, isEmpty);
+    expect(rendered[2].toolName, 'terminal');
+    expect(rendered[3].text, '完成了');
+    expect(rendered[3].reasoning, isEmpty);
+  });
+
+  test('assistant text before and after a tool call stays split around the tool', () async {
+    await setUpController();
+    runtime.onRequest = (method, params) async {
+      if (method == 'session.resume') {
+        return _snapshot(
+          messages: [
+            {
+              'id': 'a2',
+              'role': 'assistant',
+              'parts': [
+                {'type': 'text', 'text': '我先查一下。'},
+                {'type': 'tool-call', 'toolName': 'terminal', 'toolCallId': 'tc2', 'result': {'output': 'ok'}},
+                {'type': 'text', 'text': '查到了。'},
+              ],
+            },
+          ],
+        );
+      }
+      return _defaultRequest(method, params);
+    };
+
+    expect(await controller.resumeSession('stored-1'), isTrue);
+    final rendered = controller.messages;
+    expect(rendered.map((m) => m.role).toList(), [
+      HermesChatRole.assistant,
+      HermesChatRole.tool,
+      HermesChatRole.assistant,
+    ]);
+    expect(rendered[0].text, '我先查一下。');
+    expect(rendered[1].toolName, 'terminal');
+    expect(rendered[2].text, '查到了。');
+  });
 }

@@ -3073,28 +3073,56 @@ class HermesChatController extends ChangeNotifier {
       } else if (role == 'assistant') {
         final messageError = _text(message['error']);
         final interrupted = message['interrupted'] == true;
-        final reasoning = parts
-            .where((part) => _text(part['type']) == 'reasoning' && part['text'] is String)
-            .map((part) => part['text'] as String)
-            .join('\n\n')
-            .trim();
-        if (reasoning.isNotEmpty ||
-            text.isNotEmpty ||
-            interrupted ||
-            (pending && toolParts.isEmpty && messageError == null)) {
+        final pendingReasoning = <String>[];
+        final pendingText = <String>[];
+        var chunkIndex = 0;
+        var emitted = false;
+
+        void flushAssistant({bool finalChunk = false}) {
+          final reasoning = pendingReasoning.join('\n\n').trim();
+          final text = pendingText.join();
+          pendingReasoning.clear();
+          pendingText.clear();
+          if (text.isEmpty && reasoning.isEmpty) return;
+          final key = chunkIndex == 0 ? 'm:$messageId:assistant' : 'm:$messageId:assistant:$chunkIndex';
+          chunkIndex++;
+          rendered.add(
+            HermesChatMessage(
+              id: _stableId(_desktopMessageIds, key),
+              role: HermesChatRole.assistant,
+              text: text,
+              reasoning: reasoning,
+              interrupted: finalChunk && interrupted,
+            ),
+          );
+          emitted = true;
+        }
+
+        for (var i = 0; i < parts.length; i++) {
+          final part = parts[i];
+          final type = _text(part['type']);
+          if (type == 'reasoning') {
+            final value = part['text'];
+            if (value is String && value.isNotEmpty) pendingReasoning.add(value);
+          } else if (type == 'text') {
+            final value = part['text'];
+            if (value is String) pendingText.add(value);
+          } else if (type == 'tool-call') {
+            flushAssistant();
+            rendered.add(_renderToolPart(part, 'm:$messageId:tool:$i'));
+            emitted = true;
+          }
+        }
+        flushAssistant(finalChunk: true);
+        if (!emitted && (interrupted || (pending && messageError == null))) {
           rendered.add(
             HermesChatMessage(
               id: _stableId(_desktopMessageIds, 'm:$messageId:assistant'),
               role: HermesChatRole.assistant,
-              text: text,
-              reasoning: reasoning,
+              text: '',
               interrupted: interrupted,
             ),
           );
-        }
-        for (var i = 0; i < parts.length; i++) {
-          if (_text(parts[i]['type']) != 'tool-call') continue;
-          rendered.add(_renderToolPart(parts[i], 'm:$messageId:tool:$i'));
         }
         if (messageError != null) {
           rendered.add(
