@@ -60,7 +60,7 @@
 | `HERMES_REMOTE_PROMPT` | 可选，替换 `test_02` 中让模型调用 `phone_apps` 的提示。 |
 | `HERMES_REMOTE_RPC_TIMEOUT`、`HERMES_REMOTE_PROMPT_TIMEOUT` | 可选，RPC/等待模型回合的秒数（默认 45/180）。 |
 | `HERMES_BRIDGE_ENTRY`、`HERMES_NODE` | 可选，覆盖 Bridge 产物路径或 Node 可执行文件。 |
-| `HERMES_REMOTE_PHONE_FIXTURE=1` | 离线夹具模式：按现有公开接口设置 `HERMES_PHONE_BRIDGE_CONFIG` 与 `HERMES_DEVICE_COMMAND`，让客户端手机适配走本文件的假手机协议对端；**不能**证明真实手机回执。 |
+| `HERMES_REMOTE_PHONE_FIXTURE=1` | 离线夹具标记：测试会在本地 Node Bridge 进程设置 `HERMES_PHONE_BRIDGE_CONFIG` 与 `HERMES_DEVICE_COMMAND`，但手机工具在远端 Hermes Python 插件中读取这两个变量，测试进程无法代设；必须由远端进程自行指向本文件提供的假手机对端才生效。**不能**证明真实手机回执。 |
 
 ## 真机手动验收步骤
 
@@ -99,7 +99,7 @@ python3 -B -m unittest discover -s tooling -p 'test_remote_blackbox.py' -v
 
 ### 2. 离线夹具（手机协议对端）
 
-在远端已具备手机工具注入能力的环境，可设置 `HERMES_REMOTE_PHONE_FIXTURE=1` 运行全部用例，验证工具定义、调用转发、回执解析、开关配置、Live 和重连的完整测试逻辑；夹具通过现有 `HERMES_DEVICE_COMMAND`/`HERMES_PHONE_BRIDGE_CONFIG` 公共接口提供固定 `phone_apps` 回执。夹具回执固定含 `com.example.fixture`，真机模式会拒绝它，避免把离线夹具误报为真机验收。
+在远端已具备手机工具注入能力的环境，且远端 Hermes 进程以 `HERMES_DEVICE_COMMAND`（指向本文件的 `--fake-phone-host`）或 `HERMES_PHONE_BRIDGE_CONFIG`（指向可达的假桥）启动时，可设置 `HERMES_REMOTE_PHONE_FIXTURE=1` 运行全部用例，验证工具定义、调用转发、回执解析、开关配置、Live 和重连的完整测试逻辑。注意测试为本地 Node Bridge 设置的同名环境变量**不会**传给远端 Hermes，不能替代远端进程自己的配置；`--fake-phone-host` 与 `FakePhoneBridgeServer` 只提供协议对端，是否可达取决于远端环境。夹具回执固定含 `com.example.fixture`，真机模式会拒绝它，避免把离线夹具误报为真机验收。
 
 也可单独检查夹具宿主输出：
 

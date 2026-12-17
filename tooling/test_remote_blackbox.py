@@ -629,6 +629,11 @@ class RemoteBlackboxTests(unittest.TestCase):
 
         extra_env: dict[str, str] = {}
         if _flag("HERMES_REMOTE_PHONE_FIXTURE"):
+            # TODO(远端适配): 这两个变量由 Hermes Python 插件（tools/hermes_mcp）读取，
+            # 而远端 Hermes 是独立进程；下面的 extra_env 只进入本测试进程内的 Node
+            # Bridge，它承载的是 JSON Lines 协议、不加载手机插件，因此这里设置的值
+            # 不会让远端手机工具连到假桥。夹具只有在远端进程自行配置同名变量且能
+            # 访问下面的假桥时才生效，不能用本开关代替远端配置。
             self._fake_phone_bridge = FakePhoneBridgeServer()
             self.addCleanup(self._fake_phone_bridge.close)
             config = self.home / "phone-bridge.json"
