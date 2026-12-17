@@ -6,9 +6,9 @@ import 'package:hermes_go/runtime/hermes_gateway_contract.g.dart';
 
 void main() {
   test('generated catalog covers every method, server request and notification in upstream OpenRPC', () {
-    final spec = jsonDecode(
-      File('../tooling/contracts/hermes-gateway-v1.0.4.openrpc.json').readAsStringSync(),
-    ) as Map<String, Object?>;
+    final spec =
+        jsonDecode(File('../tooling/contracts/hermes-gateway-v1.0.4.openrpc.json').readAsStringSync())
+            as Map<String, Object?>;
 
     Set<String> namesOf(List<Object?> entries) => {
       for (final entry in entries)
@@ -29,14 +29,16 @@ void main() {
 
   test('every Gateway method referenced by the runtime API exists in the catalog', () {
     final source = File('lib/runtime/hermes_runtime_api.dart').readAsStringSync();
-    final referenced = RegExp(r"_gateway\.(?:call|callRaw)\('([a-z0-9_.]+)'")
-        .allMatches(source)
-        .map((match) => match.group(1)!)
-        .toSet();
+    final referenced = RegExp(
+      r"_gateway\.(?:call|callRaw)\('([a-z0-9_.]+)'",
+    ).allMatches(source).map((match) => match.group(1)!).toSet();
     expect(referenced.length, greaterThan(100));
+    const desktopAdapterMethods = {'session.model', 'session.sidebar'};
     for (final name in referenced) {
-      final known = HermesGatewayContract.methods.containsKey(name) ||
-          HermesGatewayContract.canonicalMethods.containsKey(name);
+      final known =
+          HermesGatewayContract.methods.containsKey(name) ||
+          HermesGatewayContract.canonicalMethods.containsKey(name) ||
+          desktopAdapterMethods.contains(name);
       expect(known, isTrue, reason: 'api facade references unknown method $name');
     }
   });

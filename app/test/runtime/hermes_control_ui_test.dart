@@ -73,14 +73,15 @@ Future<Map<Object?, Object?>> _defaultGateway(String method, Map<String, Object?
         'execution_generation': 0,
         'info': {'model': 'deepseek/deepseek-chat', 'provider': 'auto', 'approval_mode': 'smart', 'yolo': false},
       };
-    case 'session.mutate':
+    case 'session.model':
+      final payload = (params['payload'] as Map?)?.cast<String, Object?>() ?? const <String, Object?>{};
       return {
         'session_id': 's1',
         'revision': 1,
         'execution_generation': 1,
-        'operation': params['operation'],
-        'model': 'deepseek-flash',
-        'provider': 'deepseek',
+        'status': 'ok',
+        'model': payload['model'],
+        'provider': payload['provider'],
       };
     case 'profiles.list':
       return {
@@ -218,22 +219,48 @@ void main() {
       await client.close();
     });
 
-    test('selectModel uses session.mutate and persists default via profiles.configure', () async {
+    test('selectModel uses session.model and persists default via profiles.configure', () async {
       await setUpController();
       final ok = await controller.selectModel('deepseek-flash', 'deepseek', makeDefault: true);
       expect(ok, isTrue);
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 0,
+          'version': 1,
+          'patch': {
+            'busy': false,
+            'model': 'deepseek-flash',
+            'provider': 'deepseek',
+            'revision': 1,
+            'executionGeneration': 1,
+            'title': '',
+            'prompts': <Object?>[],
+            'queue': <Object?>[],
+          },
+          'messageStart': 0,
+          'messageTail': <Object?>[],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
       expect(controller.currentModel, 'deepseek-flash');
       expect(controller.currentProvider, 'deepseek');
 
-      final mutate = client.calls.firstWhere(
-        (call) => call.method == 'desktop.request' && call.params['method'] == 'session.mutate',
+      final modelCall = client.calls.firstWhere(
+        (call) => call.method == 'desktop.request' && call.params['method'] == 'session.model',
       );
-      final params = (mutate.params['params'] as Map).cast<String, Object?>();
-      expect(params['operation'], 'model');
-      expect(params['expected_revision'], 0);
-      expect(params['expected_generation'], 0);
+      final params = (modelCall.params['params'] as Map).cast<String, Object?>();
+      expect(params['session_id'], 's1');
+      expect(params.containsKey('expected_revision'), isFalse);
+      expect(params.containsKey('expected_generation'), isFalse);
       expect((params['payload'] as Map)['model'], 'deepseek-flash');
       expect((params['payload'] as Map)['provider'], 'deepseek');
+      expect(client.calls.where((call) => call.params['method'] == 'session.mutate'), isEmpty);
 
       final configure = client.calls.lastWhere(
         (call) => call.method == 'desktop.request' && call.params['method'] == 'profiles.configure',
@@ -326,9 +353,10 @@ void main() {
       final approval = controller.pendingPrompts.firstWhere((prompt) => prompt.promptId == 'req-1');
 
       await controller.respondToPrompt(approval, 'session');
-      expect(controller.pendingPrompts.length, 1);
-      expect(controller.pendingPrompts.single.promptId, 'q-1');
+      expect(controller.pendingPrompts.length, 2);
       final respond = client.calls.lastWhere((call) => call.method == 'desktop.answer');
+      expect(respond.params['epoch'], 'epoch-1');
+      expect(respond.params['profile'], 'default');
       expect(respond.params['prompt_id'], 'req-1');
       expect(respond.params['execution_generation'], 0);
       expect(respond.params['kind'], 'approval');
@@ -344,6 +372,34 @@ void main() {
           'stored_session_id': 's1',
           'baseVersion': 1,
           'version': 2,
+          'patch': {
+            'prompts': [
+              {
+                'kind': 'clarify',
+                'prompt_id': 'q-1',
+                'session_id': 's1',
+                'execution_generation': 0,
+                'question': 'Which branch?',
+                'choices': ['main', 'dev'],
+              },
+            ],
+          },
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      expect(controller.pendingPrompts.length, 1);
+      expect(controller.pendingPrompts.single.promptId, 'q-1');
+
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 2,
+          'version': 3,
           'patch': {'prompts': <Object?>[]},
         },
       });
@@ -472,6 +528,39 @@ void main() {
       await setUpController();
       await controller.send('hello');
       expect(controller.sessionId, 's1');
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 0,
+          'version': 1,
+          'patch': {
+            'busy': true,
+            'model': 'm0',
+            'provider': 'auto',
+            'revision': 1,
+            'executionGeneration': 1,
+            'title': '',
+            'prompts': <Object?>[],
+            'queue': <Object?>[],
+          },
+          'messageStart': 0,
+          'messageTail': [
+            {
+              'id': 'u1',
+              'role': 'user',
+              'parts': [
+                {'type': 'text', 'text': 'hello'},
+              ],
+            },
+          ],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
       expect(controller.messages.length, 1);
       client.calls.clear();
 

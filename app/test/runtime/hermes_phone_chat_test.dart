@@ -19,7 +19,12 @@ class _Gateway extends HermesRuntimeClient {
     final safe = params ?? const <String, Object?>{};
     if (method == 'desktop.answer') {
       sent = safe;
-      return response.future;
+      final ok = await response.future;
+      if (ok && safe['prompt_id'] is String) {
+        _prompts = _prompts.where((raw) => raw is! Map || raw['prompt_id'] != safe['prompt_id']).toList();
+        _emitChanged(patch: {'prompts': _prompts});
+      }
+      return ok;
     }
     if (method != 'desktop.request') return null;
     return switch (safe['method']) {
@@ -44,7 +49,21 @@ class _Gateway extends HermesRuntimeClient {
           },
         },
       },
-      'prompt.submit' => {'execution_generation': 4},
+      'prompt.submit' => () {
+        _emitChanged(
+          patch: {'busy': true, 'executionGeneration': 4, 'queue': <Object?>[]},
+          messages: [
+            {
+              'id': 'user-1',
+              'role': 'user',
+              'parts': [
+                {'type': 'text', 'text': safe['params'] is Map ? ((safe['params'] as Map)['text'] ?? '') : ''},
+              ],
+            },
+          ],
+        );
+        return {'execution_generation': 4};
+      }(),
       'session.interrupt' when stale => throw const HermesRuntimeException('stale_generation', '已过期'),
       'session.interrupt' => {'execution_generation': 4},
       _ => throw StateError('意外的请求'),
@@ -205,6 +224,8 @@ void main() {
     gateway.prompt('other', 'p2');
     expect(chat.pendingPrompt!.choices, ['deny']);
     final done = chat.respondPrompt('deny');
+    expect(gateway.sent!['epoch'], 'epoch-1');
+    expect(gateway.sent!['profile'], 'default');
     expect(gateway.sent!['prompt_id'], 'p1');
     expect(gateway.sent!['execution_generation'], 4);
     gateway.prompt('chat', 'p3');

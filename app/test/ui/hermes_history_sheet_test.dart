@@ -62,6 +62,8 @@ class _FakeRuntimeClient extends HermesRuntimeClient {
       if (call.method == 'desktop.request' && call.params['method'] == gatewayMethod) _innerParams(call),
   ];
 
+  void emitEvent(Map<Object?, Object?> event) => _events.add(event);
+
   Future<void> close() => _events.close();
 }
 
@@ -285,6 +287,10 @@ class _HistoryGateway {
         };
       case 'session.title':
         return {'title': params['title'] ?? '', 'session_key': params['session_id'] ?? ''};
+      case 'session.sidebar':
+        return {'session_id': params['session_id'] ?? '', 'pinned': params['pinned'] == true};
+      case 'session.delete':
+        return {'session_id': params['session_id'] ?? '', 'deleted': true};
       case 'session.detach':
         return {'ok': true};
       case 'session.most_recent':
@@ -480,13 +486,10 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, '删除'));
     await tester.pumpAndSettle();
 
-    final mutate = client.gatewayParamsFor('session.mutate');
-    expect(mutate, hasLength(1));
-    expect(mutate.single['session_id'], 'stored-2');
-    expect(mutate.single['operation'], 'delete');
-    expect(mutate.single['expected_revision'], 4);
-    expect(mutate.single['expected_generation'], 1);
-    expect(mutate.single['payload'], equals(<String, Object?>{}));
+    final delete = client.gatewayParamsFor('session.delete');
+    expect(delete, hasLength(1));
+    expect(delete.single, {'session_id': 'runtime-2'});
+    expect(client.gatewayParamsFor('session.mutate'), isEmpty);
     expect(controller.sessions.map((session) => session.id), ['stored-1']);
     expect(find.text('历史会话 B'), findsNothing);
   });
@@ -523,6 +526,31 @@ void main() {
     final titleCalls = client.gatewayParamsFor('session.title');
     expect(titleCalls, hasLength(1), reason: '$titleCalls');
     expect(titleCalls.single, {'session_id': 'runtime-new', 'title': '草稿标题'});
+    client.emitEvent({
+      'type': 'bridge',
+      'event': 'desktop.changed',
+      'data': {
+        'epoch': 'epoch-1',
+        'profile': 'default',
+        'session_id': 'runtime-new',
+        'stored_session_id': 'stored-new',
+        'baseVersion': 0,
+        'version': 1,
+        'patch': {
+          'busy': false,
+          'model': 'deepseek-chat',
+          'provider': 'deepseek',
+          'revision': 1,
+          'executionGeneration': 0,
+          'title': '草稿标题',
+          'prompts': <Object?>[],
+          'queue': <Object?>[],
+        },
+        'messageStart': 0,
+        'messageTail': <Object?>[],
+      },
+    });
+    await tester.pumpAndSettle();
     expect(controller.hasProvisionalSession, isFalse);
     expect(controller.sessionTitle, '草稿标题');
     expect(controller.sessions.firstWhere((row) => row.id == 'stored-new').title, '草稿标题');
@@ -552,11 +580,9 @@ void main() {
     await tester.tap(pinItem);
     await tester.pumpAndSettle();
 
-    final mutate = client.gatewayParamsFor('session.mutate').single;
-    expect(mutate['session_id'], 'stored-2');
-    expect(mutate['operation'], 'sidebar');
-    expect(mutate['payload'], equals({'pinned': true}));
-    expect(mutate.containsKey('expected_generation'), isFalse);
+    final sidebar = client.gatewayParamsFor('session.sidebar').single;
+    expect(sidebar, {'session_id': 'runtime-2', 'pinned': true});
+    expect(client.gatewayParamsFor('session.mutate'), isEmpty);
     final row = controller.sessions.firstWhere((item) => item.id == 'stored-2');
     expect(row.pinned, isTrue);
     expect(controller.sessions.first.pinned, isTrue);

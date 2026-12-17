@@ -634,8 +634,8 @@ void main() {
 
       final detach = client.gatewayParamsFor('session.detach').single;
       expect(detach['session_id'], 'runtime-old');
-      expect(detach['subscription_id'], 'sub-old');
       expect(detach['end_reason'], 'tui_close');
+      expect(detach.containsKey('subscription_id'), isFalse);
 
       client.emitEvent({
         'type': 'bridge',
@@ -717,6 +717,20 @@ void main() {
       client.calls.clear();
 
       final renamed = await controller.renameSession('stored-1', '新标题');
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 'runtime-1',
+          'stored_session_id': 'stored-1',
+          'baseVersion': 1,
+          'version': 2,
+          'patch': {'title': '新标题'},
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
 
       expect(renamed, isTrue);
       final requests = client.gatewayParamsFor('session.title');
@@ -727,7 +741,7 @@ void main() {
       expect(controller.sessions.single.title, '新标题');
     });
 
-    test('renameSession falls back to session.mutate rename when session.title is unsupported', () async {
+    test('renameSession surfaces session.title failure without a session.mutate fallback', () async {
       await setUpController();
       client.onGateway = (method, params) async {
         if (method == 'session.list') {
@@ -746,15 +760,6 @@ void main() {
             'rpcData': {'reason': 'method_not_found'},
           });
         }
-        if (method == 'session.mutate') {
-          return {
-            'session_id': 'runtime-1',
-            'revision': 8,
-            'execution_generation': 3,
-            'operation': 'rename',
-            'title': '新标题',
-          };
-        }
         return _defaultGateway(method, params);
       };
 
@@ -762,18 +767,13 @@ void main() {
       expect(await controller.resumeSession('stored-1'), isTrue);
       client.calls.clear();
 
-      expect(await controller.renameSession('stored-1', '新标题'), isTrue);
+      expect(await controller.renameSession('stored-1', '新标题'), isFalse);
       expect(client.gatewayParamsFor('session.title'), hasLength(1));
-      final mutate = client.gatewayParamsFor('session.mutate').single;
-      expect(mutate['session_id'], 'runtime-1');
-      expect(mutate['operation'], 'rename');
-      expect(mutate['expected_revision'], 7);
-      expect(mutate.containsKey('expected_generation'), isFalse);
-      expect(mutate['payload'], equals({'title': '新标题'}));
-      expect(controller.sessionTitle, '新标题');
+      expect(client.gatewayParamsFor('session.mutate'), isEmpty);
+      expect(controller.sessionActionError, isNotNull);
     });
 
-    test('renameSession attaches, mutates and detaches for non-current stored session', () async {
+    test('renameSession attaches with a temporary consumer, uses session.title and detaches', () async {
       await setUpController();
       client.onGateway = (method, params) async {
         if (method == 'session.list') {
@@ -796,14 +796,10 @@ void main() {
             prompts: const [],
           );
         }
-        if (method == 'session.mutate') {
-          return {
-            'session_id': 'stored-2',
-            'revision': 3,
-            'execution_generation': 1,
-            'operation': 'rename',
-            'title': '新标题',
-          };
+        if (method == 'session.title') {
+          expect(params['session_id'], 'runtime-2');
+          expect(params['title'], '新标题');
+          return {'session_id': 'runtime-2', 'title': '新标题'};
         }
         if (method == 'session.detach') return {'ok': true};
         return _defaultGateway(method, params);
@@ -818,29 +814,25 @@ void main() {
       final historyMethods = client.calls
           .where((call) => call.method == 'desktop.request')
           .map((call) => call.params['method'])
-          .where((method) => method == 'session.resume' || method == 'session.mutate' || method == 'session.detach')
+          .where((method) => method == 'session.resume' || method == 'session.title' || method == 'session.detach')
           .toList();
-      expect(historyMethods, ['session.resume', 'session.mutate', 'session.detach']);
+      expect(historyMethods, ['session.resume', 'session.title', 'session.detach']);
+      expect(client.gatewayParamsFor('session.mutate'), isEmpty);
 
-      final mutate = client.gatewayParamsFor('session.mutate').single;
-      expect(mutate['session_id'], 'stored-2');
-      expect(mutate['request_id'], isA<String>());
-      expect((mutate['request_id'] as String).isNotEmpty, isTrue);
-      expect(mutate['expected_revision'], 2);
-      expect(mutate.containsKey('expected_generation'), isFalse);
-      expect(mutate['operation'], 'rename');
-      expect(mutate['payload'], equals({'title': '新标题'}));
+      final title = client.gatewayParamsFor('session.title').single;
+      expect(title['session_id'], 'runtime-2');
+      expect(title['title'], '新标题');
 
       final detach = client.gatewayParamsFor('session.detach').single;
       expect(detach['session_id'], 'runtime-2');
-      expect(detach['subscription_id'], 'sub-2');
+      expect(detach.containsKey('subscription_id'), isFalse);
 
       expect(controller.sessions.single.title, '新标题');
       expect(controller.sessionId, isNull);
       expect(controller.storedSessionId, isNull);
     });
 
-    test('deleteSession uses canonical delete mutation and removes row', () async {
+    test('deleteSession uses session.delete on the resumed runtime id and removes row', () async {
       await setUpController();
       client.onGateway = (method, params) async {
         if (method == 'session.list') {
@@ -863,14 +855,9 @@ void main() {
             prompts: const [],
           );
         }
-        if (method == 'session.mutate') {
-          return {
-            'session_id': 'stored-3',
-            'revision': 6,
-            'execution_generation': 2,
-            'operation': 'delete',
-            'deleted': true,
-          };
+        if (method == 'session.delete') {
+          expect(params['session_id'], 'runtime-3');
+          return {'session_id': 'runtime-3', 'deleted': true};
         }
         if (method == 'session.detach') return {'ok': true};
         return _defaultGateway(method, params);
@@ -883,14 +870,9 @@ void main() {
       final deleted = await controller.deleteSession('stored-3');
 
       expect(deleted, isTrue);
-      final params = client.gatewayParamsFor('session.mutate').single;
-      expect(params['session_id'], 'stored-3');
-      expect(params['request_id'], isA<String>());
-      expect((params['request_id'] as String).isNotEmpty, isTrue);
-      expect(params['expected_revision'], 5);
-      expect(params['expected_generation'], 2);
-      expect(params['operation'], 'delete');
-      expect(params['payload'], equals(<String, Object?>{}));
+      final params = client.gatewayParamsFor('session.delete').single;
+      expect(params, {'session_id': 'runtime-3'});
+      expect(client.gatewayParamsFor('session.mutate'), isEmpty);
       expect(controller.sessions.map((session) => session.id).toList(), ['stored-keep']);
       expect(controller.sessionActionError, isNull);
       expect(controller.sessionBusy, isFalse);
@@ -986,16 +968,65 @@ void main() {
       expect(client.gatewayParamsFor('session.list'), isEmpty);
     });
 
-    test('resumeSession is blocked while a turn is running', () async {
+    test('switching sessions while a turn is running does not cancel or interrupt it', () async {
       await setUpController();
       await controller.send('hello');
+      client.emitEvent({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': 's1',
+          'stored_session_id': 's1',
+          'baseVersion': 0,
+          'version': 1,
+          'patch': {
+            'busy': true,
+            'model': 'm0',
+            'provider': 'auto',
+            'revision': 1,
+            'executionGeneration': 1,
+            'title': '',
+            'prompts': <Object?>[],
+            'queue': [
+              {'id': 'adm-1', 'text': '排队', 'serverStatus': 'queued'},
+            ],
+          },
+          'messageStart': 0,
+          'messageTail': <Object?>[],
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 5));
       expect(controller.turnRunning, isTrue);
+      client.onGateway = (method, params) async {
+        if (method == 'session.resume') {
+          return _snapshot(
+            sessionId: 'runtime-2',
+            storedSessionId: 'stored-2',
+            revision: 2,
+            executionGeneration: 1,
+            title: '另一个会话',
+            messages: [
+              {
+                'id': 'u2',
+                'role': 'user',
+                'parts': [
+                  {'type': 'text', 'text': '另一个'},
+                ],
+              },
+            ],
+          );
+        }
+        return _defaultGateway(method, params);
+      };
       client.calls.clear();
 
       final ok = await controller.resumeSession('stored-2');
-      expect(ok, isFalse);
-      expect(controller.sessionActionError, isNotNull);
-      expect(client.gatewayParamsFor('session.resume'), isEmpty);
+      expect(ok, isTrue);
+      expect(client.gatewayParamsFor('session.resume').single['session_id'], 'stored-2');
+      expect(client.gatewayParamsFor('prompt.cancel'), isEmpty);
+      expect(client.gatewayParamsFor('session.interrupt'), isEmpty);
     });
 
     test('stale resume response releases its viewer attachment', () async {
@@ -1037,7 +1068,7 @@ void main() {
       final detach = client.gatewayParamsFor('session.detach');
       expect(detach, hasLength(1));
       expect(detach.single['session_id'], 'runtime-stale');
-      expect(detach.single['subscription_id'], 'sub-stale');
+      expect(detach.single.containsKey('subscription_id'), isFalse);
       expect(controller.sessionId, isNull);
       expect(controller.messages.any((message) => message.text == 'stale'), isFalse);
     });
@@ -1181,20 +1212,14 @@ void main() {
           }
           return _defaultGateway(method, params);
         }
-        if (method == 'session.mutate') {
-          if (params['session_id'] == 'stored-fail') {
+        if (method == 'session.delete') {
+          if (params['session_id'] == 'runtime-fail') {
             throw const HermesRuntimeException('GATEWAY_RPC_ERROR', 'session busy', {
               'rpcCode': 4009,
               'rpcData': {'reason': 'session_busy'},
             });
           }
-          return {
-            'session_id': 'stored-current',
-            'revision': 5,
-            'execution_generation': 1,
-            'operation': 'delete',
-            'deleted': true,
-          };
+          return {'session_id': params['session_id'], 'deleted': true};
         }
         if (method == 'session.detach') return {'ok': true};
         return _defaultGateway(method, params);
@@ -1210,7 +1235,6 @@ void main() {
       expect(controller.sessions.map((session) => session.id).toList(), ['stored-fail', 'stored-current']);
       final detach = client.gatewayParamsFor('session.detach').single;
       expect(detach['session_id'], 'runtime-fail');
-      expect(detach['subscription_id'], 'sub-fail');
       expect(controller.sessionId, isNull);
 
       final resumed = await controller.resumeSession('stored-current');
@@ -1222,12 +1246,9 @@ void main() {
 
       final deleted = await controller.deleteSession('stored-current');
       expect(deleted, isTrue);
-      final mutate = client.gatewayParamsFor('session.mutate').single;
-      expect(mutate['session_id'], 'stored-current');
-      expect(mutate['expected_revision'], 4);
-      expect(mutate['expected_generation'], 1);
-      expect(mutate['operation'], 'delete');
-      expect(mutate['payload'], equals(<String, Object?>{}));
+      final params = client.gatewayParamsFor('session.delete').single;
+      expect(params, {'session_id': 'runtime-cur'});
+      expect(client.gatewayParamsFor('session.mutate'), isEmpty);
       expect(controller.sessionId, isNull);
       expect(controller.storedSessionId, isNull);
       expect(controller.messages.any((message) => message.text == '将被清除'), isFalse);

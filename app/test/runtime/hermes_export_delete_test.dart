@@ -234,7 +234,7 @@ void main() {
         'format': 'md',
         'redact': true,
       });
-      expect(client.gatewayParamsFor('session.detach').single['subscription_id'], 'sub-2');
+      expect(client.gatewayParamsFor('session.detach').single, {'session_id': 'runtime-2'});
     });
 
     test('export failure and draft/legacy cases surface an error and return null', () async {
@@ -257,13 +257,16 @@ void main() {
           };
         }
         if (method == 'session.resume') {
+          return _snapshot();
+        }
+        if (method == 'session.delete') {
           if (deleting) {
             throw const HermesRuntimeException('GATEWAY_RPC_ERROR', 'not found', {
               'rpcCode': 4001,
               'rpcData': {'reason': 'not_found'},
             });
           }
-          return _snapshot();
+          return {'deleted': true};
         }
         return _defaultGateway(method, params);
       };
