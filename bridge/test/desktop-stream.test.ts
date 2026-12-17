@@ -411,6 +411,33 @@ test('restore 使用 last_sequence 水位并恢复活跃 generation；迟到或�
   )
 })
 
+test('旧快照无 replay_epoch 时不阻挡新 epoch 的快照与增量', () => {
+  const stream = new DesktopStream()
+  // 旧后端快照带 last_sequence 但没有 replay_epoch，是 restore 显式支持的形态。
+  assert.equal(
+    stream.restore({ session_id: 'legacy', revision: 5, execution_generation: 1, last_sequence: 10 }, 'p'),
+    true,
+  )
+  // 新 replay_epoch 的 seq 从 0 重新计数：较新的快照不能被旧水位误判为过期。
+  assert.equal(
+    stream.restore(
+      { session_id: 'legacy', replay_epoch: 'epoch-new', revision: 6, execution_generation: 2, last_sequence: 0 },
+      'p',
+    ),
+    true,
+  )
+
+  const events = new DesktopStream()
+  events.restore({ session_id: 'legacy', revision: 5, execution_generation: 1, last_sequence: 10 }, 'p')
+  const delta = (seq: number, text: string) => ({
+    session_id: 'legacy', replay_epoch: 'epoch-new', seq, type: 'message.delta',
+    payload: { text, segment: 0, offset: 0, turn_id: 'turn-new' },
+  })
+  assert.ok(events.accept(delta(1, 'first'), 'p'), '新 epoch 的首帧不能被旧水位丢弃')
+  assert.equal(events.accept(delta(1, 'first'), 'p'), null, '重复帧仍需去重')
+  assert.ok(events.accept(delta(2, 'second'), 'p'))
+})
+
 test('restore 兼容缺可选字段的快照，并恢复最新 generation 的活跃流', () => {
   const compatible = new DesktopStream()
   assert.equal(

@@ -24,9 +24,14 @@ function trimRetired(set: Set<string>): void {
   if (set.size > 32) set.delete(set.values().next().value!)
 }
 
+/** 只有同一 replay_epoch 才能比较 seq；首次出现带 epoch 的帧时要重置水位。 */
+function comparableSequence(state: SessionState, epoch?: string): boolean {
+  return epoch === undefined || epoch === state.epoch
+}
+
 function staleSequence(state: SessionState, epoch?: string, seq?: number): boolean {
   if (epoch && state.retired.has(epoch)) return true
-  return seq !== undefined && (!epoch || !state.epoch || state.epoch === epoch) && seq < (state.watermark ?? -1)
+  return seq !== undefined && comparableSequence(state, epoch) && seq < (state.watermark ?? -1)
 }
 
 function advance(state: SessionState, epoch?: string, seq?: number): void {
@@ -64,7 +69,7 @@ export class DesktopStream {
     const epoch = text(event.replay_epoch)
     const seq = integer(event.seq)
     if (staleSequence(state, epoch, seq) || (seq !== undefined && seq === state.watermark &&
-      (!epoch || !state.epoch || state.epoch === epoch))) return null
+      comparableSequence(state, epoch))) return null
 
     // 拒绝旧执行者的帧之后才更新水位，防止迟到的终态抢占当前回合。
     const previous = this.authorities.get(key)
