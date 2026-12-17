@@ -121,6 +121,53 @@ class LiveBinding extends ChangeNotifier with WidgetsBindingObserver {
     return failure.toString();
   }
 
+  static const _settingKeys = ['provider', 'baseUrl', 'model', 'voice'];
+
+  Map<String, dynamic> _parseSettings(Object? raw) {
+    if (raw is! Map) throw StateError('Live 设置响应无效');
+    final map = <String, dynamic>{
+      'provider': 'gateway',
+      'baseUrl': 'https://api.openai.com/v1',
+      'model': 'gpt-realtime',
+      'voice': 'marin',
+    };
+    for (final key in _settingKeys) {
+      final value = raw[key];
+      if (value is String) map[key] = value;
+    }
+    map['hasApiKey'] = raw['hasApiKey'] == true;
+    return map;
+  }
+
+  Future<Map<String, dynamic>> loadSettings() async {
+    try {
+      return _parseSettings(await _client.bridgeCall('desktop.live.settings.get', const {}));
+    } on Object catch (failure) {
+      throw StateError(_describe(failure));
+    }
+  }
+
+  /// 仅传递用户实际编辑的字段；空白 apiKey 不发送，避免覆盖已保存密钥。
+  Future<Map<String, dynamic>> saveSettings(Map<String, dynamic> settings) async {
+    final params = <String, Object?>{};
+    for (final key in _settingKeys) {
+      final value = settings[key];
+      if (value is String) params[key] = value;
+    }
+    final apiKey = settings['apiKey'];
+    if (apiKey is String) {
+      // 页面仅在填写新密钥或明确清除时携带该字段；空串表示清除。
+      params['apiKey'] = apiKey.trim();
+    } else if (settings['clearApiKey'] == true) {
+      params['apiKey'] = '';
+    }
+    try {
+      return _parseSettings(await _client.bridgeCall('desktop.live.settings.set', params));
+    } on Object catch (failure) {
+      throw StateError(_describe(failure));
+    }
+  }
+
   Future<void> start() => _run('desktop.live.start');
   Future<void> toggleMute() => _run('desktop.live.mute');
   Future<void> stopTurn() => _run('desktop.live.stopTurn');

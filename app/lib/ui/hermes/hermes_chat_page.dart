@@ -14,6 +14,7 @@ import '../../runtime/hermes_runtime_client.dart';
 import '../../state/appearance_state.dart';
 import '../assistant/live_binding.dart';
 import '../assistant/live_controls.dart';
+import '../assistant/live_settings_page.dart';
 import '../phone/phone_panel.dart';
 import '../theme/theme.dart';
 import 'hermes_command_sheet.dart';
@@ -106,7 +107,8 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     relay.value = null;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      final busy = _controller.commandRunning || _controller.turnRunning || _controller.sessionBusy || _controller.starting;
+      final busy =
+          _controller.commandRunning || _controller.turnRunning || _controller.sessionBusy || _controller.starting;
       _composer.text = text;
       _composer.selection = TextSelection.collapsed(offset: text.length);
       if (busy) {
@@ -360,16 +362,12 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
   }
 
   void _openPhonePanel() {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const _PhonePanelPage()),
-    );
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const _PhonePanelPage()));
   }
 
   void _openLive() {
     _composerFocus.unfocus();
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => _LivePage(live: widget.live)),
-    );
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => _LivePage(live: widget.live)));
   }
 
   // ── 页面 ──────────────────────────────────────────────────────────
@@ -447,7 +445,10 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(color: scheme.error.withValues(alpha: 0.35)),
                           ),
-                          child: Text(_controller.error!, style: TextStyle(color: scheme.onErrorContainer, fontSize: 12.5)),
+                          child: Text(
+                            _controller.error!,
+                            style: TextStyle(color: scheme.onErrorContainer, fontSize: 12.5),
+                          ),
                         ),
                       if (_controller.pendingPrompts.isNotEmpty)
                         ConstrainedBox(
@@ -456,7 +457,11 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                             child: Column(
                               children: [
                                 for (final prompt in _controller.pendingPrompts)
-                                  HermesPromptCard(key: ValueKey('prompt-${prompt.key}'), controller: _controller, prompt: prompt),
+                                  HermesPromptCard(
+                                    key: ValueKey('prompt-${prompt.key}'),
+                                    controller: _controller,
+                                    prompt: prompt,
+                                  ),
                               ],
                             ),
                           ),
@@ -555,11 +560,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
             ),
           _LiveButton(onTap: _openLive),
           const SizedBox(width: 8),
-          _CircleButton(
-            icon: Icons.more_horiz_rounded,
-            tooltip: '更多',
-            onTap: () => unawaited(_showMoreSheet()),
-          ),
+          _CircleButton(icon: Icons.more_horiz_rounded, tooltip: '更多', onTap: () => unawaited(_showMoreSheet())),
         ],
       ),
     );
@@ -590,12 +591,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                     child: Text(
                       '今天想一起研究什么？',
                       maxLines: 1,
-                      style: TextStyle(
-                        fontSize: 27,
-                        fontWeight: FontWeight.w800,
-                        height: 1.2,
-                        letterSpacing: -0.4,
-                      ),
+                      style: TextStyle(fontSize: 27, fontWeight: FontWeight.w800, height: 1.2, letterSpacing: -0.4),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -634,7 +630,12 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
               const SizedBox(width: 11),
               Text(
                 'Thinking...',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500, color: scheme.onSurface, letterSpacing: 0.1),
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w500,
+                  color: scheme.onSurface,
+                  letterSpacing: 0.1,
+                ),
               ),
               const Spacer(),
               Text(
@@ -681,7 +682,12 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     final running = _controller.turnRunning;
     final hasContent = _composer.text.trim().isNotEmpty || _controller.pendingImages.isNotEmpty;
     final showStop = running && !hasContent;
-    final canQueue = running && hasContent && _controller.status.canonical != false && !_controller.sessionBusy && !_controller.submittingPrompt;
+    final canQueue =
+        running &&
+        hasContent &&
+        _controller.status.canonical != false &&
+        !_controller.sessionBusy &&
+        !_controller.submittingPrompt;
     final canSubmit = hasContent && !_controller.submittingPrompt;
     final hint = running ? '排队消息……' : '和 Hermes 说点什么……';
     final canAttach = !(busy || _controller.commandRunning || _controller.sessionBusy);
@@ -700,7 +706,11 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
       decoration: InputDecoration(
         hintText: hint,
         hintMaxLines: 1,
-        hintStyle: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w400, color: scheme.onSurfaceVariant.withValues(alpha: 0.8)),
+        hintStyle: TextStyle(
+          fontSize: 16.5,
+          fontWeight: FontWeight.w400,
+          color: scheme.onSurfaceVariant.withValues(alpha: 0.8),
+        ),
         filled: false,
         isDense: true,
         border: InputBorder.none,
@@ -774,7 +784,11 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                               _controller.currentModelLabel,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500, color: scheme.onSurfaceVariant),
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w500,
+                                color: scheme.onSurfaceVariant,
+                              ),
                             ),
                           ),
                         ],
@@ -795,7 +809,11 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                 if (showStop)
                   _StopButton(size: 40, onTap: () => unawaited(_controller.stopTurn()))
                 else
-                  _SendButton(enabled: canSubmit, queueing: canQueue, onTap: canSubmit ? () => unawaited(_send()) : null),
+                  _SendButton(
+                    enabled: canSubmit,
+                    queueing: canQueue,
+                    onTap: canSubmit ? () => unawaited(_send()) : null,
+                  ),
               ],
             ),
           ],
@@ -821,10 +839,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
               Container(
                 margin: const EdgeInsets.only(top: 10, left: 44),
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                decoration: BoxDecoration(
-                  color: surfaces.userBubble,
-                  borderRadius: BorderRadius.circular(22),
-                ),
+                decoration: BoxDecoration(color: surfaces.userBubble, borderRadius: BorderRadius.circular(22)),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   mainAxisSize: MainAxisSize.min,
@@ -890,7 +905,11 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary)),
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary),
+                    ),
                     const SizedBox(width: 8),
                     Text('思考中…', style: TextStyle(color: scheme.onSurfaceVariant)),
                   ],
@@ -934,7 +953,11 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                     ),
                   ),
                   if (message.running)
-                    SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary)),
+                    SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary),
+                    ),
                 ],
               ),
               if (message.detail != null && message.detail!.isNotEmpty) ...[
@@ -1016,10 +1039,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
   Widget _userBadge(IconData icon, String label, Color foreground) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: foreground.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(10),
-      ),
+      decoration: BoxDecoration(color: foreground.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(10)),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1055,11 +1075,7 @@ class _CircleButton extends StatelessWidget {
           tier: GlassTier.pill,
           circle: true,
           onTap: onTap,
-          child: SizedBox(
-            width: 44,
-            height: 44,
-            child: Icon(icon, size: 21, color: scheme.onSurfaceVariant),
-          ),
+          child: SizedBox(width: 44, height: 44, child: Icon(icon, size: 21, color: scheme.onSurfaceVariant)),
         ),
       ),
     );
@@ -1142,10 +1158,7 @@ class _LiveWaveformPainter extends CustomPainter {
     for (var i = 0; i < heights.length; i++) {
       final h = size.height * heights[i];
       final left = i * (barWidth + gap);
-      final rect = RRect.fromRectAndRadius(
-        Rect.fromLTWH(left, cy - h / 2, barWidth, h),
-        Radius.circular(barWidth / 2),
-      );
+      final rect = RRect.fromRectAndRadius(Rect.fromLTWH(left, cy - h / 2, barWidth, h), Radius.circular(barWidth / 2));
       canvas.drawRRect(rect, paint);
     }
   }
@@ -1201,8 +1214,19 @@ class _LivePageState extends State<_LivePage> {
                       Expanded(
                         child: Text(
                           'Live',
-                          style: AppType.wordmark(size: 23, color: scheme.onSurface).copyWith(height: 1.15, letterSpacing: 0.2),
+                          style: AppType.wordmark(
+                            size: 23,
+                            color: scheme.onSurface,
+                          ).copyWith(height: 1.15, letterSpacing: 0.2),
                         ),
+                      ),
+                      IconButton(
+                        key: const ValueKey('live-settings'),
+                        tooltip: 'Live 设置',
+                        icon: const Icon(Icons.tune_rounded),
+                        onPressed: () => Navigator.of(
+                          context,
+                        ).push(MaterialPageRoute<void>(builder: (_) => LiveSettingsPage(live: widget.live))),
                       ),
                     ],
                   ),
@@ -1221,10 +1245,7 @@ class _LivePageState extends State<_LivePage> {
                             Container(
                               width: 92,
                               height: 92,
-                              decoration: BoxDecoration(
-                                color: scheme.primaryContainer,
-                                shape: BoxShape.circle,
-                              ),
+                              decoration: BoxDecoration(color: scheme.primaryContainer, shape: BoxShape.circle),
                               alignment: Alignment.center,
                               child: _LiveWaveform(size: 42, color: scheme.onPrimaryContainer),
                             ),
@@ -1308,10 +1329,7 @@ class _MiniPetAvatar extends StatelessWidget {
         child: Center(
           child: Padding(
             padding: const EdgeInsets.only(top: 4),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [eye(), const SizedBox(width: 5), eye()],
-            ),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [eye(), const SizedBox(width: 5), eye()]),
           ),
         ),
       ),
@@ -1392,10 +1410,7 @@ class _StopButton extends StatelessWidget {
               child: Container(
                 width: size * 0.28,
                 height: size * 0.28,
-                decoration: BoxDecoration(
-                  color: colors.danger,
-                  borderRadius: BorderRadius.circular(size * 0.07),
-                ),
+                decoration: BoxDecoration(color: colors.danger, borderRadius: BorderRadius.circular(size * 0.07)),
               ),
             ),
           ),
@@ -1429,11 +1444,7 @@ class _SendButton extends StatelessWidget {
           child: SizedBox(
             width: 40,
             height: 40,
-            child: Icon(
-              Icons.arrow_upward_rounded,
-              size: 21,
-              color: enabled ? scheme.onPrimary : colors.textDisabled,
-            ),
+            child: Icon(Icons.arrow_upward_rounded, size: 21, color: enabled ? scheme.onPrimary : colors.textDisabled),
           ),
         ),
       ),
@@ -1454,7 +1465,9 @@ class _ModelGlyph extends StatelessWidget {
     return SizedBox(
       width: size,
       height: size,
-      child: CustomPaint(painter: _ModelGlyphPainter(color: color, eyeColor: eyeColor)),
+      child: CustomPaint(
+        painter: _ModelGlyphPainter(color: color, eyeColor: eyeColor),
+      ),
     );
   }
 }
@@ -1513,7 +1526,8 @@ class _DottedOrb extends StatefulWidget {
 }
 
 class _DottedOrbState extends State<_DottedOrb> with SingleTickerProviderStateMixin {
-  late final AnimationController _spin = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500))..repeat();
+  late final AnimationController _spin = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500))
+    ..repeat();
 
   @override
   void dispose() {
@@ -1605,7 +1619,10 @@ class _SheetTile extends StatelessWidget {
         decoration: BoxDecoration(color: scheme.primaryContainer, borderRadius: BorderRadius.circular(12)),
         child: Icon(icon, size: 21, color: scheme.onPrimaryContainer),
       ),
-      title: Text(title, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: scheme.onSurface)),
+      title: Text(
+        title,
+        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: scheme.onSurface),
+      ),
       subtitle: Text(
         subtitle,
         maxLines: 1,
@@ -1636,7 +1653,11 @@ class _PhonePanelPage extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(14, 8, 14, 6),
                   child: Row(
                     children: [
-                      _CircleButton(icon: Icons.arrow_back_rounded, tooltip: '返回', onTap: () => Navigator.of(context).maybePop()),
+                      _CircleButton(
+                        icon: Icons.arrow_back_rounded,
+                        tooltip: '返回',
+                        onTap: () => Navigator.of(context).maybePop(),
+                      ),
                       const SizedBox(width: 14),
                       Expanded(
                         child: Text(

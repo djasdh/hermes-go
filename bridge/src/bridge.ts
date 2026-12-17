@@ -2,6 +2,7 @@ import { GatewayClient } from './official.ts'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DesktopRuntime } from './desktop-runtime.ts'
+import { LiveSettingsStore } from './live-settings.ts'
 import type {
   AnyGatewayEvent,
   GatewayClientOptions,
@@ -190,6 +191,7 @@ export class HeadlessRuntimeHost {
   private client: GatewayClient | null = null
   private desktop: DesktopRuntime | null = null
   private readonly directory: string
+  private readonly liveSettings: LiveSettingsStore
   private readonly traceGateway?: HermesBridgeOptions['traceGateway']
   private grantUrl?: string
   private connectParams: ConnectParams | null = null
@@ -202,6 +204,7 @@ export class HeadlessRuntimeHost {
   constructor(options: HermesBridgeOptions) {
     this.write = options.write
     this.directory = options.dataDirectory ?? join(homedir(), '.hermes-go', 'desktop')
+    this.liveSettings = new LiveSettingsStore(this.directory)
     this.traceGateway = options.traceGateway
     this.log = options.log ?? (() => {})
     this.version = options.version ?? HEADLESS_RUNTIME_MANIFEST.hostVersion
@@ -279,6 +282,10 @@ export class HeadlessRuntimeHost {
         return this.disconnect()
       case 'desktop.request':
         return this.desktopRequest(params, afterReply)
+      case 'desktop.live.settings.get':
+        return this.liveSettings.get()
+      case 'desktop.live.settings.set':
+        return this.liveSettings.set(params)
       case 'desktop.state':
       case 'desktop.live.start':
       case 'desktop.live.signal':
@@ -518,7 +525,7 @@ export class HeadlessRuntimeHost {
         return
       }
       this.desktop ??= new DesktopRuntime(this.directory, (name, data) => this.emitEvent(name, data),
-        data => this.gatewayRespond(data), this.traceGateway)
+        data => this.gatewayRespond(data), this.traceGateway, this.liveSettings)
       let epoch: string
       try {
         epoch = this.desktop.attach(client, { ...params, ...this.attachMeta, url: this.grantUrl })

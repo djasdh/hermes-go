@@ -60,6 +60,24 @@ class _FakeRuntime extends HermesRuntimeClient {
       _emitDesktopChanged(patch: const {'prompts': <Object?>[]});
       return true;
     }
+    if (method == 'desktop.live.settings.get') {
+      return {
+        'provider': 'gateway',
+        'baseUrl': 'https://api.openai.com/v1',
+        'model': 'gpt-realtime',
+        'voice': 'marin',
+        'hasApiKey': false,
+      };
+    }
+    if (method == 'desktop.live.settings.set') {
+      return {
+        'provider': safe['provider'] ?? 'gateway',
+        'baseUrl': safe['baseUrl'] ?? 'https://api.openai.com/v1',
+        'model': safe['model'] ?? 'gpt-realtime',
+        'voice': safe['voice'] ?? 'marin',
+        'hasApiKey': (safe['apiKey'] as String?)?.isNotEmpty ?? false,
+      };
+    }
     if (method == 'desktop.live.start') {
       if (denyNextLiveStart) {
         denyNextLiveStart = false;
@@ -249,6 +267,13 @@ void main() {
     await tester.tap(find.text('Live'));
     await _pumpFrames(tester);
     expect(runtime.liveParams('desktop.live.start'), isEmpty);
+    await tester.tap(find.byTooltip('Live 设置'));
+    await _pumpFrames(tester);
+    expect(find.byKey(const ValueKey('live-settings-page')), findsOneWidget);
+    expect(find.text('OpenAI 兼容'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('live-settings-back')));
+    await _pumpFrames(tester);
+    expect(find.text('开始 Live'), findsOneWidget);
     await tester.tap(find.text('开始 Live'));
     await _pumpFrames(tester);
     runtime.emitLive(status: 'listening', caption: '共享字幕');
