@@ -35,6 +35,7 @@ void main() {
 
     expect(find.byType(PetView), findsOneWidget);
     expect(find.text('Hermes'), findsOneWidget);
+    expect(find.text('Live'), findsOneWidget);
     expect(find.text('今天想一起研究什么？'), findsOneWidget);
     expect(find.text('和 Hermes 说点什么……'), findsOneWidget);
 
@@ -45,6 +46,17 @@ void main() {
     expect(find.text('展示一下你的眼睛'), findsNothing);
     expect(find.text('对话'), findsNothing);
     expect(find.text('手机'), findsNothing);
+
+    // 顶栏独立 Live 按钮 → 打开莱茵风格占位页，不发起任何会话。
+    await tester.tap(find.text('Live'));
+    await _pumpFor(tester, 0.8);
+    expect(find.text('Live 语音'), findsOneWidget);
+    expect(find.text('入口已就绪，语音会话尚未接入。'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('返回'));
+    await _pumpFor(tester, 0.8);
+    expect(find.byType(PetView), findsOneWidget);
+    expect(find.text('今天想一起研究什么？'), findsOneWidget);
   });
 
   test('timestamp and turn timer formatting', () {

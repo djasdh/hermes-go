@@ -362,6 +362,12 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     );
   }
 
+  void _openLivePlaceholder() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const _LivePlaceholderPage()),
+    );
+  }
+
   // ── 页面 ──────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
@@ -536,13 +542,15 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
           ),
           if (_controller.starting)
             Padding(
-              padding: const EdgeInsets.only(right: 10),
+              padding: const EdgeInsets.only(right: 8),
               child: SizedBox(
                 width: 16,
                 height: 16,
                 child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary),
               ),
             ),
+          _LiveButton(onTap: _openLivePlaceholder),
+          const SizedBox(width: 8),
           _CircleButton(
             icon: Icons.more_horiz_rounded,
             tooltip: '更多',
@@ -1047,6 +1055,183 @@ class _CircleButton extends StatelessWidget {
             width: 44,
             height: 44,
             child: Icon(icon, size: 21, color: scheme.onSurfaceVariant),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 顶栏的独立 Live 入口：莱茵橙四柱声波 + “Live” 玻璃胶囊。
+/// 目前只做前端入口，点击进入占位页，尚未接入语音会话。
+class _LiveButton extends StatelessWidget {
+  const _LiveButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: 'Live 语音',
+      child: Semantics(
+        button: true,
+        label: 'Live 语音',
+        child: GlassSurface(
+          tier: GlassTier.pill,
+          borderRadius: BorderRadius.circular(20),
+          onTap: onTap,
+          padding: const EdgeInsets.symmetric(horizontal: 13),
+          child: SizedBox(
+            height: 40,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _LiveWaveform(size: 18, color: scheme.primary),
+                const SizedBox(width: 7),
+                Text(
+                  'Live',
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.2,
+                    height: 1.1,
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _LiveWaveform extends StatelessWidget {
+  const _LiveWaveform({required this.size, required this.color});
+
+  final double size;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(painter: _LiveWaveformPainter(color: color)),
+    );
+  }
+}
+
+class _LiveWaveformPainter extends CustomPainter {
+  const _LiveWaveformPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const heights = [0.42, 0.72, 1.0, 0.62];
+    final gap = size.width * 0.14;
+    final barWidth = (size.width - gap * (heights.length - 1)) / heights.length;
+    final paint = Paint()..color = color;
+    final cy = size.height / 2;
+    for (var i = 0; i < heights.length; i++) {
+      final h = size.height * heights[i];
+      final left = i * (barWidth + gap);
+      final rect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(left, cy - h / 2, barWidth, h),
+        Radius.circular(barWidth / 2),
+      );
+      canvas.drawRRect(rect, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_LiveWaveformPainter oldDelegate) => oldDelegate.color != color;
+}
+
+/// Live 入口占位页：只验证前端入口与莱茵风格，不发任何请求。
+class _LivePlaceholderPage extends StatelessWidget {
+  const _LivePlaceholderPage();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: hermesSystemOverlay(theme.brightness),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: AppBackdrop(
+          child: SafeArea(
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 6),
+                  child: Row(
+                    children: [
+                      _CircleButton(
+                        icon: Icons.arrow_back_rounded,
+                        tooltip: '返回',
+                        onTap: () => Navigator.of(context).maybePop(),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Text(
+                          'Live',
+                          style: AppType.wordmark(size: 23, color: scheme.onSurface).copyWith(height: 1.15, letterSpacing: 0.2),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 28),
+                      child: GlassSurface(
+                        tier: GlassTier.card,
+                        borderRadius: BorderRadius.circular(28),
+                        padding: const EdgeInsets.fromLTRB(28, 32, 28, 30),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 92,
+                              height: 92,
+                              decoration: BoxDecoration(
+                                color: scheme.primaryContainer,
+                                shape: BoxShape.circle,
+                              ),
+                              alignment: Alignment.center,
+                              child: _LiveWaveform(size: 42, color: scheme.onPrimaryContainer),
+                            ),
+                            const SizedBox(height: 22),
+                            Text(
+                              'Live 语音',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w700,
+                                height: 1.25,
+                                color: scheme.onSurface,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Text(
+                              '入口已就绪，语音会话尚未接入。',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 14.5, height: 1.55, color: scheme.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
