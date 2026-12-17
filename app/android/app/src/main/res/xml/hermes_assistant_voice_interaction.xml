@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 默认数字助理声明。
+     AOSP VoiceInteractionServiceInfo 要求 sessionService 与 recognitionService 均存在；
+     recognitionService 只是不录音、不做 ASR 的占位实现。
+     不声明 hotwordDetectionService / visualQueryDetectionService，不启用锁屏启动。 -->
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="io.github.djasdh.hermes_go.assistant.HermesAssistantSessionService"
+    android:recognitionService="io.github.djasdh.hermes_go.assistant.HermesAssistantRecognitionService"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="false" />

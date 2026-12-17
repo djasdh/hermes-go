@@ -4,7 +4,7 @@
 
 `third_party/hermes-desktop/` 和 `third_party/hermes-shared/` 来自 [Hermes Agent 446e305f](https://github.com/NousResearch/hermes-agent/tree/446e305fe5508432c6980f06e43d92dab74d0ba0/apps)，用于 Node Bridge 的会话协议、事件处理和恢复。`bridge/scripts/record-desktop.mts` 的测试场景取自同版 Desktop 测试。提取方式及变更见对应目录的 `NOTICE.md`。
 
-`app/lib/live/` 移植自 [Hermes Desktop](https://github.com/NousResearch/hermes-agent/tree/caafe5389ae585ef77387a962aee05b1bcf17029/apps/desktop/src) 的实时语音会话、文本处理与委托逻辑。应用内许可见 `app/lib/licenses.dart`。
+Node Bridge 的 GPT-Live 会话、文本处理与委托逻辑同样来自上述锁定版 Hermes Desktop。应用内许可见 `app/lib/licenses.dart`。
 
 ```text
 MIT License
@@ -29,6 +29,20 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## flutter_webrtc（MIT）与 WebRTC（BSD-3-Clause）
+
+| 项 | 内容 |
+|---|---|
+| 依赖 | `flutter_webrtc: 1.8.0`（含传递依赖 `webrtc_interface 1.6.0`、`dart_webrtc 1.9.0`） |
+| 项目 | flutter_webrtc，https://github.com/cloudwebrtc/flutter-webrtc |
+| 许可 | MIT，Copyright (c) 2018 湖北捷智云技术有限公司 |
+| 第三方声明 | `NOTICE`：`SimulcastVideoEncoderFactoryWrapper.kt` 遵循 Apache License 2.0（Copyright 2017 Lyo Kato；Copyright 2017-2021 Shiguredo Inc.）；部分代码来自 react-native-webrtc（MIT，Copyright (c) 2015 Howard Yang） |
+| Android 原生 | `io.github.webrtc-sdk:android:150.7871.10`（Google WebRTC） |
+| WebRTC 许可 | BSD-3-Clause，Copyright (c) 2011, The WebRTC project authors |
+| 音频路由 | [AudioSwitch](https://github.com/davidliu/audioswitch/tree/039a35aefab7747c557242fa216c9ea11743b604)，Apache-2.0，Copyright 2020 Twilio, inc. |
+
+用途：`app/lib/runtime/live_media_host.dart` 负责本机麦克风采集、远端音频播放与 `oai-events` DataChannel，经 Node Bridge 转发信令与文本消息；音频不经过 Node。完整许可文本见 `app/assets/licenses/flutter_webrtc_LICENSE.txt`、`app/assets/licenses/flutter_webrtc_NOTICE.txt`、`app/assets/licenses/webrtc-150.7871.10.md`，应用内也已登记。
 
 ### Phase（MIT，作者授权）
 

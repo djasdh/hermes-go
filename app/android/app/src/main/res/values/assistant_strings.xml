@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Strings of the Android digital assistant entry (assistant/). English here, Chinese in values-zh/. -->
+<resources>
+    <string name="assistant_label">Hermes Go Assistant</string>
+</resources>

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../runtime/hermes_chat_controller.dart';
 import '../../runtime/hermes_runtime_api.dart';
@@ -75,8 +76,42 @@ class _SettingsSheet extends StatelessWidget {
               ],
             ),
           ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
+            child: ListTile(
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+              leading: Icon(Icons.assistant_outlined, size: 20, color: scheme.onSurfaceVariant),
+              title: const Text('系统默认数字助理', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+              subtitle: Text(
+                '打开系统设置选择默认数字助理，不会自动修改',
+                style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+              ),
+              trailing: Icon(Icons.open_in_new, size: 16, color: scheme.onSurfaceVariant),
+              onTap: () => unawaited(_openAssistantSettings(context)),
+            ),
+          ),
         ],
       ),
+    );
+  }
+}
+
+const MethodChannel _appChannel = MethodChannel('hermes/app');
+
+Future<void> _openAssistantSettings(BuildContext context) async {
+  var opened = false;
+  try {
+    opened = await _appChannel.invokeMethod<bool>('assistantSettings') ?? false;
+  } on PlatformException {
+    opened = false;
+  } on MissingPluginException {
+    opened = false;
+  }
+  if (!opened && context.mounted) {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(content: Text('无法打开系统默认助理设置')),
     );
   }
 }

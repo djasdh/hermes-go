@@ -310,6 +310,7 @@ class HermesChatController extends ChangeNotifier {
   bool _autoRestoreDone = false;
   bool _autoRestoreSuppressed = false;
   Future<void>? _restoreFuture;
+  Future<void>? _ensureSessionInFlight;
   Completer<void>? _sessionActionDone;
 
   // Authoritative Desktop snapshot rendered by the controller.
@@ -326,6 +327,15 @@ class HermesChatController extends ChangeNotifier {
   String? get sessionId => _sessionId;
   String? get storedSessionId => _storedSessionId;
   String? get sessionTitle => _sessionTitle;
+
+  /// 助理与 Live 跟随当前 Desktop 会话配置。
+  String get currentProfile {
+    for (final candidate in [_desktopProfile, _profileName, connectionConfig.profileId]) {
+      final value = candidate?.trim();
+      if (value != null && value.isNotEmpty) return value;
+    }
+    return 'default';
+  }
 
   /// True while the active chat is a fresh draft with no server session yet.
   bool get hasProvisionalSession => _sessionId == null && _storedSessionId == null;
@@ -594,6 +604,28 @@ class HermesChatController extends ChangeNotifier {
   }
 
   static const Set<String> _supportedImageMimes = {'image/png', 'image/jpeg', 'image/gif', 'image/webp'};
+
+  /// 助理和 Live 复用前台对话；无会话时通过同一消费者创建。
+  Future<String?> ensureSession() async {
+    final restoring = _restoreFuture;
+    if (restoring != null) {
+      try {
+        await restoring;
+      } catch (_) {
+        // 自动恢复失败后仍可新建对话。
+      }
+    }
+    await _waitForSessionAction();
+    try {
+      await _ensureConnected();
+      await _ensureSession();
+      return _sessionId;
+    } catch (failure) {
+      error = _describe(failure);
+      _notify();
+      return null;
+    }
+  }
 
   Future<void> send(String raw, {String? display}) async {
     final restoring = _restoreFuture;
@@ -2064,8 +2096,18 @@ class HermesChatController extends ChangeNotifier {
     throw HermesRuntimeException('CONNECT_TIMEOUT', '等待 Hermes 连接超时');
   }
 
-  Future<void> _ensureSession() async {
-    if (_sessionId != null) return;
+  Future<void> _ensureSession() {
+    if (_sessionId != null) return Future<void>.value();
+    final pending = _ensureSessionInFlight;
+    if (pending != null) return pending;
+    final future = _createSession();
+    _ensureSessionInFlight = future;
+    return future.whenComplete(() {
+      if (identical(_ensureSessionInFlight, future)) _ensureSessionInFlight = null;
+    });
+  }
+
+  Future<void> _createSession() async {
     final seq = _sessionSwitchSeq;
     final params = <String, Object?>{'source': 'gui'};
     final cwd = connectionConfig.effectiveCwd;

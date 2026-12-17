@@ -361,7 +361,16 @@ export class DesktopHistory {
     return url
   }
 
-  async #httpRequest(request: SessionsHostRequest): Promise<unknown> {
+  // 与历史共用当前连接的鉴权和路由。仅允许 Desktop Live 所用的固定端点。
+  async liveRequest(profile: string, path: string, body?: unknown) {
+    if (!/^\/api\/audio\/voice-live\/(status|session|release)$/.test(path)) {
+      throw new HistoryError('INVALID_PARAMS', '未知的 Live 请求')
+    }
+    const query = new URLSearchParams({ profile })
+    return this.#httpRequest({ path: `${path}?${query}`, profile, body, live: true })
+  }
+
+  async #httpRequest(request: SessionsHostRequest & { body?: unknown; live?: boolean }): Promise<unknown> {
     if (this.#closed) throw closedError()
     const url = this.#buildUrl(request.path)
 
@@ -380,7 +389,7 @@ export class DesktopHistory {
     const timer = setTimeout(() => {
       timedOut = true
       controller.abort()
-    }, this.#httpTimeoutMs)
+    }, request.live ? 45_000 : this.#httpTimeoutMs)
 
     try {
       const headers: Record<string, string> = {}
@@ -394,18 +403,21 @@ export class DesktopHistory {
         headers['X-Hermes-Background'] = '1'
       }
 
+      const body = request.body === undefined ? undefined : JSON.stringify(request.body)
+      if (body !== undefined) headers['Content-Type'] = 'application/json'
       let response: Response
       try {
         response = await fetch(url, {
           headers,
-          method: 'GET',
+          method: body === undefined ? 'GET' : 'POST',
+          body,
           redirect: 'manual',
           signal: controller.signal,
         })
       } catch {
         if (this.#closed) throw closedError()
-        if (timedOut) throw new HistoryError('TIMEOUT', 'History request timed out')
-        throw new HistoryError('HTTP_ERROR', 'History request failed (network error)')
+        if (timedOut) throw new HistoryError('TIMEOUT', request.live ? 'Live 连接超时' : 'History request timed out')
+        throw new HistoryError('HTTP_ERROR', request.live ? '无法连接 Live 服务' : 'History request failed (network error)')
       }
 
       if (response.status >= 300 && response.status < 400) {
@@ -422,6 +434,10 @@ export class DesktopHistory {
           await response.body?.cancel()
         } catch {
           // ignore cancelled body
+        }
+        if (request.live) {
+          const message = status === 503 ? '当前配置没有可用的 GPT-Live 凭据' : `Live 请求失败 (HTTP ${status})`
+          throw new HistoryError('HTTP_ERROR', message, { status })
         }
         throw new HistoryError('HTTP_ERROR', `History request failed (HTTP ${status})`, { status })
       }

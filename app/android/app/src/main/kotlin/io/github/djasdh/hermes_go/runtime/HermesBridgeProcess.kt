@@ -143,8 +143,11 @@ class HermesBridgeProcess(
     }
 
     private fun handleLine(line: String) {
-        listener.onLog(line, "stdout")
         val frame = HermesBridgeProtocol.parse(line) ?: return
+        // SDP 含临时媒体凭据；字幕和通道消息同样只交给当前界面。
+        if (frame !is HermesBridgeFrame.Event || !frame.name.startsWith("desktop.live.")) {
+            listener.onLog(line, "stdout")
+        }
         when (frame) {
             is HermesBridgeFrame.Result -> {
                 pending.remove(frame.id)?.invoke(Result.success(frame.value))

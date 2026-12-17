@@ -36,6 +36,10 @@ ARM64 打包首次下载 [Release 依赖缓存](runtime/hermes/dependencies.lock
 
 详见 [docs/design/pet-agent.md](docs/design/pet-agent.md)。
 
+## 系统数字助理
+
+在 Android 默认应用中将数字助理设为 Hermes Go，通过设备配置的助理手势或按键打开独立的「对话 / Live」页。它沿用主界面的当前会话。点击开始 Live 时才申请麦克风权限；需要当前 Hermes 配置可用的 GPT-Live 凭据。语音委托和回答由 [Desktop Live](docs/design/live.md) 处理。
+
 ## 边界
 
 - `app/lib/phone/` 定义任务状态和原生通道契约，`app/lib/ui/phone/` 负责设置和权限入口。`hermes/phone` 发送请求，`hermes/phone/events` 推送状态。状态版本号避免旧查询覆盖新任务，停止操作绑定具体任务 ID。

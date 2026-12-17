@@ -280,6 +280,11 @@ export class HeadlessRuntimeHost {
       case 'desktop.request':
         return this.desktopRequest(params, afterReply)
       case 'desktop.state':
+      case 'desktop.live.start':
+      case 'desktop.live.signal':
+      case 'desktop.live.end':
+      case 'desktop.live.mute':
+      case 'desktop.live.stopTurn':
       case 'desktop.history':
       case 'desktop.pending':
       case 'desktop.answer':
