@@ -23,7 +23,7 @@ const result = await build({
   legalComments: 'none',
   logLevel: 'warning',
   banner: {
-    js: `/* Hermes Agent (apps/shared, apps/desktop)\n${fs.readFileSync(path.join(root, '../third_party/hermes-desktop/LICENSE'), 'utf8')}*/`,
+    js: `/* Hermes Agent (apps/shared, apps/desktop)\n${fs.readFileSync(path.join(root, '../third_party/hermes-desktop/LICENSE'), 'utf8')}\nNano Stores\n${fs.readFileSync(path.join(root, 'node_modules/nanostores/LICENSE'), 'utf8')}*/`,
   },
 })
 
