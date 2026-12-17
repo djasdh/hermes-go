@@ -27,7 +27,7 @@
 #
 # Windows: the Android toolchain lives in
 # HERMES_ANDROID_TOOLS (default D:/Tools/android), Flutter in HERMES_FLUTTER (default
-# D:/Tools/flutter-3.44.8/flutter), Python in HERMES_PYTHON. Elsewhere, what's on PATH.
+# D:/Tools/flutter-3.47.7/flutter), Python in HERMES_PYTHON. Elsewhere, what's on PATH.
 set -euo pipefail
 
 ROOT=$(CDPATH= cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -52,7 +52,7 @@ done
 
 # --- the toolchain (a Windows machine has none of it on PATH)
 tools=${HERMES_ANDROID_TOOLS:-/d/Tools/android}
-flutter_home=${HERMES_FLUTTER:-/d/Tools/flutter-3.44.8/flutter}
+flutter_home=${HERMES_FLUTTER:-/d/Tools/flutter-3.47.7/flutter}
 to_native() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else echo "$1"; fi; }
 if [[ -d $tools/sdk ]]; then
   JAVA_HOME=$(to_native "$tools/jdk-17")

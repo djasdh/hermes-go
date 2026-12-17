@@ -17,7 +17,7 @@ import unittest
 SCRIPT = Path(__file__).resolve().parent / "setup-toolchain.sh"
 PAYLOAD = b"local toolchain fixture, not an archive\n"
 CACHE_NAMES = {
-    "flutter": "flutter_linux_3.44.8-stable.tar.xz",
+    "flutter": "flutter_linux_3.47.7-stable.tar.xz",
     "cmdline": "commandlinetools-linux-13114758_latest.zip",
 }
 DISPATCH = r'''#!INTERPRETER
@@ -115,7 +115,7 @@ class SetupToolchainTest(unittest.TestCase):
             if scenario not in ("cmdline-failure", "multiple-failures", "cache-cmdline"):
                 program(root / "dev/android-sdk/cmdline-tools/latest/bin/sdkmanager")
             env = dict(os.environ, HERMES_DEV_ROOT=str(root / "dev"),
-                       HERMES_FLUTTER_VERSION="3.44.8", HERMES_CMDLINE_TOOLS_BUILD="13114758",
+                       HERMES_FLUTTER_VERSION="3.47.7", HERMES_CMDLINE_TOOLS_BUILD="13114758",
                        HERMES_FLUTTER_SHA256=hashlib.sha256(PAYLOAD).hexdigest(),
                        PATH=str(root / "bin") + os.pathsep + os.environ.get("PATH", ""),
                        TOOLCHAIN_TEST_ROOT=str(root), TOOLCHAIN_TEST_SCENARIO=scenario)

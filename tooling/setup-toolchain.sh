@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Installs the Android build toolchain for Hermes Go into $HERMES_DEV_ROOT (user-level, no sudo):
-# Temurin JDK 17, Flutter 3.44.8 (Dart 3.12.2), Android SDK (cmdline-tools, platform,
+# Temurin JDK 17, Flutter 3.47.7 (Dart 3.13.5), Android SDK (cmdline-tools, platform,
 # build-tools, NDK, emulator + x86_64 system image). Re-runnable: finished steps are skipped.
 set -euo pipefail
 
 DEV_ROOT="${HERMES_DEV_ROOT:-$HOME/dev}"
 [[ $DEV_ROOT == /* ]] || DEV_ROOT="$PWD/$DEV_ROOT"
-FLUTTER_VERSION="${HERMES_FLUTTER_VERSION:-3.44.8}"
-FLUTTER_SHA256="${HERMES_FLUTTER_SHA256:-672089e001571a9fbb209a495c583580c0c6c73ef98999264ba07fa93ace332d}"
+FLUTTER_VERSION="${HERMES_FLUTTER_VERSION:-3.47.7}"
+FLUTTER_SHA256="${HERMES_FLUTTER_SHA256:-af7455f540df951184c7953fbe3cf884766e7541dacf8571f9f582db03dd6230}"
 CMDLINE_TOOLS_BUILD="${HERMES_CMDLINE_TOOLS_BUILD:-13114758}"
 SYSTEM_IMAGE="${HERMES_SYSTEM_IMAGE:-system-images;android-35;google_apis;x86_64}"
 
