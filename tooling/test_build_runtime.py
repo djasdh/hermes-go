@@ -196,9 +196,10 @@ class BuildRuntimeMetadataTest(unittest.TestCase):
 
     def test_reuse_requires_stamp_and_matching_inputs(self):
         meta = runtime_builder.load_bridge_metadata(ROOT)
-        bridge = ROOT / "bridge" / "dist" / "bridge.cjs"
         with tempfile.TemporaryDirectory(prefix="runtime-reuse-") as temp:
             out = Path(temp)
+            bridge = out / "bridge.cjs"
+            bridge.write_bytes(b"test bridge bundle\n")
             reason = runtime_builder.runtime_reuse_reason(out, "arm64-v8a", meta, bridge, ROOT)
             self.assertIsNotNone(reason)
             self.assertIn("build-stamp.json", reason)

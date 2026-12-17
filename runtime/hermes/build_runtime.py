@@ -28,6 +28,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -678,23 +680,52 @@ def validate_build_inputs(
     return _resolve_uv(uv)
 
 
-def download(url: str, destination: Path, expected: str | None = None, mirrors: tuple[str, ...] = ()) -> Path:
+def download(
+    url: str,
+    destination: Path,
+    expected: str | None = None,
+    mirrors: tuple[str, ...] = (),
+    retries: int = 3,
+) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.is_file() and (expected is None or sha256(destination) == expected):
         return destination
     errors: list[str] = []
     for candidate in (url, *mirrors):
-        try:
-            log(f"download {candidate}")
-            request = urllib.request.Request(candidate, headers={"User-Agent": "hermes-go-runtime-builder/1"})
-            with urllib.request.urlopen(request, timeout=120) as response, destination.open("wb") as output:
-                shutil.copyfileobj(response, output, length=1024 * 1024)
-            if expected is not None and sha256(destination) != expected:
-                raise ValueError(f"sha256 mismatch (wanted {expected}, got {sha256(destination)})")
-            return destination
-        except Exception as error:  # noqa: BLE001 - report every mirror
-            errors.append(f"{candidate}: {error}")
-            destination.unlink(missing_ok=True)
+        attempt = 0
+        while attempt <= retries:
+            try:
+                log(f"download {candidate}" + (f" (attempt {attempt + 1}/{retries + 1})" if attempt else ""))
+                request = urllib.request.Request(candidate, headers={"User-Agent": "hermes-go-runtime-builder/1"})
+                with urllib.request.urlopen(request, timeout=120) as response, destination.open("wb") as output:
+                    shutil.copyfileobj(response, output, length=1024 * 1024)
+                if expected is not None and sha256(destination) != expected:
+                    raise ValueError(f"sha256 mismatch (wanted {expected}, got {sha256(destination)})")
+                return destination
+            except urllib.error.HTTPError as error:
+                attempt += 1
+                errors.append(f"{candidate}: {error}")
+                destination.unlink(missing_ok=True)
+                if error.code == 429 or 500 <= error.code < 600:
+                    if attempt > retries:
+                        break
+                    delay = min(30, 2 ** attempt)
+                    log(f"download rate-limited/server error {error.code}; retrying in {delay}s")
+                    time.sleep(delay)
+                    continue
+                break
+            except Exception as error:  # noqa: BLE001 - report every mirror
+                attempt += 1
+                errors.append(f"{candidate}: {error}")
+                destination.unlink(missing_ok=True)
+                if attempt > retries:
+                    break
+                if isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError)):
+                    delay = min(30, 2 ** attempt)
+                    log(f"download failed; retrying in {delay}s: {error}")
+                    time.sleep(delay)
+                    continue
+                break
     raise SystemExit("download failed:\n  " + "\n  ".join(errors))
 
 
@@ -853,6 +884,10 @@ def build(
             f"https://codeload.github.com/NousResearch/hermes-agent/tar.gz/refs/tags/v{meta.hermes_version}",
             cache / hermes_name,
             PIN[hermes_name],
+            (
+                f"https://github.com/NousResearch/hermes-agent/archive/refs/tags/v{meta.hermes_version}.tar.gz",
+                f"https://ghfast.top/https://github.com/NousResearch/hermes-agent/archive/refs/tags/v{meta.hermes_version}.tar.gz",
+            ),
         )
         with tempfile.TemporaryDirectory(prefix="hermes-source-") as temp:
             extract_tar(hermes_archive, Path(temp))
