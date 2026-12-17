@@ -131,3 +131,32 @@ test('Desktop 创建、提交、审批、修改及恢复使用同一个官方客
   assert.equal(gateway.requests.at(-1)?.method, 'session.mutate')
   assert.equal(gateway.requests.at(-1)?.params.expected_revision, 7)
 })
+
+test('命名 Profile 事件归属到请求 Profile：审批可响应，快照先于增量', async t => {
+  const { gateway, harness, request } = await connect(t)
+  const session_id = 'work-session'
+  const profile = 'work'
+  gateway.reply = ({ method }) => {
+    if (method !== 'session.resume') {
+      if (method === 'approval.respond') return { prompt_id: 'p', status: 'resolved' }
+      return
+    }
+    // 真实网关事件不带 profile 字段，Profile 只能由请求声明推断。
+    gateway.emitEvent({ session_id, authority_epoch: 1, execution_generation: 2,
+      replay_epoch: 'e', seq: 1, type: 'session.info', payload: { running: true, revision: 7 } })
+    gateway.emitEvent({ session_id, authority_epoch: 1, execution_generation: 2,
+      replay_epoch: 'e', seq: 2, type: 'approval.request', payload: { prompt_id: 'p', choices: ['once'] } })
+    return { session_id, stored_session_id: session_id, revision: 7, execution_generation: 2,
+      running: true, replay_epoch: 'e', last_sequence: 1, prompts: [], messages: [], info: {} }
+  }
+  const start = harness.mark()
+  await request('session.resume', { session_id, profile })
+  const messages = harness.messages.slice(start)
+  const resultIndex = messages.findIndex(m => m.type === 'result')
+  const approvalIndex = messages.findIndex(m => m.type === 'event' && m.event === 'gateway.event'
+    && (m.data as { type?: string })?.type === 'approval.request')
+  assert.ok(resultIndex >= 0 && approvalIndex > resultIndex, '审批事件应在快照结果之后发布')
+  await request('approval.respond', { session_id, profile, prompt_id: 'p', choice: 'once' })
+  assert.equal(gateway.requests.at(-1)?.method, 'approval.respond')
+  assert.equal(gateway.requests.at(-1)?.params.execution_generation, 2)
+})

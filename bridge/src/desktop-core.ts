@@ -15,6 +15,8 @@ export class DesktopCore {
   private readonly sessions = new DesktopSession(randomUUID())
   private readonly stream = new DesktopStream()
   private readonly barriers = new Map<string, Barrier>()
+  /** 官方网关事件不带 profile；请求/快照声明的归属在此记住，供事件路由复用。 */
+  private readonly sessionProfiles = new Map<string, string>()
   private closed = false
 
   constructor(private readonly client: GatewayClient, private readonly publish: (event: Fields) => void) {}
@@ -22,11 +24,29 @@ export class DesktopCore {
   close(): void {
     this.closed = true
     this.barriers.clear()
+    this.sessionProfiles.clear()
+  }
+
+  /** 对齐官方 normalizeCanonicalEvent：事件自带 profile 优先，否则按会话归属解析。 */
+  private routeProfile(event: Fields): string {
+    if (typeof event.profile === 'string' && event.profile) return canonicalProfile(event.profile)
+    const sessionId = event.session_id
+    return typeof sessionId === 'string' && sessionId
+      ? this.sessionProfiles.get(sessionId) ?? 'default'
+      : 'default'
+  }
+
+  /** 请求与快照的 profile 声明即会话归属；恢复期的事件早于快照到达，必须提前记住。 */
+  private remember(fields: Fields): void {
+    const sessionId = fields.session_id
+    if (typeof sessionId === 'string' && sessionId && typeof fields.profile === 'string' && fields.profile) {
+      this.sessionProfiles.set(sessionId, canonicalProfile(fields.profile))
+    }
   }
 
   event(event: Fields): void {
     if (this.closed) return
-    const profile = canonicalProfile(event.profile)
+    const profile = this.routeProfile(event)
     const key = canonicalSessionKey(event.session_id, profile)
     const barrier = this.barriers.get(key)
     if (barrier) {
@@ -62,7 +82,7 @@ export class DesktopCore {
     for (const event of barrier.frames) {
       if (barrier.epoch && event.replay_epoch === barrier.epoch && typeof event.seq === 'number'
         && event.seq <= (barrier.sequence ?? -1)) continue
-      this.forward(event, canonicalProfile(event.profile))
+      this.forward(event, this.routeProfile(event))
     }
   }
 
@@ -79,10 +99,12 @@ export class DesktopCore {
 
   async request(method: string, params: Fields, timeout: number | undefined, desktop: boolean,
     afterReply: Array<() => void>): Promise<unknown> {
+    this.remember(params)
     const initial = isResume(method) && typeof params.session_id === 'string'
       ? this.hold(canonicalSessionKey(params.session_id, params.profile), afterReply) : undefined
     const send = async (wire: string, prepared: Fields) => {
       if (this.closed) throw new BridgeError('DISCONNECTED', '连接已关闭')
+      this.remember(prepared)
       const profile = canonicalProfile(prepared.profile)
       const key = canonicalSessionKey(prepared.session_id, profile)
       const barrier = isResume(wire) && typeof prepared.session_id === 'string'
