@@ -208,7 +208,13 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
         )
         val tool = posted("正在查询天气")
         assertTrue(tool.flags and Notification.FLAG_ONGOING_EVENT != 0)
-        assertEquals(42, tool.extras.getInt(Notification.EXTRA_PROGRESS))
+        assertEquals("Hermes Go · 执行中", tool.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("正在查询天气 🌤", tool.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals(listOf("停止任务"), tool.actions.map { it.title.toString() })
+        assertFalse(tool.extras.containsKey(Notification.EXTRA_PROGRESS))
+        assertFalse(tool.extras.containsKey(Notification.EXTRA_PROGRESS_MAX))
+        assertFalse(tool.extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE))
+        assertFalse(tool.category == Notification.CATEGORY_PROGRESS)
         assertFalse(tool.extras.toString().contains("绝密输入"))
         assertEquals(Notification.VISIBILITY_PRIVATE, tool.visibility)
         if (Build.VERSION.SDK_INT >= 36) {
@@ -224,6 +230,8 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
             ),
         )
         val approval = posted("请求授权")
+        assertEquals("Hermes Go · 待授权", approval.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals(listOf("允许一次", "拒绝", "查看详情"), approval.actions.map { it.title.toString() })
         assertFalse(approval.extras.toString().contains("访问示例目录"))
         val allow = approval.actions.first { it.title.toString() == "允许一次" }.actionIntent
         assertTrue(approval.actions.any { it.title.toString() == "拒绝" })
