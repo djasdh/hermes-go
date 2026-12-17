@@ -23,5 +23,8 @@
     "tsx": "^4.23.16",
     "typescript": "^5.9.0",
     "ws": "^8.23.2"
+  },
+  "dependencies": {
+    "nanostores": "1.4.2"
   }
 }
