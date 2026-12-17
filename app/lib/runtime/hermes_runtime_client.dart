@@ -90,6 +90,13 @@ class HermesRuntimeClient {
   Future<bool> respondInteraction(Map<String, Object?> response) async =>
       await _methods.invokeMethod<bool>('respondInteraction', response) ?? false;
 
+  /// Answers a Desktop interaction through the Node Bridge; accepts the same
+  /// arguments as [respondInteraction] and returns whether it was delivered.
+  Future<bool> desktopAnswer(Map<String, Object?> args) async {
+    final value = await bridgeCall('desktop.answer', args);
+    return value == true;
+  }
+
   Future<Map<Object?, Object?>> pendingInteraction(String sessionId) async =>
       await _methods.invokeMapMethod<Object?, Object?>('pendingInteraction', sessionId) ?? const {};
 
@@ -126,7 +133,7 @@ class HermesRuntimeClient {
     }
   }
 
-  /// Calls a Node Bridge method (`connect`, `gateway.request`, `gateway.respond`, …).
+  /// Calls a Node Bridge method (`connect`, `desktop.request`, `desktop.respond`, `desktop.state`, `desktop.answer`, …).
   Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
     try {
       return await _methods.invokeMethod<Object?>('bridgeCall', {'method': method, 'params': ?params});

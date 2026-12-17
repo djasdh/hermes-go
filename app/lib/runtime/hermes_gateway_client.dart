@@ -1,61 +1,23 @@
-// Thin adapter over the Hermes Gateway wire protocol.
+// Thin adapter over the Node Bridge Desktop protocol.
 //
-// Native Android (HermesRuntimePlugin) and the Node Bridge already forward any
-// `gateway.request` / `gateway.respond` and every gateway event. This class adds
-// the small amount of Dart-side plumbing: typed notification / server-request
-// streams, capability discovery, timeout passthrough and RPC error helpers. It
-// deliberately contains no feature business logic.
+// All feature RPCs go through `desktop.request {method, params, timeoutMs?,
+// consumer?}` and `desktop.respond`; the default consumer is `flutter`.
+// Conversation state is read from `desktop.state` / `desktop.changed` and is
+// rendered by the controller as an authoritative snapshot. This class only
+// keeps Dart-side plumbing: capability discovery, timeout passthrough, snapshot
+// helpers and RPC error helpers.
 
 import 'dart:async';
 
-import 'hermes_gateway_contract.g.dart';
 import 'hermes_runtime_client.dart';
 
-/// One `gateway.event` notification forwarded by the Bridge.
-class HermesGatewayNotification {
-  const HermesGatewayNotification({
-    required this.type,
-    required this.payload,
-    required this.raw,
-    this.sessionId,
-    this.executionGeneration,
-  });
-
-  final String type;
-  final Map<String, Object?> payload;
-  final Map<String, Object?> raw;
-  final String? sessionId;
-  final int? executionGeneration;
-
-  HermesContractNotification? get contract => HermesGatewayContract.lookupNotification(type);
-  bool get isKnown => contract != null;
-}
-
-/// One server -> client request (approval, clarify, secret, sudo, ...).
-class HermesGatewayServerRequest {
-  const HermesGatewayServerRequest({
-    required this.requestId,
-    required this.method,
-    required this.params,
-    required this.raw,
-    this.executionGeneration,
-  });
-
-  final String requestId;
-  final String method;
-  final Map<String, Object?> params;
-  final Map<String, Object?> raw;
-  final int? executionGeneration;
-
-  HermesContractServerRequest? get contract => HermesGatewayContract.lookupServerRequest(method);
-  bool get isKnown => contract != null;
-}
-
-/// Transport-level call to the Hermes Gateway through the Node Bridge.
+/// Desktop protocol client over the Node Bridge runtime channels.
 class HermesGatewayClient {
   HermesGatewayClient({HermesRuntimeClient? client}) : runtime = client ?? HermesRuntimeClient();
 
   final HermesRuntimeClient runtime;
+
+  static const String defaultConsumer = 'flutter';
 
   Map<String, Object?>? _describeCache;
   Future<Map<String, Object?>?>? _describeInFlight;
@@ -76,39 +38,50 @@ class HermesGatewayClient {
 
   Future<Map<Object?, Object?>> connectionConfig() => runtime.connectionConfig();
 
-  Future<void> saveConnectionConfig(Map<String, Object?> config) =>
-      runtime.saveConnectionConfig(config);
+  Future<void> saveConnectionConfig(Map<String, Object?> config) => runtime.saveConnectionConfig(config);
 
   // ------------------------------------------------------------- RPC
 
-  /// Calls any Gateway method (including `plugin.<id>.<name>` namespaces) and
+  /// Calls any Desktop method (including `plugin.<id>.<name>` namespaces) and
   /// returns the raw JSON result. Prefer [call] when the result is an object.
-  Future<Object?> callRaw(
-    String method, [
-    Map<String, Object?>? params,
+  Future<Object?> callRaw(String method, [Map<String, Object?>? params, Duration? timeout]) =>
+      desktopRequest(method, params, timeout: timeout);
+
+  /// Calls a Desktop method through `desktop.request`, optionally binding the
+  /// consumer. Foreground chat requests use [defaultConsumer] (`flutter`);
+  /// temporary history metadata calls pass a distinct consumer.
+  Future<Object?> desktopRequest(
+    String method,
+    Map<String, Object?>? params, {
     Duration? timeout,
-  ]) async {
+    String? consumer,
+  }) async {
     if (method.trim().isEmpty) {
       throw const HermesRuntimeException('INVALID_PARAMS', 'Gateway 方法名不能为空');
     }
-    return runtime.bridgeCall('gateway.request', {
+    return runtime.bridgeCall('desktop.request', {
       'method': method,
       'params': params ?? const <String, Object?>{},
       if (timeout != null) 'timeoutMs': timeout.inMilliseconds,
+      'consumer': consumer ?? defaultConsumer,
     });
   }
 
   /// Calls [method] and normalizes the result into a JSON object.
-  Future<Map<String, Object?>> call(
-    String method, [
-    Map<String, Object?>? params,
+  Future<Map<String, Object?>> call(String method, [Map<String, Object?>? params, Duration? timeout]) async =>
+      _asObject(await callRaw(method, params, timeout));
+
+  /// Calls [method] on [consumer] and normalizes the result into a JSON object.
+  Future<Map<String, Object?>> callWithConsumer(
+    String method,
+    Map<String, Object?>? params, {
     Duration? timeout,
-  ]) async {
-    final result = await callRaw(method, params, timeout);
+    String? consumer,
+  }) async => _asObject(await desktopRequest(method, params, timeout: timeout, consumer: consumer));
+
+  static Map<String, Object?> _asObject(Object? result) {
     if (result is Map) {
-      return <String, Object?>{
-        for (final entry in result.entries) '${entry.key}': entry.value,
-      };
+      return <String, Object?>{for (final entry in result.entries) '${entry.key}': entry.value};
     }
     if (result == null) return const <String, Object?>{};
     return <String, Object?>{'value': result};
@@ -118,41 +91,35 @@ class HermesGatewayClient {
   Future<Map<String, Object?>> callEmpty(String method, {Duration? timeout}) =>
       call(method, const <String, Object?>{}, timeout);
 
-  /// Answers a Bridge-forwarded server request (`gateway.respond`).
+  /// Answers a Bridge-forwarded server request (`desktop.respond`).
   Future<void> respond(String requestId, Object? result) async {
-    await runtime.bridgeCall('gateway.respond', {
+    await runtime.bridgeCall('desktop.respond', {
       'requestId': requestId,
       'result': result ?? const <String, Object?>{},
     });
   }
 
   /// Rejects a Bridge-forwarded server request with an error frame.
-  Future<void> respondError(
-    String requestId,
-    String message, {
-    int code = -32000,
-  }) async {
-    await runtime.bridgeCall('gateway.respond', {
+  Future<void> respondError(String requestId, String message, {int code = -32000}) async {
+    await runtime.bridgeCall('desktop.respond', {
       'requestId': requestId,
       'error': {'code': code, 'message': message},
     });
   }
 
-  // ------------------------------------------------------------- streams
+  /// Reads the full Desktop session snapshot `{epoch, profile, session_id,
+  /// stored_session_id, version, state}` directly from the Bridge.
+  Future<Map<String, Object?>?> state(String sessionId, {String? profile}) async {
+    final result = await runtime.bridgeCall('desktop.state', {
+      'session_id': sessionId,
+      if (profile != null && profile.isNotEmpty) 'profile': profile,
+    });
+    return result is Map ? _asObject(result) : null;
+  }
 
-  /// Gateway notifications (`message.delta`, `tool.start`, `session.updated`, ...).
-  Stream<HermesGatewayNotification> get notifications => rawEvents
-      .where((event) => event['type'] == 'bridge' && event['event'] == 'gateway.event')
-      .map((event) => _parseNotification(_asMap(event['data'])))
-      .where((notification) => notification != null)
-      .cast<HermesGatewayNotification>();
-
-  /// Server -> client requests forwarded by the Bridge.
-  Stream<HermesGatewayServerRequest> get serverRequests => rawEvents
-      .where((event) => event['type'] == 'bridge' && event['event'] == 'gateway.server_request')
-      .map((event) => _parseServerRequest(_asMap(event['data'])))
-      .where((request) => request != null)
-      .cast<HermesGatewayServerRequest>();
+  /// Delivers an interaction answer (same args as the native
+  /// `respondInteraction` channel) through the Node-owned interaction queue.
+  Future<bool> answer(Map<String, Object?> args) => runtime.desktopAnswer(args);
 
   // ------------------------------------------------------------- capabilities
 
@@ -212,34 +179,6 @@ class HermesGatewayClient {
     _describeInFlight = null;
   }
 
-  // ------------------------------------------------------------- parsing helpers
-
-  HermesGatewayNotification? _parseNotification(Map<String, Object?> data) {
-    final type = _text(data['type']);
-    if (type == null) return null;
-    final payload = _asMap(data['payload']);
-    return HermesGatewayNotification(
-      type: type,
-      payload: payload,
-      raw: data,
-      sessionId: _text(data['session_id']) ?? _text(payload['session_id']),
-      executionGeneration: _int(data['execution_generation']) ?? _int(payload['execution_generation']),
-    );
-  }
-
-  HermesGatewayServerRequest? _parseServerRequest(Map<String, Object?> data) {
-    final method = _text(data['method']);
-    final requestId = _text(data['requestId']);
-    if (method == null || requestId == null) return null;
-    return HermesGatewayServerRequest(
-      requestId: requestId,
-      method: method,
-      params: _asMap(data['params']),
-      raw: data,
-      executionGeneration: _int(data['execution_generation']),
-    );
-  }
-
   static bool _isMethodMissing(HermesRuntimeException failure) {
     final code = hermesRpcCode(failure);
     final message = (failure.message ?? '').toLowerCase();
@@ -255,9 +194,7 @@ class HermesGatewayClient {
 
 Map<String, Object?> _asMap(Object? value) {
   if (value is Map) {
-    return <String, Object?>{
-      for (final entry in value.entries) '${entry.key}': entry.value,
-    };
+    return <String, Object?>{for (final entry in value.entries) '${entry.key}': entry.value};
   }
   return const <String, Object?>{};
 }
@@ -292,6 +229,8 @@ String? hermesRpcReason(Object failure) {
   final data = hermesRpcData(failure);
   final reason = _text(data['reason']);
   if (reason != null) return reason;
-  if (failure is HermesRuntimeException) return _text(failure.message) ?? failure.code;
+  if (failure is HermesRuntimeException) {
+    return _text(failure.message) ?? failure.code;
+  }
   return null;
 }
