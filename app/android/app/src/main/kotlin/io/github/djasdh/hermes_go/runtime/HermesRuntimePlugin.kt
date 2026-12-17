@@ -1,7 +1,6 @@
 package io.github.djasdh.hermes_go.runtime
 
 import android.util.Log
-import io.github.djasdh.hermes_go.hermes.fields
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
@@ -50,8 +49,6 @@ class HermesRuntimePlugin :
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "getStatus" -> result.success(controller.statusMap())
-            "respondInteraction" -> controller.notifications.answer(call.arguments.fields()) { result.success(it) }
-            "pendingInteraction" -> result.success(controller.notifications.promptEvent(call.arguments as? String ?: ""))
             "start" -> {
                 HermesRuntimeService.start(appContext)
                 result.success(true)

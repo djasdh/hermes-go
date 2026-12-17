@@ -4,14 +4,11 @@ import org.json.JSONArray
 import kotlin.math.floor
 
 /**
- * 一条等待用户处理的 Hermes 交互（审批或澄清）。
+ * 一条等待用户处理的 Hermes 交互（审批或澄清）的展示投影。
  *
- * 兼容官方 Gateway 的两条真实路径：
- * - canonical 事件流：`gateway.event` 中的 `approval.request` / `clarify.request`，
- *   通过 `gateway.request` 调用 `approval.respond` / `clarify.respond` 回复；
- * - server→client 请求：`gateway.server_request` 中的
- *   `{requestId, method:"approval"|"clarify", params}`，通过 `gateway.respond` 回复。
- *
+ * 输入是 Node Bridge 会话状态 `prompts` 中的单条投影：
+ * `{kind, approvalKind, prompt_id, requestId, execution_generation, choices, session_id, ...}`。
+ * 回复统一走 `desktop.answer`，参数沿用旧 `respondInteraction` 字段并附带 `profile` 与 `epoch`。
  * 实例只保存安全字段；原始 command/description/path/host 等敏感内容不会进入 [text]。
  */
 internal class HermesInteraction private constructor(
@@ -35,6 +32,10 @@ internal class HermesInteraction private constructor(
     val multiSelect: Boolean,
     /** 重连回放里服务端已经锁定的答案（qid → 原值或 null=跳过）。 */
     val lockedAnswers: Map<String, String?>,
+    /** 审批的展示分类（command/access/network）；非审批为空。 */
+    val approvalKind: String?,
+    /** 审批带编辑内容时必须进入应用查看，不在通知里给一次性按钮。 */
+    val edited: Boolean,
     private val origin: Origin,
 ) {
     data class Question(
@@ -48,190 +49,80 @@ internal class HermesInteraction private constructor(
     private enum class Origin { EVENT, SERVER }
 
     /**
-     * 校验并构造一次回复。
+     * 校验并构造统一 `desktop.answer` 参数。
      *
      * - 审批：answer 必须是协议实际提供的选项之一；绝不自行补出 `always` 等权限。
      * - 澄清单题：有选项时限定在选项内；开放题允许任意文本（空串表示跳过）。
-     * - 批量澄清（多题）：单字符串无法可靠映射到多个 qid，返回 null；
-     *   请使用 [respondAnswers] 或逐题 [respondLock]。
+     * - 结构化 `answers`：批量澄清必须覆盖全部问题；canonical 单题只接受对应 qid。
      */
-    fun respond(answer: String, reason: String? = null): Pair<String, Map<String, Any?>>? {
+    fun answerParams(
+        answer: String,
+        answers: Map<String, String?>? = null,
+        reason: String? = null,
+        profile: String = "default",
+        epoch: Any? = null,
+    ): Map<String, Any?>? {
         if (answer.length > MAX_ANSWER_CHARS || answer.indexOf('\u0000') >= 0) return null
-        return when (kind) {
-            KIND_APPROVAL -> respondApproval(answer, reason)
-            KIND_CLARIFY -> respondClarify(answer)
-            else -> null
+        if (answers != null) {
+            if (kind != KIND_CLARIFY || answers.isEmpty()) return null
+            return when (origin) {
+                Origin.EVENT -> {
+                    if (questions.size != 1 || answers.size != 1) return null
+                    val question = questions.first()
+                    val entry = answers.entries.first()
+                    if (entry.key != question.qid && entry.key != promptId) return null
+                    val value = entry.value ?: return null
+                    if (!validAnswer(question, value, allowEmptySkip = true)) return null
+                    baseParams(answer, profile, epoch) + mapOf("answers" to linkedMapOf(entry.key to value))
+                }
+                Origin.SERVER -> {
+                    if (requestId == null || questions.isEmpty()) return null
+                    if (answers.size != questions.size) return null
+                    val byId = questions.associateBy { it.qid }
+                    val result = LinkedHashMap<String, String>()
+                    for ((qid, rawValue) in answers) {
+                        val value = rawValue ?: return null
+                        val question = byId[qid] ?: return null
+                        if (!validAnswer(question, value, allowEmptySkip = true)) return null
+                        result[qid] = value
+                    }
+                    baseParams(answer, profile, epoch) + mapOf("answers" to result)
+                }
+            }
         }
+
+        val reasonOut: String? = when (kind) {
+            KIND_APPROVAL -> {
+                if (answer.isEmpty() || answer !in choices) return null
+                if (origin == Origin.SERVER && answer == "deny" && !reason.isNullOrBlank()) reason.trim() else null
+            }
+            KIND_CLARIFY -> {
+                if (questions.size != 1) return null
+                val question = questions.first()
+                if (!validAnswer(question, answer, allowEmptySkip = true)) return null
+                null
+            }
+            else -> return null
+        }
+        val params = baseParams(answer, profile, epoch)
+        if (reasonOut != null) params["reason"] = reasonOut
+        return params
     }
 
-    /**
-     * 复杂反问的结构化一次性回执：`qid -> 答案`，值为 null 表示跳过该题。
-     *
-     * server 路径会构造 `gateway.respond` 的 `{answers: {qid: value}}`；
-     * canonical 单题可传 `{qid 或 promptId: 答案}`。未知 qid、非法选项、超长答案均拒绝。
-     */
-    fun respondAnswers(answers: Map<String, String?>): Pair<String, Map<String, Any?>>? {
-        if (kind != KIND_CLARIFY || answers.isEmpty()) return null
-        if (origin == Origin.EVENT) {
-            if (questions.size != 1) return null
-            val question = questions.first()
-            if (answers.size != 1) return null
-            val entry = answers.entries.first()
-            if (entry.key != question.qid && entry.key != promptId) return null
-            return respond(entry.value ?: "")
-        }
-
-        val request = requestId ?: return null
-        val byId = questions.associateBy { it.qid }
-        val result = LinkedHashMap<String, Any?>()
-        for ((qid, raw) in answers) {
-            val question = byId[qid] ?: return null
-            if (raw != null && !validAnswer(question, raw, allowEmptySkip = true)) return null
-            result[qid] = raw
-        }
-        return "gateway.respond" to mapOf(
-            "requestId" to request,
-            "result" to mapOf("answers" to result),
+    private fun baseParams(answer: String, profile: String, epoch: Any?): LinkedHashMap<String, Any?> =
+        linkedMapOf(
+            "session_id" to sessionId,
+            "execution_generation" to generation,
+            "prompt_id" to promptId,
+            "requestId" to requestId,
+            "kind" to kind,
+            "answer" to answer,
+            "profile" to profile,
+            "epoch" to epoch,
         )
-    }
-
-    /**
-     * 结构化多选回执：仅适用于单题澄清。多选会序列化为协议要求的 JSON 字符串数组；
-     * 单选传入 0/1 个值。所有值都必须是题目实际给出的选项。
-     */
-    fun respondSelection(selected: List<String>): Pair<String, Map<String, Any?>>? {
-        if (kind != KIND_CLARIFY) return null
-        val question = questions.singleOrNull() ?: return null
-        if (!question.multiSelect) {
-            if (selected.isEmpty()) return respond("")
-            if (selected.size != 1) return null
-            return respond(selected[0])
-        }
-        if (selected.size > question.choices.size) return null
-        if (selected.toSet().size != selected.size) return null
-        if (question.choices.isNotEmpty() && selected.any { it !in question.choices }) return null
-        if (selected.any { it.isEmpty() || it.length > MAX_CHOICE_CHARS || it.indexOf('\u0000') >= 0 }) return null
-        return respond(encodeStringArray(selected))
-    }
-
-    /**
-     * 批量澄清逐题锁定（官方 `clarify.lock`），answer 为 null 表示跳过该题。
-     * 仅支持 server→client 的批量澄清；最后一题锁定后由服务端自行结算。
-     */
-    fun respondLock(questionId: String, answer: String?): Pair<String, Map<String, Any?>>? {
-        if (kind != KIND_CLARIFY || origin != Origin.SERVER) return null
-        val request = requestId ?: return null
-        val question = questions.firstOrNull { it.qid == questionId } ?: return null
-        if (answer != null && !validAnswer(question, answer, allowEmptySkip = true)) return null
-        return "gateway.request" to mapOf(
-            "method" to "clarify.lock",
-            "params" to mapOf(
-                "request_id" to request,
-                "question_id" to questionId,
-                "answer" to answer,
-            ),
-        )
-    }
-
-    /** 是否被对应的 `approval.settled` / `clarify.settled` 事件结算。 */
-    fun matchesSettled(event: Map<String, Any?>): Boolean {
-        val type = event["type"] as? String ?: return false
-        val expectedType = when (kind) {
-            KIND_APPROVAL -> "approval.settled"
-            KIND_CLARIFY -> "clarify.settled"
-            else -> return false
-        }
-        if (type != expectedType) return false
-        val payload = fields(event["payload"]) ?: return false
-        val settledPrompt = payload["prompt_id"] as? String ?: return false
-        if (settledPrompt != promptId || !validId(settledPrompt)) return false
-
-        val envelopeSession = event["session_id"]
-        val payloadSession = payload["session_id"]
-        if (envelopeSession == null && payloadSession == null) return false
-        if (envelopeSession != null) {
-            if (envelopeSession !is String || envelopeSession != sessionId) return false
-        }
-        if (payloadSession != null) {
-            if (payloadSession !is String || payloadSession != sessionId) return false
-        }
-
-        val envelopeGen = when (val raw = event["execution_generation"]) {
-            null -> null
-            else -> asLong(raw) ?: return false
-        }
-        val payloadGen = when (val raw = payload["execution_generation"]) {
-            null -> null
-            else -> asLong(raw) ?: return false
-        }
-        if (envelopeGen != null && payloadGen != null && envelopeGen != payloadGen) return false
-        val eventGen = envelopeGen ?: payloadGen
-        if (generation != null && (eventGen == null || eventGen != generation)) return false
-        return true
-    }
 
     override fun toString(): String =
         "HermesInteraction(kind=$kind, sessionId=$sessionId, promptId=$promptId, requestId=$requestId, generation=$generation)"
-
-    private fun respondApproval(answer: String, reason: String?): Pair<String, Map<String, Any?>>? {
-        if (answer.isEmpty() || answer !in choices) return null
-        return when (origin) {
-            Origin.EVENT -> {
-                val expectedGeneration = generation ?: return null
-                "gateway.request" to mapOf(
-                    "method" to "approval.respond",
-                    "params" to mapOf(
-                        "session_id" to sessionId,
-                        "execution_generation" to expectedGeneration,
-                        "prompt_id" to promptId,
-                        "choice" to answer,
-                    ),
-                )
-            }
-            Origin.SERVER -> {
-                val request = requestId ?: return null
-                "gateway.respond" to mapOf(
-                    "requestId" to request,
-                    "result" to buildMap {
-                        put("choice", answer)
-                        if (answer == "deny" && !reason.isNullOrBlank()) put("reason", reason.trim())
-                    },
-                )
-            }
-        }
-    }
-
-    private fun respondClarify(answer: String): Pair<String, Map<String, Any?>>? {
-        return when (origin) {
-            Origin.EVENT -> {
-                // canonical 事件一次只承载一个 clarify 问题，协议只接受单字符串答案。
-                if (questions.size != 1) return null
-                val question = questions.first()
-                if (!validAnswer(question, answer, allowEmptySkip = true)) return null
-                val expectedGeneration = generation ?: return null
-                "gateway.request" to mapOf(
-                    "method" to "clarify.respond",
-                    "params" to mapOf(
-                        "session_id" to sessionId,
-                        "execution_generation" to expectedGeneration,
-                        "prompt_id" to promptId,
-                        "answer" to answer,
-                    ),
-                )
-            }
-            Origin.SERVER -> {
-                // 批量的多个 qid 不能由一个字符串安全推断，必须走结构化回执。
-                if (questions.size != 1) return null
-                val question = questions.first()
-                if (!validAnswer(question, answer, allowEmptySkip = true)) return null
-                val request = requestId ?: return null
-                "gateway.respond" to mapOf(
-                    "requestId" to request,
-                    "result" to mapOf("answers" to mapOf(question.qid to answer)),
-                )
-            }
-        }
-    }
 
     companion object {
         private const val KIND_APPROVAL = "approval"
@@ -247,84 +138,54 @@ internal class HermesInteraction private constructor(
         private val APPROVAL_CHOICES = setOf("once", "session", "always", "deny")
 
         /**
-         * 解析整条 GatewayEvent（`gateway.event` 的 data）。
-         * 只接受官方 canonical 的 `approval.request` / `clarify.request`。
-         */
-        fun fromEvent(event: Map<String, Any?>): HermesInteraction? {
-            val type = event["type"] as? String ?: return null
-            val expectedKind = when (type) {
-                "approval.request" -> KIND_APPROVAL
-                "clarify.request" -> KIND_CLARIFY
-                else -> return null
-            }
-            val payload = fields(event["payload"]) ?: return null
-            when (val payloadKind = payload["kind"]) {
-                null -> Unit
-                is String -> if (payloadKind != expectedKind) return null
-                else -> return null
-            }
-
-            val envelopeSession = event["session_id"]
-            val payloadSession = payload["session_id"]
-            val sessionId = when {
-                envelopeSession != null -> envelopeSession as? String ?: return null
-                payloadSession != null -> payloadSession as? String ?: return null
-                else -> return null
-            }
-            if (!validId(sessionId)) return null
-            if (payloadSession != null) {
-                val nested = payloadSession as? String ?: return null
-                if (nested != sessionId) return null
-            }
-
-            val envelopeGen = when (val raw = event["execution_generation"]) {
-                null -> null
-                else -> asLong(raw) ?: return null
-            }
-            val payloadGen = when (val raw = payload["execution_generation"]) {
-                null -> null
-                else -> asLong(raw) ?: return null
-            }
-            if (envelopeGen != null && payloadGen != null && envelopeGen != payloadGen) return null
-            val generation = envelopeGen ?: payloadGen ?: return null
-            if (generation < 0) return null
-
-            val promptId = (payload["prompt_id"] as? String)?.takeIf(::validId) ?: return null
-
-            // canonical 事件不是 server→client 请求帧：即使信封/载荷带了 request_id，
-            // 回复也必须走 gateway.request 的 approval.respond / clarify.respond，
-            // 所以 requestId 只用于 server 路径，canonical 一律为 null。
-            when (val rawRequestId = payload["request_id"] ?: event["request_id"]) {
-                null -> Unit
-                is String -> if (!validId(rawRequestId)) return null
-                else -> return null
-            }
-
-            return when (expectedKind) {
-                KIND_APPROVAL -> parseCanonicalApproval(sessionId, generation, promptId, payload)
-                else -> parseCanonicalClarify(sessionId, generation, promptId, payload)
-            }
-        }
-
-        /**
-         * 解析 `gateway.server_request` 的 data：`{requestId, method, params}`。
+         * 解析 Node 会话状态 `prompts` 中的单条投影。
          *
-         * 官方 ServerRequestMap 的真实方法是 `approval` / `clarify`（不是事件名
-         * `approval.request` / `clarify.request`）；未知方法（sudo、secret、设备请求等）安全忽略。
+         * `requestId` 非空表示真实传输层 server request；为空表示 canonical 交互。
+         * 两种来源都保持各自的校验边界，不把传输层编号当作 canonical prompt id。
          */
-        fun fromServer(data: Map<String, Any?>): HermesInteraction? {
-            val requestId = (data["requestId"] as? String)?.takeIf(::validId) ?: return null
-            val method = data["method"] as? String ?: return null
-            val kind = when (method) {
-                "approval" -> KIND_APPROVAL
-                "clarify" -> KIND_CLARIFY
+        fun fromPrompt(raw: Map<String, Any?>): HermesInteraction? {
+            val kind = when (val value = raw["kind"]) {
+                KIND_APPROVAL, KIND_CLARIFY -> value
                 else -> return null
             }
-            val params = fields(data["params"]) ?: return null
-            val sessionId = (params["session_id"] as? String)?.takeIf(::validId) ?: return null
+            val sessionId = (raw["session_id"] as? String)?.takeIf(::validId) ?: return null
+            val promptId = (raw["prompt_id"] as? String)?.takeIf(::validId) ?: return null
+            val requestId = when (val value = raw["requestId"]) {
+                null -> null
+                is String -> value.takeIf(::validId) ?: return null
+                else -> return null
+            }
+            val generation = when (val value = raw["execution_generation"]) {
+                null -> null
+                else -> asLong(value)?.takeIf { it >= 0 } ?: return null
+            }
+
+            val payload = linkedMapOf<String, Any?>()
+            for ((key, value) in raw) if (key is String) payload[key] = value
+            payload["session_id"] = sessionId
+            payload["prompt_id"] = promptId
+            payload["execution_generation"] = generation
+
             return when (kind) {
-                KIND_APPROVAL -> parseServerApproval(sessionId, requestId, params)
-                else -> parseServerClarify(sessionId, requestId, params)
+                KIND_APPROVAL -> if (requestId == null) {
+                    if (generation == null) return null
+                    val approvalKind = raw["approvalKind"] as? String
+                    parseCanonicalApproval(sessionId, generation, promptId, payload, approvalKind)
+                } else {
+                    val rawApprovalKind = raw["approvalKind"]
+                    if (rawApprovalKind != null && rawApprovalKind !is String) return null
+                    if (rawApprovalKind is String) payload["kind"] = rawApprovalKind else payload.remove("kind")
+                    payload["request_id"] = promptId
+                    parseServerApproval(sessionId, requestId, payload)
+                }
+                else -> if (requestId == null) {
+                    if (generation == null) return null
+                    parseCanonicalClarify(sessionId, generation, promptId, payload)
+                } else {
+                    payload.remove("kind")
+                    payload["request_id"] = promptId
+                    parseServerClarify(sessionId, requestId, payload)
+                }
             }
         }
 
@@ -333,6 +194,7 @@ internal class HermesInteraction private constructor(
             generation: Long,
             promptId: String,
             payload: Map<String, Any?>,
+            approvalKind: String?,
         ): HermesInteraction? {
             val choices = parseApprovalChoices(payload) ?: return null
             val hasEdit = payload["edit"] != null
@@ -350,6 +212,8 @@ internal class HermesInteraction private constructor(
                 questions = emptyList(),
                 multiSelect = false,
                 lockedAnswers = emptyMap(),
+                approvalKind = approvalKind,
+                edited = hasEdit,
                 origin = Origin.EVENT,
             )
         }
@@ -382,6 +246,8 @@ internal class HermesInteraction private constructor(
                 questions = questions,
                 multiSelect = first.multiSelect,
                 lockedAnswers = locked,
+                approvalKind = null,
+                edited = false,
                 origin = Origin.EVENT,
             )
         }
@@ -453,6 +319,8 @@ internal class HermesInteraction private constructor(
                 questions = emptyList(),
                 multiSelect = false,
                 lockedAnswers = emptyMap(),
+                approvalKind = cardKind,
+                edited = hasEdit,
                 origin = Origin.SERVER,
             )
         }
@@ -485,6 +353,8 @@ internal class HermesInteraction private constructor(
                 questions = questions,
                 multiSelect = first.multiSelect,
                 lockedAnswers = locked,
+                approvalKind = null,
+                edited = false,
                 origin = Origin.SERVER,
             )
         }
@@ -577,6 +447,7 @@ internal class HermesInteraction private constructor(
             if (question.multiSelect) {
                 if (question.choices.isNotEmpty() && answer in question.choices) return true
                 val parsed = parseJsonStringArray(answer) ?: return false
+                if (parsed.size != parsed.toSet().size) return false
                 if (question.choices.isNotEmpty() && parsed.any { it !in question.choices }) return false
                 return true
             }
@@ -598,12 +469,6 @@ internal class HermesInteraction private constructor(
             } catch (_: Exception) {
                 null
             }
-        }
-
-        private fun encodeStringArray(values: List<String>): String {
-            val array = JSONArray()
-            for (value in values) array.put(value)
-            return array.toString()
         }
 
         private fun validQuestionText(question: String): Boolean =
