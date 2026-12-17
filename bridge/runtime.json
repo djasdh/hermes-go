@@ -28,6 +28,7 @@
     "prepared-submissions",
     "desktop-stream",
     "desktop-live",
-    "desktop-live-settings"
+    "desktop-live-settings",
+    "desktop-live-providers"
   ]
 }

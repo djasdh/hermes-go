@@ -28,4 +28,4 @@ Live 设置页提供三个独立语音服务：默认的 Hermes Gateway（GPT-Li
 
 ## 验证
 
-在 `bridge/` 执行 `npm test`。`test/desktop-live.test.ts` 通过本地 HTTP、WebSocket 与合成媒体回执验证委托、回复与资源释放；`test/live-openai*.test.ts` 覆盖标准 OpenAI 与百炼方言的协商、事件翻译和设置映射。设备验收还需检查系统默认助理唤起、权限请求、音轨和实际听感。宿主通过 `bridge/runtime.json` 的 `desktop-live-settings` 能力声明 Live 设置接口；启动时若已选版本缺少 APK 声明的能力，会自动安装并启用内置版本，旧版本目录保留用于失败回滚，运行时页也不允许切回缺少该能力的旧版本。
+在 `bridge/` 执行 `npm test`。`test/desktop-live.test.ts` 通过本地 HTTP、WebSocket 与合成媒体回执验证委托、回复与资源释放；`test/live-openai*.test.ts` 覆盖标准 OpenAI 与百炼方言的协商、事件翻译和设置映射。设备验收还需检查系统默认助理唤起、权限请求、音轨和实际听感。宿主通过 `bridge/runtime.json` 的 `desktop-live-settings` 与 `desktop-live-providers` 能力声明 Live 设置接口及独立提供商支持；启动时若已选版本缺少 APK 声明的能力，会自动安装并启用内置版本，旧版本目录保留用于失败回滚，运行时页也不允许切回缺少该能力的旧版本。
