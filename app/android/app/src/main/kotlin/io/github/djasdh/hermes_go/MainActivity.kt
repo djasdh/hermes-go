@@ -33,6 +33,7 @@ import java.util.TimeZone
 
 class MainActivity : FlutterActivity() {
     private var appChannel: MethodChannel? = null
+    private var chatImagePicker: ChatImagePicker? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -173,6 +174,7 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(DynamicColorPlugin())
         flutterEngine.plugins.add(FeelPlugin())
         flutterEngine.plugins.add(HermesRuntimePlugin())
+        chatImagePicker = ChatImagePicker(this)
         appChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hermes/app")
         appChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -192,6 +194,7 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(null)
                 }
+                "pickImages" -> chatImagePicker?.pick(call, result)
                 // 设置 → 性能 → 刷新率: auto | max | system, and whether Flutter is drawing.
                 "setRefreshRateMode" -> {
                     when (call.argument<String>("mode")) {
@@ -212,14 +215,41 @@ class MainActivity : FlutterActivity() {
                     )
                     result.success(null)
                 }
+                "shareText" -> {
+                    val text = call.argument<String>("text").orEmpty()
+                    if (text.isEmpty()) {
+                        result.success(false)
+                    } else {
+                        try {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, text)
+                                call.argument<String>("subject")?.takeIf { it.isNotBlank() }?.let {
+                                    putExtra(Intent.EXTRA_SUBJECT, it)
+                                }
+                            }
+                            startActivity(Intent.createChooser(send, call.argument<String>("chooserTitle") ?: "分享"))
+                            result.success(true)
+                        } catch (error: Exception) {
+                            result.error("UNAVAILABLE", "无法打开分享面板", error.message)
+                        }
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        chatImagePicker?.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         appChannel?.setMethodCallHandler(null)
         appChannel = null
+        chatImagePicker?.dispose()
+        chatImagePicker = null
         votedView = null
         cachedMaxMode = null
         super.cleanUpFlutterEngine(flutterEngine)

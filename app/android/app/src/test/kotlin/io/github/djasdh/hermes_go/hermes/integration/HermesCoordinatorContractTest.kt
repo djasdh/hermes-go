@@ -276,6 +276,20 @@ class HermesCoordinatorContractTest {
     }
 
     @Test
+    fun chatCanAnswerSecondCardWhileNotificationStillOwnsFirst() {
+        val c = HermesCoordinator()
+        feedServer(c, "approval_simple")
+        feedServer(c, "approval_access_folder")
+        val queue = c.pendingQueue("sess-1")
+        assertEquals(2, queue.size)
+        val second = c.find("srv-approval-access-1", "sess-1", null, "prompt-approval-access-1")!!
+        assertEquals(mapOf("choice" to "deny", "reason" to "目录不匹配"), nestedResult(second.respond("deny", "目录不匹配")!!))
+        c.settled(second)
+        assertEquals(queue.first(), c.prompt)
+        assertNull(c.find("srv-approval-access-1", "sess-1", null, "prompt-approval-access-1"))
+    }
+
+    @Test
     fun serverApprovalAndAccessRequestsBuildGatewayRespondReceipts() {
         val c = HermesCoordinator()
         feedServer(c, "approval_simple")

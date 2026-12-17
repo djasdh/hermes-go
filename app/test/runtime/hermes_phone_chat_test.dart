@@ -132,6 +132,39 @@ void main() {
     expect(chat.error, contains('未送达'));
   });
 
+  test('原生队列与网关重投合并，非首项按独立问题编号回复', () async {
+    final questions = [
+      {'qid': 'q1', 'question': '分支？'},
+      {'qid': 'q2', 'question': '是否继续？'},
+    ];
+    gateway.stream.add({
+      'type': 'interaction',
+      'session_id': 'chat',
+      'prompts': [
+        {'kind': 'approval', 'prompt_id': 'p', 'choices': ['deny']},
+        {'kind': 'clarify', 'prompt_id': 'srv', 'requestId': 'srv', 'questions': questions},
+      ],
+    });
+    gateway.stream.add({
+      'type': 'bridge',
+      'event': 'gateway.server_request',
+      'data': {
+        'method': 'clarify',
+        'requestId': 'srv',
+        'params': {'session_id': 'chat', 'questions': questions},
+      },
+    });
+    expect(chat.pendingPrompts, hasLength(2));
+    final clarify = chat.pendingPrompts.last;
+    expect(clarify.questions, questions);
+    const answers = {'q1': 'main', 'q2': '是'};
+    gateway.response.complete(true);
+    await chat.respondToPrompt(clarify, 'main', answers: answers);
+    expect(gateway.sent!['answers'], answers);
+    expect(gateway.sent!['requestId'], 'srv');
+    expect(chat.pendingPrompts.single.promptId, 'p');
+  });
+
   test('读屏截图只展示文本摘要', () {
     gateway.tool('start', {'name': 'phone_screen'});
     gateway.tool('complete', {

@@ -90,6 +90,17 @@ class HermesRuntimePlugin :
                 }
             }
             "getLogs" -> result.success(controller.logs(call.argument<Int>("limit") ?: 100))
+            "getConnectionConfig" -> result.success(controller.connectionConfigMap())
+            "setConnectionConfig" -> {
+                val raw = call.arguments as? Map<*, *>
+                val next = HermesConnectionConfig.fromMap(raw)
+                if (next.isRemote && next.resolvedUrl.isBlank()) {
+                    result.error("INVALID_CONFIG", "Remote mode requires a server URL", null)
+                    return
+                }
+                controller.saveConnectionConfig(next)
+                result.success(next.toMap())
+            }
             else -> result.notImplemented()
         }
     }

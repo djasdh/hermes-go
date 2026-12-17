@@ -32,6 +32,17 @@ class HermesRuntimeInstaller(
 
     class Failure(val code: String, message: String) : Exception(message)
 
+    /** True when the installed rootfs already matches the packaged archive digest. */
+    fun isCurrent(): Boolean {
+        if (!paths.installed) return false
+        val manifest = try {
+            openAsset(HermesRuntimeManifest.ASSET).use(HermesRuntimeManifest::parse)
+        } catch (_: Exception) {
+            return false
+        }
+        return installedDigest() == manifest.archiveSha256
+    }
+
     /** Returns true when this call installed a new rootfs, false when already current. */
     fun installIfNeeded(): Boolean {
         val manifest = try {

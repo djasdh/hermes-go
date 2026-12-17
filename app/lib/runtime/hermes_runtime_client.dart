@@ -145,6 +145,23 @@ class HermesRuntimeClient {
         : const [];
   }
 
+  Future<Map<Object?, Object?>> connectionConfig() async {
+    try {
+      final value = await _methods.invokeMethod<Object?>('getConnectionConfig');
+      return value is Map ? value.cast<Object?, Object?>() : const {};
+    } on PlatformException catch (error) {
+      throw HermesRuntimeException(error.code, error.message, error.details);
+    }
+  }
+
+  Future<void> saveConnectionConfig(Map<String, Object?> config) async {
+    try {
+      await _methods.invokeMethod<Object?>('setConnectionConfig', config);
+    } on PlatformException catch (error) {
+      throw HermesRuntimeException(error.code, error.message, error.details);
+    }
+  }
+
   Stream<Map<Object?, Object?>> get events => _events
       .receiveBroadcastStream()
       .where((event) => event is Map)

@@ -287,4 +287,364 @@ rootfs resolvers: 198.18.0.2, 114.114.114.114, 223.5.5.5
 `auth.json` 只保存凭据指纹，真正的 key 必须在 `.env` 里（例如
 `DEEPSEEK_API_KEY=...`），否则 Gateway 能启动但无法推理。
 
+## 远程服务器连接（2026-12-16）
+
+对话页右上角的调节图标打开“设置”面板（「连接」/「模型」/「授权」三页）；对话页底部还有模型条与 `＋` 命令按钮。详细控制 UI 见下一节。连接页可选 **本机** 或 **服务器**：
+
+- 本机：`connect {mode:"local"}`，沿用 PRoot 内的 `hermes gateway attach`。
+- 服务器：填服务器地址（`http://host:9120`、`https://host/prefix`、
+  `wss://…` 或裸 `host:port`）和会话令牌。`resolveGatewayUrl` 会把地址规范化成
+  `ws(s)://host[:port][/prefix]/api/ws?token=<token>`，原生侧以
+  `connect {mode:"direct", url, protocols: [], profileId, instanceId}` 直拨。
+
+服务器端（Hermes v1.0.4，官方 “Remote machine” 方式）：
+
+```bash
+# ~/.hermes/.env
+HERMES_DASHBOARD_SESSION_TOKEN=<随机长令牌>
+# 非 loopback 绑定会自动启用鉴权门，token 插件随之注册
+hermes webapp --host 0.0.0.0 --port 9120 --no-open
+```
+
+协议要点：远程 token 网关接受 WebSocket 时不会回显 `hermes-gateway-v1`
+子协议，而 Node `ws` 在客户端提供了子协议、服务端却没选时会以
+`Server sent no subprotocol` 握手失败（表现为 1006）。因此远程模式显式传
+`protocols: []` 表示不带子协议拨号；`DirectAttachProvider` 保留显式空数组，
+只有省略 `protocols` 时才默认 `hermes-gateway-v1`。本机 attach grant 自带的
+子协议列表（含一次性 ticket）不变。
+
+原生侧改动：
+
+- `HermesConnectionConfig`（`hermes_connection` SharedPreferences）保存
+  mode/url/connectUrl/token/cwd/profileId；
+- `HermesRuntimePlugin` 增加 `getConnectionConfig` / `setConnectionConfig`；
+- `HermesRuntimeController.connectWithConfig()` 按模式构造 `connect` 参数，
+  配置变更时 `disconnect` → 重新 `connect`；
+- 远程模式 `session.create` 不传 `cwd`（除非用户显式填写），本机仍默认
+  `/root/workspace`。
+
+真机验证（2026-12-16）：手机（192.168.31.100）连接 Windows 上
+`hermes webapp --host 0.0.0.0 --port 9120`（`token_auth_success`）→
+Bridge `connected=true, canonical=true` → 发送 `run hostname`，服务器
+terminal 工具返回 `LAPTOP-A083P6KS` 并流式回复；再切回本机后 `run date`
+正常。切换时输入 token 只存在应用私有配置里，日志中的连接 URL 已去掉 query。
+
+同一轮重建了 rootfs 资产以带上修复后的 `bridge.cjs`（112.0 MiB，
+archiveBytes 117,433,404，sha256
+`35f848a7335f9aa0762a96003a87d02132ea88cb096ddff58e72e6a2c65be8af`），
+并修复 `ensureInstalled`：此前已安装时直接返回、不比较 `version.json` 的
+`archiveSha256`，导致升级 APK 后新的 rootfs 资产不会生效；现在摘要不一致会
+重新解压（实测 ~25s），`.hermes` 配置保留。
+
+## 控制 UI：模型 / API Key、历史会话、命令面板、授权（2026-12-16）
+
+对话页不再需要用户手输 slash 命令：底部有模型条和 `＋` 命令面板，右上角有历史会话
+和设置入口（设置分「连接 / 模型 / 授权」三页）。控制状态仍全部走官方 Gateway RPC
+（本机 PRoot 与远程服务器共用一套）。实现文件：
+
+- `app/lib/runtime/hermes_control_models.dart`：RPC 返回值的类型化投影与脱敏（含会话摘要）；
+- `app/lib/runtime/hermes_chat_controller.dart`：模型、历史会话、命令、审批状态机；
+- `app/lib/ui/hermes/hermes_model_sheet.dart`、`hermes_history_sheet.dart`、
+  `hermes_command_sheet.dart`、`hermes_settings_sheet.dart`、`hermes_chat_page.dart`。
+
+### 模型与 API Key
+
+- 模型条显示当前模型，点开面板时调用
+  `model.options {include_unconfigured:true, session_id?}`；已配置服务商展开可选模型，
+  未配置的 `api_key` 服务商可搜索、展开并填写 API Key，`oauth`/`aws` 等只提示去
+  Hermes 端登录后刷新，不伪造 Key 输入。
+- `model.save_key {slug, api_key}` 把 Key 写入**当前连接的 Hermes**（手机 PRoot 或
+  服务器 `.hermes/.env`）；Key 只存在于输入框与这次 WS 请求中，不写入 Flutter
+  配置、不进日志，失败提示不回显 Key。移除凭据用 `model.disconnect`（二次确认）。
+- 切换当前会话模型用 `session.mutate {operation:"model", payload:{model, provider}}`。
+  Hermes v1.0.4 canonical owner 会拒绝 `config.set key=model`
+  （`use_session_mutation_model`）。控制器维护 `expected_revision` /
+  `expected_generation`，遇到 `revision_conflict` / `stale_generation` 自动刷新 fence
+  并重试一次；遇到 `confirmation_required` 时弹出价格/风险确认，再用 `confirm` 令牌重试。
+- “同时设为默认模型”通过 `profiles.list` 找到默认 profile 后调用
+  `profiles.configure {name, model, provider}` 持久化到 `config.yaml`；失败时保留
+  会话内切换并提示“仅本次会话”。
+- 注意 v1.0.4 中 `model.options` 返回的是规范化模型名（如 `deepseek-v4-pro`），默认
+  `deepseek/deepseek-chat` 是别名；切换器的还原值以 `session.mutate` 返回的
+  `model/provider` 为准。
+
+### 命令面板
+
+- `＋` 打开底部面板，固定快捷操作：新建会话、历史会话、停止任务、切换模型、压缩上下文、设置
+  会话标题。其余命令来自 `commands.catalog {session_id?}`，按类别折叠并支持搜索；
+  过滤 `desktop` 为 `terminal`/`messaging` 的命令和由客户端接管的命令
+  （`/new` `/reset` `/stop` `/model` `/compress` `/compact` `/title`
+  `/approvals` `/yolo` `/approve` `/deny` 等）。
+- 专用映射：`/new` 本地重置会话（旧的 session 事件会被忽略，下一次发送自动
+  `session.create`）；`/stop` → `session.interrupt`；`/compress` →
+  `session.mutate operation=compress`（v1.0.4 对 `slash.exec /compress` 返回
+  `unsupported_command`）；`/title` → `session.mutate operation=rename`（该服务端
+  没有 `session.title` 方法）。
+- 其余命令按 `commands.catalog` 的 `slash_exec` 元数据选择 `slash.exec` 或
+  `command.dispatch`，遇到 `4018` 或 `unsupported_command` 时在两者间回退。返回结果
+  统一处理：`exec`/`plugin` 渲染成可折叠命令结果卡；`prefill` 回填输入框；
+  `send`/`skill` 用 `message` 提交、用 `display` 作为气泡文本；`alias` 解析目标后
+  重跑（最多 4 层）。
+- 输入框仍只发送自然语言。以 `/` 开头时会在输入框上方提示使用命令面板；如果命中
+  已知命令，直接点发送会被拦截并打开命令面板预填搜索，避免误把 slash 文本当提示词。
+
+### 授权
+
+- 支持两条来源：`gateway.server_request`（`approval.request` / `clarify.request`，
+  通过 `gateway.respond` 回复）和 `gateway.event`（`approval.request` /
+  `clarify.request`，通过 `approval.respond` / `clarify.respond` 回复）。待处理请求
+  进入队列，显示在输入框上方，带命令代码块、描述、path/access、host、工具名、风险
+  标记与复制命令按钮。
+- 授权按钮由服务端 `choices` 决定：`once` 允许一次、`session` 本会话允许、`always`
+  始终允许、`deny` 拒绝；拒绝可展开选填原因。提交中禁用按钮，失败在卡片内显示；
+  `approval.settled` / `clarify.settled` / 取消事件只移除匹配 prompt。重连时
+  `approval.pending` 补拉未决审批并与本地队列-backed 审批对账，同时发送
+  `approval.received` 启动队列计时。
+- 设置→授权页：`config.set {key:"approvals.mode", value:"manual|smart|off"}` 写全局
+  审批模式；“本会话自动批准（YOLO）”用
+  `config.set {session_id, key:"yolo", value:"on|off"}`。**不要传 `scope`**：实测
+  v1.0.4 传 `scope` 会走全局 yolo 分支并改写 `approvals.mode`（`off`/`manual`），
+  而 session 级 yolo 走 `gateway.session_busy_controls.yolo_config`，不改变全局模式。
+  YOLO 在新建会话、切换连接或重启后恢复关闭。`/approve`、`/deny`、`/yolo`、
+  `/approvals` 不在命令面板出现，分别由授权卡与设置页提供。
+
+### 历史会话
+
+按 Hermes Desktop/TUI 的 canonical Gateway 协议实现，全部走 Gateway RPC，不在本地另建
+会话数据库；对话页右上角历史图标或 `＋` 面板的「历史会话」打开历史面板：
+
+- **列表与合并**：canonical 模式下同时拉取
+  `session.list {scope:"live", limit:40, picker:true}` 与
+  `session.list {scope:"stored", limit:40, picker:true}`，live 在前、按 id 去重后合并。
+  当前 live 会话不会被 `scope:"stored"` 返回，因此两步合并是必需的。旧网关不支持
+  `scope`/`picker` 时回退到 `session.list {limit:40}` 并在客户端本地过滤。
+- **搜索与翻页**：搜索框 300ms 防抖，把标题/ID 查询作为 `query` 传给 stored scope
+  （live 行本地过滤）；`next_cursor` 作为 `loadMore` 的 `cursor` 继续翻页，结果按 id
+  去重追加。历史面板也支持下拉刷新和加载更多。
+- **恢复快照与卡片**：`session.resume` 返回的 `messages` 还原气泡（user/assistant/tool/
+  system，跳过 `display_kind:"hidden"`，tool 行保留 name/context/args）；`prompts` 补回
+  待处理审批/澄清卡片。`open_requests`（server→client 请求）按 `method:"approval"`/
+  `"clarify"` + `params` 解析，保留请求帧 `id` 作为 `bridgeRequestId`，回答走
+  `gateway.respond`（clarify 批量问题带 `questions[].qid` 映射）；`request.cancel` 会
+  移除对应卡片。canonical 审批/澄清回答分别使用精确参数集
+  `approval.respond {session_id, execution_generation, prompt_id, choice}` 与
+  `clarify.respond {session_id, execution_generation, prompt_id, answer}`；旧网关
+  （`canonical:false`）才回退到旧 `request_id`/`all` 形状。
+- **切换与连接恢复**：切换会话前会沿用 TUI/Desktop 的 `adoptAttachment` 行为，用
+  `session.detach {session_id, subscription_id, end_reason:"tui_close"}` 释放旧的
+  viewer hold（best-effort），旧 runtime id 事件被忽略；被取代的 resume/新建会话响应
+  会立即释放它拿到的临时 attachment。连接断开再恢复时，记录
+  `_sessionNeedsReattach` 并在重连后按 stored id 自动重新 `session.resume`；旧 runtime
+  已不存在时清除陈旧状态并回退到最近会话恢复。静默刷新历史列表保持当前搜索
+  `sessionsQuery` 不被清空。
+- **自动恢复**：首次连接且当前没有会话时调用 `session.most_recent {}`，有结果则
+  `session.resume` 最近会话；请求进行中发送消息/新建会话会先等待这次恢复结束。
+  用户点「新建会话」后会在当前连接内抑制自动恢复，避免相同连接保存配置时又把旧会话
+  拉回来。
+- **重命名**：沿用 TUI/Desktop 的 `session.mutate {operation:"rename"}`，只带
+  `expected_revision`，不带 `expected_generation`。当前会话直接提交；非当前 stored
+  行先 `session.resume` 读取 revision，再提交 `session.mutate`，最后 `session.detach`
+  释放临时 attachment。
+- **删除**：canonical 模式按 TUI `useSessionDelete` 流程：先
+  `session.resume {session_id}` 获取 `revision`、`execution_generation` 和
+  `subscription_id`，再发
+  `session.mutate {operation:"delete", expected_revision, expected_generation, payload:{}}`；
+  非当前会话删除失败时 `session.detach` 释放临时 attachment；删除当前会话会清空本地
+  对话并显示「会话已删除」通知。旧网关回退到 `session.delete`。
+- **注意**：canonical `session.list` 的 `scope:"stored"` 只列可恢复历史，当前 live
+  会话必须经 live scope 取得；`session.mutate rename` 属 metadata 修改，不要求
+  generation fence；delete 属整体 lineage 删除，必须携带两项 fence。
+
+### 图片上传
+
+对话输入区左侧新增「上传图片」按钮（模型条右侧的 `+` 保留为命令面板入口），
+支持通过 Hermes 的 canonical 附件协议随消息发送图片：
+
+- **原生选图**：`app/android/.../ChatImagePicker.kt` 通过 `hermes/app` 的
+  `pickImages` 方法打开系统照片选择器（Android 13+ 使用 `ACTION_PICK_IMAGES`
+  多选并带 `EXTRA_PICK_IMAGES_MAX`，旧系统回退 `ACTION_GET_CONTENT`）；读取后在
+  后台线程做 EXIF 旋转、长边限制 2048px、压缩为 JPEG/PNG 字节返回，避免直接
+  把相册原图（如 HEIC/超大图）传给 Bridge。
+- **待发送托盘**：`app/lib/ui/hermes/hermes_pending_images.dart` 在输入框上方
+  展示缩略图、文件名与移除按钮；最多 4 张、单张最多 10 MB，客户端按魔数校验
+  PNG / JPEG / GIF / WebP 并规范化文件名。发送期间显示上传中遮罩；新建会话、
+  删除当前会话或切换连接会清空待发送图片。
+- **发送协议**：`HermesChatController.send` 支持「图片 + 文字」与「仅图片」
+  （无文字时使用兜底提示 `看看这张图片里有什么？`）。先 `session.create` /
+  当前会话确保已附加，再逐张调用
+  `image.attach_bytes {session_id, filename, content_base64}` 获取 `path`/`mime`；
+  canonical 连接随后在 `prompt.submit` 中携带
+  `attachments:[{path, mime}]`，旧网关不传该字段，沿用 `image.attach_bytes`
+  的暂存队列。图片附加失败时保留待发送图片并跳过 `prompt.submit`，提示服务端
+  错误原因。
+- **气泡与恢复**：乐观用户气泡显示「图片」/「图片 × N」徽标；恢复会话时沿用
+  Hermes 返回的 transcript 文本（含 `[Image attached at: ...]` 路径提示）。真机
+  实测 `deepseek-flash` 能正确识别上传的几何测试图内容。
+
+### 会话同步、置顶与排队消息（2026-12-17）
+
+继续借鉴 Desktop 的会话控制逻辑：
+
+- **`session.updated` 事件同步**：`_handleGatewayEvent` 在按当前会话过滤事件之前
+  先处理全局 `session.updated`，对当前会话单调采纳 revision（旧 receipt 不回退
+  标题/版本），并同步历史列表中对应会话的标题、置顶状态；`delete`/`archived`/
+  `hidden` 结果会移除本地行。`session.title` 仍作为当前会话重命名首选 RPC，
+  失败时回退到 `session.mutate operation=rename`。
+- **置顶（`session.mutate operation=sidebar`）**：当前会话直接提交
+  `{pinned: bool}`（仅 revision fence，无 generation fence）；非当前 stored 行
+  走 `session.resume → session.mutate(sidebar) → session.detach`。控制器把置顶行
+  稳定排序到列表前面，历史卡片菜单提供「置顶 / 取消置顶」。网关同样支持
+  `sidebar` 的 unread/archived/hidden 字段，但 canonical `session.list` picker
+  暂不返回归档/未读列表，移动端暂只暴露置顶。
+- **临时草稿会话**：尚无服务端会话时 `hasProvisionalSession` 为真，历史面板在
+  「新建会话」下方显示「新会话 · 当前 · 尚未发送消息」草稿行（设备重启/首次安装
+  无历史时也会出现）；草稿行可重命名，`renameProvisionalSession` 先
+  `session.create` 再调用 `session.title` 即时落库并插入当前列表行，避免空会话
+  无法命名。
+- **运行中排队消息**：canonical 会话在 `turnRunning` 时发送改为
+  `prompt.submit {queued: true}`（支持同时携带图片 `attachments`），对话页在
+  运行中且输入框有内容/待发送图片时显示「排队发送」按钮，键盘发送同样走排队；
+  排队消息以「排队中」用户气泡和输入框上方的排队条展示，可点 `×` 调用
+  `prompt.cancel {session_id, admission_id}` 取消。`session.info` 的 `pending`
+  队列增量会同步排队状态并通过 `prompt.receipt` 对账被移除的 admission
+  （取消则移除气泡，开始/完成则转为普通消息）；`session.resume` 快照中的
+  `pending` 也会还原为排队气泡。新建会话前会 best-effort 取消当前会话排队项
+  再 interrupt；旧网关（`canonical == false`）保持运行中不可发送。
+- **搜索口径与坏 cursor 恢复**：live 行改用 `matchesPickerQuery`，与 canonical
+  stored picker 一致：只匹配标题/ID，并支持去除 `-_. ` 标点后的标题匹配，不再
+  用 preview/source/model/cwd 等本地字段产生与 stored 行不一致的结果；`loadMore`
+  遇到失效 cursor（`invalid_params` 指向 cursor 等）会自动清空 cursor 并重载第一页。
+
+### 会话导出分享、幂等删除与日期分组（2026-12-17）
+
+- **导出与分享**：历史面板卡片菜单新增「导出」，命令面板新增 `/export`「导出会话」。
+  控制器 `exportSession` 调用 canonical `session.export {session_id, format:"md", redact:false}`；
+  当前会话直接用 runtime id，非当前 stored 行走 `session.resume → session.export → session.detach`。
+  `hermes_share.dart` 通过 `hermes/app` 的 `shareText`（`Intent.ACTION_SEND` + 系统分享面板）
+  分享 Markdown，分享不可用时回退到剪贴板并提示；旧网关返回「不支持导出会话」，
+  空会话/空内容给出明确错误。
+- **幂等删除**：`deleteSession` 把 `not_found`（reason/code 4001/4007/404）视为已删除，
+  清理本地行与当前会话状态（当前会话回退到临时草稿并提示「会话已删除」）。
+- **运行中删除保护**：非当前行 `running:true` 时直接拒绝并提示
+  「会话正在运行，请先停止任务再删除会话」，不触发 `session.resume`。
+- **历史分组**：历史列表按「置顶 / 今天 / 昨天 / 7 天内 / 30 天内 / 更早」显示分组标题，
+  置顶行单独成组排在前面；卡片菜单的「置顶」与分组标题不再产生歧义。
+
+### Runtime 薄接口（OpenRPC 契约直通，2026-12-17）
+
+上游 Hermes v1.0.4 的 Gateway 契约本身就是机器可读的（`apps/shared/src/gateway-contract.openrpc.json`）。
+本轮不再按 UI 功能逐个手写 RPC，而是直接套用这份契约：
+
+- **契约与生成器**：`tooling/contracts/hermes-gateway-v1.0.4.openrpc.json` 固定上游契约副本；
+  `tooling/gen_hermes_contract.py` 生成 `app/lib/runtime/hermes_gateway_contract.g.dart`
+  （271 个方法、62 个 canonical 方法、21 类 server request、81 个通知，含参数/结果顶层字段与摘要），
+  `--check` 与 `tooling/test_gen_hermes_contract.py` 校验生成物未过期。
+- **传输门面 `HermesGatewayClient`**（`app/lib/runtime/hermes_gateway_client.dart`）：
+  直接包 `HermesRuntimeClient`，提供 `call(method, params)` / `callRaw(method, params, timeout)`
+  （`timeoutMs` 透传 Bridge）、`respond` / `respondError`、`notifications` 与 `serverRequests` 流、
+  `describe` / `capabilities` / `supports` 能力缓存（旧网关缺 `runtime.describe` 时返回空），
+  以及 `hermesRpcCode` / `hermesRpcReason` / `hermesRpcData` 错误提取。
+- **域 Facade `HermesRuntimeApi`**（`app/lib/runtime/hermes_runtime_api.dart`）：
+  `sessions`、`models`、`profiles`、`config`、`tools`、`commands`、`approvals`、`cron`、`projects`、
+  `rollback`、`subagents`、`attachments`、`plugins`、`vault`、`learning`、`info`，全部只是参数映射并返回原始 JSON，
+  不复制 Hermes 行为；`plugins.call` 按 `runtime.describe` 的 `plugin-rpc-v1` 能力门控，
+  `call` / `callRaw` 作为任意 RPC（含插件命名空间）的兜底入口。Facade 覆盖会话后台/旁问/分支/回滚/附件、
+  队列控制（`prompt.replace_queued` / `prompt.resume_queue` / `prompt.steer_queued` / `prompt.resolve_unknown`）、
+  `session.control` / `session.control.read`、MCP 全生命周期（增删、测试、状态、API Key、OAuth）、
+  定时任务增删改查、项目文件夹、档案资产、文件/PDF/媒体附件、凭证库 vault、学习图谱 learning 等本地基础能力。
+- **聊天控制器接入**：`HermesChatController._gatewayRequest` 与 `gateway.respond` 已改走
+  `HermesGatewayClient`，原有聊天/历史/排队/审批行为与测试保持不变。
+- **运行时能力页**：设置面板新增第 4 个标签「运行时」（`hermes_runtime_page.dart`），
+  既展示原始 JSON 探针，也提供直接操作的薄入口：
+  - 工具集：读取 `tools.list`，开关调用 `tools.configure enable/disable`（带当前会话 id）；
+  - 技能：`skills.manage list/search/install` 与 `skills.reload`；
+  - MCP：`mcp.servers.list/add/test/remove`；
+  - 定时任务：`cron.manage list/add/pause/resume/remove`（含已暂停任务）；
+  - 项目：`projects.list/create/set_active/add_folder/archive/delete`；
+  - 配置档案：`profiles.list/describe/create`；
+  - 当前会话：`session.branch`、`session.worktrees`、`rollback.list/restore` 检查点、
+    `subagent.list/steer/tail/interrupt`；
+  - 配置与维护：`config.set`（按 JSON 自动解析布尔/数字/对象/字符串）、`reload.env`、`reload.mcp`；
+  - 只读探针：`runtime.describe`、`gateway.capabilities`、`setup.status`、`ping`、`config.show`、
+    `usage.bars`、`session.list`、`prompt.history.list`、`plugins.list`、`mcp.servers.status`、`subagent.roster`、
+    `vault.list`、`insights.get`、`browser.manage status`；
+  - 自定义 RPC：输入任意 OpenRPC 方法名与 JSON 参数直接调用并显示原始返回（带契约参数提示），
+    未单独做卡片的 `vault.*`、`learning.*`、`session.worktrees`、插件 RPC 等均可从这里直接使用。
+
+### 验证记录
+
+- `flutter analyze --no-pub`：无问题。
+- 全量 Flutter 测试：**803 项全部通过**（薄接口与运行时操作页共 23 项：`hermes_gateway_client_test.dart` 7 项、
+  `hermes_runtime_api_test.dart` 7 项、`hermes_gateway_contract_test.dart` 3 项、
+  `hermes_runtime_page_test.dart` 6 项）；`tooling/test_gen_hermes_contract.py` 2 项通过。
+- Android debug（arm64）薄接口版本：build `2026121700`（versionCode `12170232`），产物
+  `app/build/app/outputs/flutter-apk/app-arm64-debug.apk`。Xiaomi Mi 10 Pro（Android 13，本机模式）实测：
+  设置面板显示 4 个标签；「运行时」页加载真实 `tools.list`（工具开关列表包含 a2a、bot_room、browser 等
+  运行时 toolsets，绑定当前会话时提示“修改当前会话所在档案并重建代理”）；底部「自定义 RPC」以
+  `runtime.describe` / `{}` 执行成功，返回真实 `instance_id`、`profile_id: /root/.hermes`、
+  `authority_epoch: 5` 与 `plugin-rpc-v1` 等能力列表。
+- 批 2 全量 Flutter 测试：**780 项全部通过**（批 2 新增 8 项：`hermes_export_delete_test.dart` 7 项
+  覆盖导出当前/非当前会话、空会话与旧网关、删除幂等与运行中拦截；`hermes_history_sheet_test.dart`
+  在原有 7 项上补充分组标题断言与导出分享 1 项）。其余批 1 新增/更新 21 项：
+  - `test/runtime/hermes_advanced_history_test.dart` 14 项：picker 搜索口径、
+    失效 cursor 自动重载、置顶排序与 `sidebar` 变更、`session.updated` 跨会话
+    更新与当前 revision 单调采纳、临时草稿与 `session.title` 重命名/回退、运行中
+    排队提交/取消/回执对账/快照恢复/带图排队；
+  - `test/runtime/hermes_session_summary_test.dart` +3 项：`matchesPickerQuery`；
+  - `test/ui/hermes_history_sheet_test.dart` 7 项：新增临时草稿行重命名与置顶菜单；
+  - `test/ui/hermes_queued_prompts_test.dart` 1 项：排队条渲染与取消；
+  - `test/runtime/hermes_history_test.dart` +1 项：当前会话优先 `session.title`
+    及不支持时回退 `session.mutate rename`。
+- 图片上传相关 9 项：
+  - `test/runtime/hermes_image_attach_test.dart` 8 项：图片格式/大小/数量校验与
+    文件名规范化、移除待发送图片、canonical `image.attach_bytes` → `prompt.submit`
+    附件顺序与参数、仅图片发送的兜底提示、旧网关不传 `attachments`、附加失败
+    保留图片且不提交、新建会话清空待发送图片；
+  - `test/ui/hermes_pending_images_test.dart` 1 项：待发送缩略图渲染与移除。
+- 历史会话相关新增 37 项：
+  - `test/runtime/hermes_history_test.dart` 17 项：canonical live+stored 列表与去重、query/cursor 翻页、旧网关回退、恢复快照与待处理审批、`open_requests`（含 batch clarify→`gateway.respond`）、首次连接自动恢复、新建会话抑制自动恢复、`tui_close` 释放旧 attachment、resume 遇运行中拒绝、stale resume 释放 attachment、重连按 stored id 重新 attach、rename 无 generation fence、非当前会话 attach→rename→detach、delete 双 fence 与失败 detach、当前会话删除重置、带 field 的 `invalid_params` 不误退旧网关及 query 200 字符校验；
+  - `test/runtime/hermes_session_summary_test.dart` 15 项：canonical/legacy 会话行解析、显示标题/预览、来源映射（含 `local` → 本机）、时间戳秒/毫秒兼容、搜索匹配（含映射后的来源标签）、`copyWith`；
+  - `test/ui/hermes_history_sheet_test.dart` 5 项：列表渲染与「当前」徽标、搜索防抖、点击恢复、菜单重命名、删除确认。
+- 既有验证覆盖仍通过：模型/命令/审批解析、`session.mutate` + `profiles.configure` 默认模型流程、Key 不泄露、审批队列与对账、`/new` 旧事件隔离、命令结果/prefill、相同连接保存不丢会话、YOLO 无 scope 等。
+- Android debug（arm64）构建成功：批 2 为 build `2026121700`（versionCode `12170110`），已安装到
+  Xiaomi Mi 10 Pro（Android 13）并启动到对话页；产物
+  `app/build/app/outputs/flutter-apk/app-arm64-debug.apk`（批 1 为 versionCode `12170041`）。
+- Windows Hermes v1.0.4 Webapp 探针验证了 `model.options`、`session.mutate`
+  `model`/`rename`/`compress preview`、`profiles.configure`、`commands.catalog`、
+  `approval.pending`、`config.set approvals.mode` 以及 session YOLO 不传 scope 的返回。
+- 真机 OPPO PKB110（build `2026121618`，本机模式）已验证：模型面板加载
+  `deepseek/deepseek-chat` + DeepSeek、切换到 `deepseek-v4-pro`（同时设为默认）后
+  模型条更新且面板关闭、API Key 服务商搜索/展开/空值校验。
+- 真机 OPPO PKB110（build `2026121623`，本机模式）完成历史会话面板回归：
+  - 首次连接自动恢复最近会话「友好问候」（6 条消息）；历史面板展示 live+stored 会话、
+    「当前」徽标、时间/消息数/来源，`local` 来源显示为「本机」；
+  - 搜索 `date` 防抖过滤出 3 条匹配会话，`datezzz` 显示「没有匹配的会话」，点清除按钮
+    恢复完整列表；搜索 `local` 时 live 行在本地命中来源字段；
+  - 点击另一条会话 `uname -a` 后恢复消息并关闭面板，重新打开历史面板时「当前」徽标
+    已移动到该会话；
+  - 新建会话并发送一条消息生成持久化临时会话，重命名成功；删除先弹确认框，点「取消」
+    保留记录，点「删除」后从列表移除并提示「会话已删除」；
+  - 命令面板快捷操作「历史会话」入口可打开同一历史面板；
+  - 测试结束后已删除临时会话并恢复「友好问候」。
+- 真机 OPPO PKB110（build `2026121700`，本机模式）完成图片上传回归：
+  - 输入区左侧「上传图片」按钮打开系统照片选择器，选中测试图后返回并显示
+    「待发送图片 · 1/4」缩略图，点「×」可移除；
+  - 仅图片发送（无文字）自动使用兜底提示，助手准确描述测试图内容（深蓝背景、
+    橙红圆、黄色矩形、底部 `HERMES TEST` 文字）；重启后会话恢复可见用户消息与
+    回复；
+  - 图片 + 文字（`Describe image please`）发送成功，用户气泡显示「图片」徽标，
+    助手同样准确识别图片并回复；测试临时会话已删除并恢复「友好问候」。
+- 真机回归（OPPO PKB110 断开后改用全新安装的 Xiaomi Mi 10 Pro，Android 13，
+  build `2026121700`，本机模式）：
+  - 首次启动完成 rootfs 安装并连接「本机 Hermes · 已连接」；无历史会话时打开
+    历史面板显示临时草稿行「新会话 · 当前 · 尚未发送消息」；
+  - 通过草稿行菜单重命名为 `draft_title_ok`，`session.title` 成功即时落库，
+    面板刷新为「draft_title_ok · 当前 · 刚刚 · App」；
+  - 卡片菜单「置顶」调用 `session.mutate sidebar` 成功，行内出现置顶图标，菜单
+    切换为「取消置顶」，再次点击可取消；
+  - 删除当前会话后历史面板重新回到临时草稿行「新会话」；
+  - Mi 10 Pro 为全新安装且未配置 AI 提供方，发送消息会直接返回未连接模型提示，
+    因此运行中排队/取消交互未在该机实际触发（已由运行时单元测试覆盖）；测试
+    会话已删除，应用停留在干净的临时草稿状态。
+
 

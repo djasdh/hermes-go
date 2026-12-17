@@ -54,12 +54,18 @@ data class HermesRuntimeStatus(
             )
             "connection.state" -> {
                 val state = (data?.get("state") as? String)?.takeIf { it.isNotEmpty() }
+                val message = (data?.get("message") as? String)?.takeIf { it.isNotEmpty() }
                 copy(
                     phase = if (state == "connected") HermesRuntimePhase.RUNNING else phase,
                     connection = state ?: connection,
                     canonical = data?.get("canonical") as? Boolean ?: canonical,
                     profileId = (data?.get("profileId") as? String)?.takeIf { it.isNotEmpty() } ?: profileId,
                     instanceId = (data?.get("instanceId") as? String)?.takeIf { it.isNotEmpty() } ?: instanceId,
+                    error = when (state) {
+                        "connected" -> null
+                        "error" -> message ?: error
+                        else -> error
+                    },
                 )
             }
             else -> this

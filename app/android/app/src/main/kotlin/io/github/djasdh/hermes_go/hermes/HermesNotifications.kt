@@ -36,7 +36,7 @@ internal class HermesNotifications(
     private var last: Fields? = null
     private val inFlight = mutableSetOf<HermesInteraction>()
     private val resuming = mutableMapOf<String, Any>()
-    private val displayed = mutableMapOf<String, HermesInteraction>()
+    private val displayed = mutableMapOf<String, List<HermesInteraction>>()
     private val deadlines = mutableMapOf<String, Runnable>()
     private var reconnect = emptyList<String>()
     private var binding: Binding? = null
@@ -133,11 +133,17 @@ internal class HermesNotifications(
                 publish(promptEvent(old))
             }
         }
-        val prompt = state.pending(id)
-        if (displayed[id] === prompt) return
+        val queue = state.pendingQueue(id)
+        val prompt = queue.firstOrNull()
+        if (displayed[id].orEmpty() == queue) return
+        if (displayed[id]?.firstOrNull() === prompt && prompt != null) {
+            displayed[id] = queue
+            publish(promptEvent(id))
+            return
+        }
         deadlines.remove(id)?.let(handler::removeCallbacks)
         if (prompt == null) displayed.remove(id) else {
-            displayed[id] = prompt
+            displayed[id] = queue
             val seconds = (state.source(prompt)["timeout_s"] as? Number)?.toLong()
             if (seconds != null && seconds in 1..86400L) {
                 // 以 Gateway 快照为准，客户端计时到期不能代替用户发送决定。
@@ -150,11 +156,12 @@ internal class HermesNotifications(
     }
 
     fun promptEvent(id: String): Fields {
-        val p = state.pending(id)
-        return mapOf("type" to "interaction", "session_id" to id, "prompt" to p?.let {
-            state.source(p) + mapOf("kind" to p.kind, "prompt_id" to p.promptId, "requestId" to p.requestId,
+        val prompts = state.pendingQueue(id).map { p ->
+            val raw = state.source(p)
+            raw + mapOf("kind" to p.kind, "approvalKind" to raw["kind"], "prompt_id" to p.promptId, "requestId" to p.requestId,
                 "execution_generation" to p.generation, "choices" to p.choices, "session_id" to p.sessionId)
-        })
+        }
+        return mapOf("type" to "interaction", "session_id" to id, "prompt" to prompts.firstOrNull(), "prompts" to prompts)
     }
 
     private fun schedule() {
@@ -252,7 +259,7 @@ internal class HermesNotifications(
             val answers = args["answers"].fields().mapValues { it.value as? String ?: return done(false) }
             if (answers.keys != p.questions.map { it.qid }.toSet()) return done(false)
             p.respondAnswers(answers)
-        } else p.respond(answer)
+        } else p.respond(answer, args["reason"] as? String)
         if (command == null) return done(false)
         send(p, command, done)
     }

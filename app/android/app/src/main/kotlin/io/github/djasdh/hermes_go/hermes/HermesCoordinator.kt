@@ -47,6 +47,7 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
     val phoneView get() = shown?.takeIf { it.active }?.let { phones.forSession(it.id) }
     val activeSessions get() = sessions.values.filter { it.active }.map { it.id }
     fun pending(id: String) = sessions[id]?.prompt
+    fun pendingQueue(id: String) = sessions[id]?.prompts?.values?.map { it.request }.orEmpty()
     fun forget(id: String) { sessions.remove(id) }
     fun source(request: HermesInteraction) = sessions[request.sessionId]?.prompts?.values
         ?.firstOrNull { it.request === request }?.source.orEmpty()
@@ -160,9 +161,11 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
     }
 
     fun find(requestId: String?, sessionId: String?, generation: Long?, promptId: String?): HermesInteraction? =
-        sessions[sessionId]?.prompt?.takeIf {
-            it.requestId == requestId && it.promptId == promptId && (requestId != null || it.generation == generation)
-        }
+        sessions[sessionId]?.prompts?.values?.firstOrNull { pending ->
+            val request = pending.request
+            request.requestId == requestId && request.promptId == promptId &&
+                (requestId != null || request.generation == generation)
+        }?.request
 
     /** 只允许从当前本地动作表取值，快捷选项用索引与动作名隔离。 */
     fun respond(id: String, text: String? = null): BridgeCall? {

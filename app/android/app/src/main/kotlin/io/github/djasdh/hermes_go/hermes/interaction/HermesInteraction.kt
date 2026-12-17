@@ -55,10 +55,10 @@ internal class HermesInteraction private constructor(
      * - 批量澄清（多题）：单字符串无法可靠映射到多个 qid，返回 null；
      *   请使用 [respondAnswers] 或逐题 [respondLock]。
      */
-    fun respond(answer: String): Pair<String, Map<String, Any?>>? {
+    fun respond(answer: String, reason: String? = null): Pair<String, Map<String, Any?>>? {
         if (answer.length > MAX_ANSWER_CHARS || answer.indexOf('\u0000') >= 0) return null
         return when (kind) {
-            KIND_APPROVAL -> respondApproval(answer)
+            KIND_APPROVAL -> respondApproval(answer, reason)
             KIND_CLARIFY -> respondClarify(answer)
             else -> null
         }
@@ -173,7 +173,7 @@ internal class HermesInteraction private constructor(
     override fun toString(): String =
         "HermesInteraction(kind=$kind, sessionId=$sessionId, promptId=$promptId, requestId=$requestId, generation=$generation)"
 
-    private fun respondApproval(answer: String): Pair<String, Map<String, Any?>>? {
+    private fun respondApproval(answer: String, reason: String?): Pair<String, Map<String, Any?>>? {
         if (answer.isEmpty() || answer !in choices) return null
         return when (origin) {
             Origin.EVENT -> {
@@ -192,7 +192,10 @@ internal class HermesInteraction private constructor(
                 val request = requestId ?: return null
                 "gateway.respond" to mapOf(
                     "requestId" to request,
-                    "result" to mapOf("choice" to answer),
+                    "result" to buildMap {
+                        put("choice", answer)
+                        if (answer == "deny" && !reason.isNullOrBlank()) put("reason", reason.trim())
+                    },
                 )
             }
         }

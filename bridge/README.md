@@ -125,7 +125,7 @@ All inbound calls use `{"type":"call","id":<string|number>,"method":"...","param
   "clientVersion": "0.1.0"
 }
 
-// Direct grant mode (tests, pre-authenticated URL)
+// Direct grant mode (tests, pre-authenticated URL, remote server)
 {
   "mode": "direct",
   "url": "ws://127.0.0.1:18642/api/ws",
@@ -135,6 +135,14 @@ All inbound calls use `{"type":"call","id":<string|number>,"method":"...","param
   "timeoutMs": 5000
 }
 ```
+
+For `direct` mode, omit `protocols` to offer the canonical
+`hermes-gateway-v1` subprotocol, or pass `[]` to dial **without** any
+subprotocol. Remote token gateways (`hermes webapp --host … --no-open` with
+`HERMES_DASHBOARD_SESSION_TOKEN`) accept the WebSocket without echoing a
+subprotocol; Node's `ws` rejects such a handshake with `Server sent
+no subprotocol` if one was offered, so remote connections use `protocols: []`
+and put the session token in the URL query (`…/api/ws?token=<token>`).
 
 `connect` resolves only after the official client reports `gateway.ready`
 (which on canonical gateways means the socket opened and `runtime.describe`
