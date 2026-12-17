@@ -258,4 +258,64 @@ void main() {
       expect(find.textContaining('echo ok', findRichText: true), findsWidgets);
     });
   });
+
+  group('thinking default expansion batches', () {
+    test('keeps only the latest batch of up to three thoughts expanded', () {
+      expect(defaultThinkingExpanded(ordinal: 1, count: 1, active: false), isTrue);
+      expect(defaultThinkingExpanded(ordinal: 1, count: 3, active: false), isTrue);
+      expect(defaultThinkingExpanded(ordinal: 3, count: 3, active: false), isTrue);
+      // The 4th thought starts a new batch, so the previous three collapse.
+      expect(defaultThinkingExpanded(ordinal: 1, count: 4, active: false), isFalse);
+      expect(defaultThinkingExpanded(ordinal: 3, count: 4, active: false), isFalse);
+      expect(defaultThinkingExpanded(ordinal: 4, count: 4, active: false), isTrue);
+      expect(defaultThinkingExpanded(ordinal: 4, count: 6, active: false), isTrue);
+      expect(defaultThinkingExpanded(ordinal: 6, count: 6, active: false), isTrue);
+      expect(defaultThinkingExpanded(ordinal: 4, count: 7, active: false), isFalse);
+      expect(defaultThinkingExpanded(ordinal: 7, count: 7, active: false), isTrue);
+    });
+
+    test('active thought expands unless the default-hidden setting is on', () {
+      expect(defaultThinkingExpanded(ordinal: 1, count: 1, active: true), isTrue);
+      expect(defaultThinkingExpanded(ordinal: 1, count: 1, active: true, collapseByDefault: true), isFalse);
+      expect(defaultThinkingExpanded(ordinal: 1, count: 1, active: false, collapseByDefault: true), isFalse);
+    });
+  });
+
+  testWidgets('controlled thinking and tool widgets respect parent expanded state', (tester) async {
+    bool? thinkingTap;
+    bool? toolTap;
+    await tester.pumpWidget(
+      _wrap(
+        SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            children: [
+              HermesThinkingPanel(
+                text: '被折叠的思考内容',
+                expanded: false,
+                onExpandedChanged: (value) => thinkingTap = value,
+              ),
+              const SizedBox(height: 12),
+              HermesToolCard(
+                toolName: 'terminal',
+                detail: '展开的工具详情',
+                expanded: true,
+                onExpandedChanged: (value) => toolTap = value,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.textContaining('被折叠的思考内容', findRichText: true), findsNothing);
+    expect(find.textContaining('展开的工具详情', findRichText: true), findsWidgets);
+    await tester.tap(find.text('Thought'));
+    await tester.pump();
+    expect(thinkingTap, isTrue);
+    await tester.tap(find.text('terminal'));
+    await tester.pump();
+    expect(toolTap, isFalse);
+  });
 }

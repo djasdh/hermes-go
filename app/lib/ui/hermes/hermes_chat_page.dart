@@ -72,6 +72,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
   DateTime? _turnStartedAt;
   Duration _turnElapsed = Duration.zero;
 
+  final Map<String, bool> _expandedOverrides = <String, bool>{};
   ResourceRepository? _resources;
   Future<ResourceRepository?>? _resourcesFuture;
   Timer? _resourceTimer;
@@ -672,15 +673,27 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                                       ),
                                     ),
                                   Expanded(
-                                    child: ListView.builder(
-                                      controller: _scroll,
-                                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-                                      itemCount: _controller.messages.length,
-                                      itemBuilder: (context, index) => _message(
-                                        context,
-                                        _controller.messages[index],
-                                        collapseThinking: collapseThinking,
-                                      ),
+                                    child: Builder(
+                                      builder: (context) {
+                                        final entries = _buildChatEntries(collapseThinking);
+                                        return ListView.builder(
+                                          controller: _scroll,
+                                          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                                          itemCount: entries.length,
+                                          itemBuilder: (context, index) {
+                                            final entry = entries[index];
+                                            return switch (entry) {
+                                              _SummaryEntry() => _summaryRow(context, entry),
+                                              _MessageEntry() => _message(
+                                                context,
+                                                entry.message,
+                                                overrideKey: entry.overrideKey,
+                                                defaultExpanded: entry.defaultExpanded,
+                                              ),
+                                            };
+                                          },
+                                        );
+                                      },
                                     ),
                                   ),
                                 ],
@@ -1118,7 +1131,149 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     );
   }
 
-  Widget _message(BuildContext context, HermesChatMessage message, {bool collapseThinking = false}) {
+  String _overrideKey(String kind, HermesChatMessage message) =>
+      '${_controller.sessionId ?? ''}:$kind:${message.id}';
+
+  void _setExpandedOverride(String key, bool value) {
+    if (!mounted) return;
+    setState(() => _expandedOverrides[key] = value);
+  }
+
+  List<_ChatEntry> _buildChatEntries(bool collapseThinking) {
+    final messages = _controller.messages;
+    final entries = <_ChatEntry>[];
+    var i = 0;
+    while (i < messages.length) {
+      if (messages[i].role == HermesChatRole.user) {
+        entries.add(_MessageEntry(messages[i]));
+        i++;
+      }
+      final start = i;
+      while (i < messages.length && messages[i].role != HermesChatRole.user) {
+        i++;
+      }
+      if (start == i) continue;
+      final segment = messages.sublist(start, i);
+      final isLastSegment = i == messages.length;
+      final running = _controller.turnRunning && isLastSegment;
+
+      final thoughtMessages = <HermesChatMessage>[];
+      final toolMessages = <HermesChatMessage>[];
+      final processMessages = <HermesChatMessage>[];
+      for (final message in segment) {
+        final isThought = message.role == HermesChatRole.assistant && message.reasoning.trim().isNotEmpty;
+        final isTool = message.role == HermesChatRole.tool;
+        if (isThought) thoughtMessages.add(message);
+        if (isTool) toolMessages.add(message);
+        if (isThought || isTool) processMessages.add(message);
+      }
+      final thoughtCount = thoughtMessages.length;
+      final thoughtDefaults = <String, bool>{};
+      for (var t = 0; t < thoughtMessages.length; t++) {
+        final message = thoughtMessages[t];
+        final active = running && message.text.isEmpty && identical(message, messages.last);
+        thoughtDefaults[_overrideKey('t', message)] = defaultThinkingExpanded(
+          ordinal: t + 1,
+          count: thoughtCount,
+          active: active,
+          collapseByDefault: collapseThinking,
+        );
+      }
+
+      if (processMessages.isNotEmpty && !running) {
+        var anyExpanded = false;
+        final overrideKeys = <String>[];
+        for (final message in processMessages) {
+          if (message.role == HermesChatRole.tool) {
+            final key = _overrideKey('c', message);
+            overrideKeys.add(key);
+            if (_expandedOverrides[key] ?? false) anyExpanded = true;
+          } else {
+            final key = _overrideKey('t', message);
+            overrideKeys.add(key);
+            if (_expandedOverrides[key] ?? (thoughtDefaults[key] ?? false)) anyExpanded = true;
+          }
+        }
+        final labelParts = <String>[];
+        if (toolMessages.isNotEmpty) {
+          labelParts.add('${toolMessages.length} ${toolMessages.length == 1 ? 'tool' : 'tools'}');
+        }
+        if (thoughtCount > 0) {
+          labelParts.add('$thoughtCount ${thoughtCount == 1 ? 'thought' : 'thoughts'}');
+        }
+        final turnSeed = (start > 0 && messages[start - 1].role == HermesChatRole.user)
+            ? messages[start - 1].id
+            : messages[start].id;
+        entries.add(
+          _SummaryEntry(
+            key: 'summary:$turnSeed:${messages[start].id}',
+            label: labelParts.join(', '),
+            expanded: anyExpanded,
+            overrideKeys: overrideKeys,
+          ),
+        );
+      }
+
+      for (final message in segment) {
+        final isThought = message.role == HermesChatRole.assistant && message.reasoning.trim().isNotEmpty;
+        if (isThought) {
+          final key = _overrideKey('t', message);
+          entries.add(_MessageEntry(message, overrideKey: key, defaultExpanded: thoughtDefaults[key] ?? false));
+        } else if (message.role == HermesChatRole.tool) {
+          entries.add(_MessageEntry(message, overrideKey: _overrideKey('c', message), defaultExpanded: false));
+        } else {
+          entries.add(_MessageEntry(message));
+        }
+      }
+    }
+    return entries;
+  }
+
+  Widget _summaryRow(BuildContext context, _SummaryEntry entry) {
+    final scheme = Theme.of(context).colorScheme;
+    final glyph = entry.expanded ? '−' : '+';
+    final action = entry.expanded ? '折叠思考与工具调用' : '展开思考与工具调用';
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, right: 18, top: 8, bottom: 4),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: Semantics(
+          button: true,
+          expanded: entry.expanded,
+          label: action,
+          child: Tooltip(
+            message: action,
+            excludeFromSemantics: true,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: () {
+                final target = !entry.expanded;
+                if (!mounted) return;
+                setState(() {
+                  for (final key in entry.overrideKeys) {
+                    _expandedOverrides[key] = target;
+                  }
+                });
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+                child: Text(
+                  '$glyph ${entry.label}',
+                  style: AppType.mono(
+                    size: 12.5,
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.85),
+                    height: 1.3,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _message(BuildContext context, HermesChatMessage message, {String? overrideKey, bool defaultExpanded = false}) {
     final scheme = Theme.of(context).colorScheme;
     final surfaces = AppSurfaces.of(context);
     final colors = AppColors.of(context);
@@ -1207,11 +1362,14 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                 Padding(
                   padding: EdgeInsets.only(bottom: message.text.isNotEmpty ? 10 : 0),
                   child: HermesThinkingPanel(
+                    key: ValueKey('thinking-${message.id}'),
                     text: message.reasoning,
                     active: activeReasoning,
                     elapsed: activeReasoning ? _turnElapsed : null,
                     tokensPerSecond: activeReasoning ? _controller.tokensPerSecond : null,
-                    initiallyExpanded: !collapseThinking,
+                    initiallyExpanded: defaultExpanded,
+                    expanded: overrideKey == null ? null : (_expandedOverrides[overrideKey] ?? defaultExpanded),
+                    onExpandedChanged: overrideKey == null ? null : (value) => _setExpandedOverride(overrideKey, value),
                   ),
                 ),
               if (message.text.isNotEmpty)
@@ -1241,10 +1399,13 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
         return Padding(
           padding: const EdgeInsets.only(left: 2, right: 18, top: 8, bottom: 2),
           child: HermesToolCard(
+            key: ValueKey('tool-${message.id}'),
             toolName: message.toolName ?? 'tool',
             detail: message.detail,
             running: message.running,
             failed: message.failed,
+            expanded: overrideKey == null ? null : (_expandedOverrides[overrideKey] ?? defaultExpanded),
+            onExpandedChanged: overrideKey == null ? null : (value) => _setExpandedOverride(overrideKey, value),
           ),
         );
       case HermesChatRole.command:
@@ -1312,6 +1473,32 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
       ),
     );
   }
+}
+
+sealed class _ChatEntry {
+  const _ChatEntry();
+}
+
+class _MessageEntry extends _ChatEntry {
+  const _MessageEntry(this.message, {this.overrideKey, this.defaultExpanded = false});
+
+  final HermesChatMessage message;
+  final String? overrideKey;
+  final bool defaultExpanded;
+}
+
+class _SummaryEntry extends _ChatEntry {
+  const _SummaryEntry({
+    required this.key,
+    required this.label,
+    required this.expanded,
+    required this.overrideKeys,
+  });
+
+  final String key;
+  final String label;
+  final bool expanded;
+  final List<String> overrideKeys;
 }
 
 // ═══════════════════════════════════════════════════════════════════════

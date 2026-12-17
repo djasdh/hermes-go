@@ -3,6 +3,25 @@ import 'package:flutter/material.dart';
 import '../theme/theme.dart';
 import 'hermes_theme.dart';
 
+/// 思考面板的默认展开规则：
+/// - 开启「思考框默认隐藏」时一律默认折叠；
+/// - 正在生成的当前思考默认展开；
+/// - 同一回合每 3 轮思考为一批，新一批开始时自动折叠之前批次的思考，
+///   始终只默认展开最近的至多 3 轮。
+bool defaultThinkingExpanded({
+  required int ordinal,
+  required int count,
+  required bool active,
+  bool collapseByDefault = false,
+}) {
+  if (collapseByDefault) return false;
+  if (active) return true;
+  if (count <= 0 || ordinal <= 0) return true;
+  final currentBatch = (count - 1) ~/ 3;
+  final myBatch = (ordinal - 1) ~/ 3;
+  return myBatch == currentBatch;
+}
+
 /// 可折叠的思考过程面板。
 ///
 /// - header 常驻，点击切换展开 / 收起；
@@ -17,6 +36,8 @@ class HermesThinkingPanel extends StatefulWidget {
     this.elapsed,
     this.tokensPerSecond,
     this.initiallyExpanded = true,
+    this.expanded,
+    this.onExpandedChanged,
   });
 
   /// 思考内容（可能为空字符串）。
@@ -34,6 +55,12 @@ class HermesThinkingPanel extends StatefulWidget {
   /// 初始是否展开；默认 `true`：展开显示思考内容。
   final bool initiallyExpanded;
 
+  /// 受控展开状态；非 null 时由父组件决定展开 / 收起（例如批量折叠）。
+  final bool? expanded;
+
+  /// 受控模式下用户点击 header 时回调目标状态。
+  final ValueChanged<bool>? onExpandedChanged;
+
   @override
   State<HermesThinkingPanel> createState() => _HermesThinkingPanelState();
 }
@@ -48,6 +75,10 @@ class _HermesThinkingPanelState extends State<HermesThinkingPanel> {
   }
 
   void _toggle() {
+    if (widget.expanded != null) {
+      widget.onExpandedChanged?.call(!widget.expanded!);
+      return;
+    }
     setState(() => _expanded = !_expanded);
   }
 
@@ -57,8 +88,9 @@ class _HermesThinkingPanelState extends State<HermesThinkingPanel> {
     final colors = AppColors.of(context);
     final active = widget.active;
     final hasText = widget.text.trim().isNotEmpty;
+    final expanded = widget.expanded ?? _expanded;
     final title = active ? 'Thinking' : 'Thought';
-    final actionLabel = _expanded ? '收起思考过程' : '展开思考过程';
+    final actionLabel = expanded ? '收起思考过程' : '展开思考过程';
     final tokens = widget.tokensPerSecond;
     final showTokens = tokens != null && tokens.isFinite && tokens > 0;
     final borderRadius = BorderRadius.circular(16);
@@ -75,7 +107,7 @@ class _HermesThinkingPanelState extends State<HermesThinkingPanel> {
           children: [
             Semantics(
               button: true,
-              expanded: _expanded,
+              expanded: expanded,
               label: actionLabel,
               child: Tooltip(
                 message: actionLabel,
@@ -142,7 +174,7 @@ class _HermesThinkingPanelState extends State<HermesThinkingPanel> {
                           ],
                           const SizedBox(width: 4),
                           AnimatedRotation(
-                            turns: _expanded ? 0.5 : 0,
+                            turns: expanded ? 0.5 : 0,
                             duration: const Duration(milliseconds: 180),
                             curve: Curves.easeOutCubic,
                             child: Icon(Icons.expand_more_rounded, size: 18, color: scheme.onSurfaceVariant),
@@ -158,7 +190,7 @@ class _HermesThinkingPanelState extends State<HermesThinkingPanel> {
               duration: const Duration(milliseconds: 180),
               curve: Curves.easeOutCubic,
               alignment: Alignment.topCenter,
-              child: _expanded
+              child: expanded
                   ? Padding(
                       padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                       child: Container(
