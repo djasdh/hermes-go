@@ -177,6 +177,9 @@ model:
   base_url: http://127.0.0.1:{provider.server_port}/v1
   api_key: synthetic-test-only
   context_length: 131072
+security:
+  # 离线复现不得联网：禁用 Hermes 对新 profile 的默认插件延迟安装（git clone）。
+  allow_lazy_installs: false
 gateway:
   unmanaged_idle_exit_seconds: 30
 webapp:
