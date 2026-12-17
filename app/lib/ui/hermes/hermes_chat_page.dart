@@ -944,13 +944,6 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     return '${value.toStringAsFixed(1)} tok/s';
   }
 
-  HermesChatMessage? _lastAssistantMessage() {
-    for (final message in _controller.messages.reversed) {
-      if (message.role == HermesChatRole.assistant) return message;
-    }
-    return null;
-  }
-
   Widget _composerShell(
     BuildContext context, {
     required double radius,
@@ -1196,7 +1189,8 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
             hasReasoning &&
             _controller.turnRunning &&
             message.text.isEmpty &&
-            identical(message, _lastAssistantMessage());
+            _controller.messages.isNotEmpty &&
+            identical(message, _controller.messages.last);
         return Padding(
           padding: const EdgeInsets.only(top: 14, right: 18, left: 2),
           child: Column(

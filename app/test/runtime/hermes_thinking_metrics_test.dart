@@ -147,7 +147,7 @@ void main() {
     await runtime.close();
   });
 
-  test('reasoning parts stay separate from text and multiple reasoning parts join in order', () async {
+  test('each reasoning part becomes a separate Thought segment with its following text', () async {
     await setUpController();
     runtime.onRequest = (method, params) async {
       if (method == 'session.resume') {
@@ -170,11 +170,12 @@ void main() {
     };
 
     expect(await controller.resumeSession('stored-1'), isTrue);
-    expect(controller.messages, hasLength(1));
-    final message = controller.messages.single;
-    expect(message.role, HermesChatRole.assistant);
-    expect(message.text, '答案继续');
-    expect(message.reasoning, '先分析问题\n细节一\n\n再检查细节\n第二行');
+    expect(controller.messages, hasLength(2));
+    expect(controller.messages.every((m) => m.role == HermesChatRole.assistant), isTrue);
+    expect(controller.messages[0].reasoning, '先分析问题\n细节一');
+    expect(controller.messages[0].text, '答案');
+    expect(controller.messages[1].reasoning, '再检查细节\n第二行');
+    expect(controller.messages[1].text, '继续');
   });
 
   test('reasoning-only assistant renders and hidden reasoning rows stay hidden', () async {
@@ -224,14 +225,14 @@ void main() {
     expect(controller.messages.any((m) => m.reasoning.contains('另一条隐藏思考')), isFalse);
   });
 
-  test('explicit tokens_per_s and avg_tps update with snapshots', () async {
+  test('average token rate ignores first-token rate fields and uses cumulative output over turn time', () async {
     await setUpController();
-    final startedAtMs = DateTime.now().millisecondsSinceEpoch - 1000;
+    final startedAtMs = DateTime.now().millisecondsSinceEpoch - 2000;
     runtime.onRequest = (method, params) async {
       if (method == 'session.resume') {
         return _snapshot(
           busy: true,
-          usage: {'tokens_per_s': 42.5},
+          usage: {'tokens_per_s': 999.0, 'avg_tps': 500.0, 'output': 100},
           turnStartedAt: startedAtMs,
         );
       }
@@ -240,21 +241,19 @@ void main() {
 
     expect(await controller.resumeSession('stored-1'), isTrue);
     expect(controller.turnRunning, isTrue);
-    expect(controller.tokensPerSecond, 42.5);
+    // No output delta yet, even though explicit first-token-style rates exist.
+    expect(controller.tokensPerSecond, isNull);
 
     _emitDesktopPatch(runtime, baseVersion: 1, version: 2, patch: {
-      'usage': {'avg_tps': 31.0},
+      'usage': {'tokens_per_s': 999.0, 'avg_tps': 500.0, 'output': 160},
     });
     await _settle();
-    expect(controller.tokensPerSecond, 31.0);
-
-    // Explicit rate fields at the Desktop state top level are also accepted.
-    _emitDesktopPatch(runtime, baseVersion: 2, version: 3, patch: {
-      'usage': <Object?, Object?>{},
-      'tokens_per_s': 17.5,
-    });
-    await _settle();
-    expect(controller.tokensPerSecond, 17.5);
+    final rate = controller.tokensPerSecond;
+    expect(rate, isNotNull);
+    // 60 output tokens over ~2 seconds average = ~30 tok/s, not 999/500.
+    expect(rate!, closeTo(30, 5));
+    expect(rate, isNot(999.0));
+    expect(rate, isNot(500.0));
   });
 
   test('cumulative output delta over turn duration yields token rate', () async {
@@ -321,30 +320,40 @@ void main() {
     await setUpController();
     expect(controller.tokensPerSecond, isNull);
 
+    final startedAtMs = DateTime.now().millisecondsSinceEpoch - 2000;
     runtime.onRequest = (method, params) async {
       if (method == 'session.resume') {
         return _snapshot(
           busy: true,
-          usage: {'tokens_per_s': 48.0},
-          turnStartedAt: DateTime.now().millisecondsSinceEpoch - 1000,
+          usage: {'output': 100},
+          turnStartedAt: startedAtMs,
         );
       }
       return _defaultRequest(method, params);
     };
 
     expect(await controller.resumeSession('stored-1'), isTrue);
-    expect(controller.tokensPerSecond, 48.0);
+    expect(controller.tokensPerSecond, isNull);
 
     _emitDesktopPatch(runtime, baseVersion: 1, version: 2, patch: {
+      'usage': {'output': 160},
+    });
+    await _settle();
+    final finalRate = controller.tokensPerSecond;
+    expect(finalRate, isNotNull);
+    expect(finalRate!, closeTo(30, 5));
+
+    _emitDesktopPatch(runtime, baseVersion: 2, version: 3, patch: {
       'busy': false,
       'usage': null,
     });
     await _settle();
     expect(controller.turnRunning, isFalse);
-    expect(controller.tokensPerSecond, 48.0);
+    expect(controller.tokensPerSecond, isNotNull);
+    expect(controller.tokensPerSecond!, closeTo(finalRate, 2));
 
     // Starting the next turn resets the previous turn's retained value.
-    _emitDesktopPatch(runtime, baseVersion: 2, version: 3, patch: {
+    _emitDesktopPatch(runtime, baseVersion: 3, version: 4, patch: {
       'busy': true,
     });
     await _settle();

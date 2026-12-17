@@ -469,16 +469,18 @@ void main() {
       expect(controller.messages.map((message) => message.role).toList(), [
         HermesChatRole.user,
         HermesChatRole.assistant,
+        HermesChatRole.assistant,
         HermesChatRole.tool,
         HermesChatRole.notice,
       ]);
       expect(controller.messages[0].text, '你好');
       expect(controller.messages[1].text, '你好！');
-      final tool = controller.messages[2];
+      expect(controller.messages[2].reasoning, '思考');
+      final tool = controller.messages[3];
       expect(tool.toolName, 'terminal');
       expect(tool.detail, isNotNull);
       expect(tool.detail, contains('output'));
-      expect(controller.messages[3].text, '系统提示');
+      expect(controller.messages[4].text, '系统提示');
       expect(controller.messages.any((message) => message.text.contains('隐藏行')), isFalse);
 
       expect(controller.pendingPrompts, hasLength(1));
