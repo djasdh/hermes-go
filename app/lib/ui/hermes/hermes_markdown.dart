@@ -1,156 +1,110 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
 
-/// Minimal Markdown rendering for assistant messages: fenced code blocks,
-/// inline `code` and **bold**. Anything else stays literal text, which keeps
-/// streamed partial output readable while it arrives.
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+
+/// Markdown 渲染器（基于 flutter_markdown_plus，原 flutter_markdown 的延续）。
+///
+/// 支持标题、段落、粗体 / 斜体 / 删除线、无序 / 有序 / 任务列表、引用、链接、
+/// 表格、分隔线、行内代码与围栏代码块；样式跟随当前莱茵主题，可选中复制。
+/// 既用于助手消息，也可作为 Markdown 文档的通用视图。
 class HermesMarkdown extends StatelessWidget {
-  const HermesMarkdown(this.text, {super.key, this.style});
+  const HermesMarkdown(this.text, {super.key, this.style, this.selectable = true});
 
   final String text;
   final TextStyle? style;
+  final bool selectable;
 
   @override
   Widget build(BuildContext context) {
-    final segments = _split(text);
-    if (segments.length == 1 && !segments.single.isCode) {
-      return SelectableText.rich(
-        TextSpan(children: _inline(context, segments.single.text, style)),
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (final segment in segments)
-          if (segment.isCode)
-            _CodeBlock(segment.text)
-          else if (segment.text.trim().isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
-              child: SelectableText.rich(
-                TextSpan(children: _inline(context, segment.text, style)),
-              ),
-            ),
-      ],
-    );
-  }
-
-  static List<_Segment> _split(String source) {
-    final segments = <_Segment>[];
-    var cursor = 0;
-    while (true) {
-      final open = source.indexOf('```', cursor);
-      if (open < 0) {
-        if (cursor < source.length) {
-          segments.add(_Segment(source.substring(cursor), false));
-        }
-        break;
-      }
-      if (open > cursor) {
-        segments.add(_Segment(source.substring(cursor, open), false));
-      }
-      final bodyStart = source.indexOf('\n', open + 3);
-      final close = source.indexOf('```', bodyStart < 0 ? open + 3 : bodyStart);
-      if (close < 0) {
-        // Unterminated fence while streaming: keep it as plain text.
-        segments.add(_Segment(source.substring(open), false));
-        break;
-      }
-      final body = source.substring(bodyStart < 0 ? open + 3 : bodyStart + 1, close);
-      segments.add(_Segment(body.trimRight(), true));
-      cursor = close + 3;
-    }
-    return segments;
-  }
-
-  static List<InlineSpan> _inline(
-    BuildContext context,
-    String source,
-    TextStyle? style,
-  ) {
     final scheme = Theme.of(context).colorScheme;
-    final base = style ?? const TextStyle(fontSize: 15, height: 1.55);
-    final codeStyle = base.copyWith(
+    final base = (style ?? TextStyle(fontSize: 15.5, height: 1.6, color: scheme.onSurface)).copyWith(
+      color: style?.color ?? scheme.onSurface,
+    );
+    final fs = base.fontSize ?? 15.5;
+    final cellBase = base.copyWith(fontSize: fs - 1, height: 1.45);
+    final codeBase = TextStyle(
       fontFamily: 'JetBrainsMono',
-      fontSize: (base.fontSize ?? 15) - 1,
-      backgroundColor: scheme.surfaceContainerHighest,
+      fontSize: fs - 2,
+      height: 1.5,
       color: scheme.onSurface,
     );
-    final spans = <InlineSpan>[];
-    var rest = source;
-    while (rest.isNotEmpty) {
-      final tick = rest.indexOf('`');
-      final star = rest.indexOf('**');
-      final next = _firstNonNegative(tick, star);
-      if (next < 0) {
-        spans.add(TextSpan(text: rest, style: base));
-        break;
-      }
-      if (next > 0) spans.add(TextSpan(text: rest.substring(0, next), style: base));
-      if (next == tick) {
-        final end = rest.indexOf('`', tick + 1);
-        if (end < 0) {
-          spans.add(TextSpan(text: rest.substring(tick), style: base));
-          break;
-        }
-        spans.add(TextSpan(text: rest.substring(tick + 1, end), style: codeStyle));
-        rest = rest.substring(end + 1);
-      } else {
-        final end = rest.indexOf('**', star + 2);
-        if (end < 0) {
-          spans.add(TextSpan(text: rest.substring(star), style: base));
-          break;
-        }
-        spans.add(TextSpan(
-          text: rest.substring(star + 2, end),
-          style: base.copyWith(fontWeight: FontWeight.w600),
-        ));
-        rest = rest.substring(end + 2);
-      }
-    }
-    return spans;
-  }
+    final h1 = base.copyWith(fontSize: fs + 8, fontWeight: FontWeight.w700, height: 1.3);
+    final h2 = base.copyWith(fontSize: fs + 5, fontWeight: FontWeight.w700, height: 1.3);
+    final h3 = base.copyWith(fontSize: fs + 3, fontWeight: FontWeight.w700, height: 1.35);
+    final h4 = base.copyWith(fontSize: fs + 1, fontWeight: FontWeight.w700, height: 1.4);
+    final h5 = base.copyWith(fontSize: fs, fontWeight: FontWeight.w700, height: 1.4);
+    final h6 = base.copyWith(fontSize: fs - 1, fontWeight: FontWeight.w700, height: 1.4, color: scheme.onSurfaceVariant);
+    final rule = BorderSide(color: scheme.outlineVariant, width: 1);
 
-  static int _firstNonNegative(int a, int b) {
-    if (a < 0) return b;
-    if (b < 0) return a;
-    return a < b ? a : b;
-  }
-}
-
-class _Segment {
-  const _Segment(this.text, this.isCode);
-
-  final String text;
-  final bool isCode;
-}
-
-class _CodeBlock extends StatelessWidget {
-  const _CodeBlock(this.code);
-
-  final String code;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.symmetric(vertical: 6),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest,
+    final styleSheet = MarkdownStyleSheet(
+      p: base,
+      pPadding: const EdgeInsets.only(bottom: 4),
+      a: base.copyWith(
+        color: scheme.primary,
+        decoration: TextDecoration.underline,
+        decorationColor: scheme.primary.withValues(alpha: 0.5),
+      ),
+      em: base.copyWith(fontStyle: FontStyle.italic),
+      strong: base.copyWith(fontWeight: FontWeight.w700),
+      del: base.copyWith(decoration: TextDecoration.lineThrough),
+      code: codeBase.copyWith(
+        fontSize: fs - 1.5,
+        backgroundColor: scheme.surfaceContainerHighest,
+      ),
+      h1: h1,
+      h2: h2,
+      h3: h3,
+      h4: h4,
+      h5: h5,
+      h6: h6,
+      h1Padding: const EdgeInsets.only(top: 8, bottom: 4),
+      h2Padding: const EdgeInsets.only(top: 8, bottom: 3),
+      h3Padding: const EdgeInsets.only(top: 6, bottom: 2),
+      h4Padding: const EdgeInsets.only(top: 6, bottom: 2),
+      h5Padding: const EdgeInsets.only(top: 4, bottom: 2),
+      h6Padding: const EdgeInsets.only(top: 4, bottom: 2),
+      blockSpacing: 8,
+      listIndent: 22,
+      listBullet: base,
+      listBulletPadding: const EdgeInsets.only(right: 6),
+      blockquote: base.copyWith(color: scheme.onSurfaceVariant),
+      blockquotePadding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
+      blockquoteDecoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(10),
+        border: Border(left: BorderSide(color: scheme.primary, width: 3)),
+      ),
+      codeblockPadding: const EdgeInsets.all(12),
+      codeblockDecoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: scheme.outlineVariant),
       ),
-      child: SelectableText(
-        code,
-        style: TextStyle(
-          fontFamily: 'JetBrainsMono',
-          fontSize: 12.5,
-          height: 1.45,
-          color: scheme.onSurface,
-        ),
-      ),
+      horizontalRuleDecoration: BoxDecoration(border: Border(top: rule)),
+      tableHead: cellBase.copyWith(fontWeight: FontWeight.w700, color: scheme.onSurface),
+      tableBody: cellBase,
+      tableHeadAlign: TextAlign.left,
+      tableBorder: TableBorder.all(color: scheme.outlineVariant, width: 0.5),
+      tableCellsPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      tableHeadCellsPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+      tableHeadCellsDecoration: BoxDecoration(color: scheme.surfaceContainerHighest.withValues(alpha: 0.6)),
+      tableColumnWidth: const IntrinsicColumnWidth(),
+      checkbox: base,
+    );
+
+    return MarkdownBody(
+      data: text,
+      selectable: selectable,
+      styleSheet: styleSheet,
+      onTapLink: (label, href, title) {
+        if (href == null || href.isEmpty) return;
+        unawaited(Clipboard.setData(ClipboardData(text: href)));
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(content: Text('已复制链接：$href'), behavior: SnackBarBehavior.floating),
+        );
+      },
     );
   }
 }
