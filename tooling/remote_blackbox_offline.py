@@ -23,6 +23,7 @@ import argparse
 import http.server
 import json
 import os
+import secrets
 import shutil
 import signal
 import socket
@@ -156,7 +157,15 @@ def main(argv: list[str] | None = None) -> int:
     dist.mkdir()
     (dist / "index.html").write_text("<html></html>", encoding="utf-8")
     port = _free_port()
-    token = "offline-" + os.urandom(12).hex()
+    # Webapp 监听器用 $HERMES_HOME/webapp/session-token 做鉴权（43 位 urlsafe），
+    # 不是仅用 HERMES_DASHBOARD_SESSION_TOKEN。预置同名令牌，确保就绪探针和 Bridge
+    # 的 ?token= 连接都被接受；用 token_urlsafe(32) 生成以符合该文件的格式校验。
+    token = secrets.token_urlsafe(32)
+    webapp_auth = profile / "webapp"
+    webapp_auth.mkdir(mode=0o700)
+    token_file = webapp_auth / "session-token"
+    token_file.write_text(token + "\n", encoding="utf-8")
+    token_file.chmod(0o600)
     provider = http.server.ThreadingHTTPServer(("127.0.0.1", 0), SyntheticProvider)
     provider_thread = threading.Thread(target=provider.serve_forever, daemon=True)
     provider_thread.start()
