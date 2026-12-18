@@ -32,9 +32,12 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+TOOLING = Path(__file__).resolve().parent
+if str(TOOLING) not in sys.path:
+    sys.path.insert(0, str(TOOLING))
 
+from phone_chains.synthetic_bridge import FixturePhoneBridgeServer  # noqa: E402
 
-FIXTURE_MARKER = "__hermes_phone_fixture_v1__"
 CHAIN_PROMPT_PREFIX = "PHONE_CHAINS: "
 
 
@@ -215,181 +218,6 @@ def _wait_ready(port: int, token: str, child: subprocess.Popen[bytes], timeout: 
 
 
 
-class FixturePhoneBridgeServer:
-    """远端链验收用的假手机桥：按 Device 真实 JSON-RPC/MCP 协议返回夹具结果。"""
-
-    def __init__(self) -> None:
-        self.token = secrets.token_hex(16)
-        self._backend = None
-        self._lock = threading.Lock()
-        self._requests: list[dict] = []
-        self._requests_lock = threading.Lock()
-        self._stop = threading.Event()
-        self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._server.bind(("127.0.0.1", 0))
-        self.port = int(self._server.getsockname()[1])
-        self._server.listen(8)
-        self._server.settimeout(0.2)
-        self._thread = threading.Thread(target=self._accept_loop, daemon=True)
-        self._thread.start()
-
-    def set_backend(self, backend) -> None:
-        with self._lock:
-            self._backend = backend
-
-    def mark(self) -> int:
-        with self._requests_lock:
-            return len(self._requests)
-
-    def requests_since(self, mark: int) -> list[dict]:
-        with self._requests_lock:
-            return [dict(item) for item in self._requests[mark:]]
-
-    def _accept_loop(self) -> None:
-        while not self._stop.is_set():
-            try:
-                conn, _ = self._server.accept()
-            except socket.timeout:
-                continue
-            except OSError:
-                break
-            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
-
-    def _serve(self, conn: socket.socket) -> None:
-        reader = conn.makefile("rb")
-        try:
-            hello = reader.readline()
-            if not hello:
-                return
-            try:
-                parsed = json.loads(hello.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                return
-            if parsed.get("dshPhone") != 1 or parsed.get("token") != self.token:
-                return
-            for line in reader:
-                if not line.strip():
-                    continue
-                try:
-                    request = json.loads(line.decode("utf-8"))
-                except (UnicodeDecodeError, json.JSONDecodeError):
-                    return
-                method = request.get("method")
-                params = request.get("params") if isinstance(request.get("params"), dict) else {}
-                if method == "dsh-go/phone-run-end":
-                    result: object = {}
-                    response = {"jsonrpc": "2.0", "id": request.get("id"), "result": result}
-                elif method == "tools/call":
-                    name = params.get("name")
-                    args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-                    meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
-                    caller = meta.get("dsh-go/phone-caller")
-                    safe_caller = {}
-                    if isinstance(caller, dict):
-                        for key in ("v", "sessionId", "runId", "callId", "runLifecycle"):
-                            if key in caller:
-                                safe_caller[key] = caller[key]
-                    with self._requests_lock:
-                        self._requests.append({
-                            "method": "tools/call",
-                            "name": name if isinstance(name, str) else None,
-                            "caller": safe_caller,
-                        })
-                    if not isinstance(name, str):
-                        response = {
-                            "jsonrpc": "2.0",
-                            "id": request.get("id"),
-                            "error": {"code": -32602, "message": "Invalid phone tool name"},
-                        }
-                    else:
-                        response = {
-                            "jsonrpc": "2.0",
-                            "id": request.get("id"),
-                            "result": self._call_backend(name, args),
-                        }
-                else:
-                    response = {
-                        "jsonrpc": "2.0",
-                        "id": request.get("id"),
-                        "error": {"code": -32601, "message": "Method not found"},
-                    }
-                conn.sendall(
-                    (json.dumps(response, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-                )
-        except OSError:
-            pass
-        finally:
-            try:
-                reader.close()
-                conn.close()
-            except OSError:
-                pass
-
-    @staticmethod
-    def _error_result(code: str, message: str, effect: str = "none", details=None) -> dict:
-        error: dict = {"code": code, "message": message, "effect": effect}
-        if details is not None:
-            error["details"] = details
-        payload = {"ok": False, "error": error}
-        text = FIXTURE_MARKER + json.dumps(
-            payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-        )
-        return {"content": [{"type": "text", "text": text}], "isError": True}
-
-    def _call_backend(self, name: str, args: dict) -> dict:
-        with self._lock:
-            backend = self._backend
-        if backend is None:
-            return self._error_result("DEVICE_UNAVAILABLE", "合成手机夹具未准备", "none")
-        try:
-            data, image = backend.call(name, args)
-        except Exception as exc:  # 夹具错误必须原样传回 SDK
-            code = getattr(exc, "code", None)
-            message = getattr(exc, "message", None)
-            effect = getattr(exc, "effect", None)
-            details = getattr(exc, "details", None)
-            return self._error_result(
-                code if isinstance(code, str) and code else "INTERNAL_ERROR",
-                message if isinstance(message, str) and message else (str(exc) or "合成手机夹具调用失败"),
-                effect if isinstance(effect, str) and effect else "none",
-                details,
-            )
-        if not isinstance(data, dict):
-            return self._error_result("INTERNAL_ERROR", "合成手机夹具返回的 data 不是对象", "none")
-        try:
-            text = FIXTURE_MARKER + json.dumps(
-                {"ok": True, "data": data},
-                ensure_ascii=False,
-                allow_nan=False,
-                separators=(",", ":"),
-            )
-        except (TypeError, ValueError, RecursionError):
-            return self._error_result("INTERNAL_ERROR", "合成手机夹具回执无法序列化", "none")
-        content: list[dict] = [{"type": "text", "text": text}]
-        if image is not None:
-            if (
-                not isinstance(image, dict)
-                or image.get("type") != "image"
-                or not isinstance(image.get("data"), str)
-                or not isinstance(image.get("mimeType"), str)
-            ):
-                return self._error_result("INTERNAL_ERROR", "合成手机夹具图片回执格式无效", "none")
-            content.append({
-                "type": "image",
-                "data": image["data"],
-                "mimeType": image["mimeType"],
-            })
-        return {"content": content, "isError": False}
-
-    def close(self) -> None:
-        self._stop.set()
-        try:
-            self._server.close()
-        except OSError:
-            pass
-        self._thread.join(timeout=2)
-
 
 class ChainGatewaySession:
     """启动官方 Hermes Gateway + 真实 Node Bridge + 假手机桥，运行同一份场景源码。"""
@@ -541,8 +369,7 @@ code_execution:
             }, separators=(",", ":")),
             encoding="utf-8",
         )
-        inject_dir = Path(__file__).resolve().parent / "phone_chains" / "_inject"
-        py_path = [str(inject_dir), str(ROOT / "tools")]
+        py_path = [str(ROOT / "tools")]
         existing_py_path = os.environ.get("PYTHONPATH")
         if existing_py_path:
             py_path.append(existing_py_path)
@@ -550,7 +377,6 @@ code_execution:
             "PYTHONPATH": os.pathsep.join(py_path),
             "HERMES_PHONE_BRIDGE_CONFIG": str(bridge_config),
             "HERMES_DEVICE_COMMAND": "",
-            "HERMES_PHONE_CHAINS_FIXTURE": "1",
         }
         bridge_env_old = os.environ.get("HERMES_BRIDGE_ENTRY")
         os.environ["HERMES_BRIDGE_ENTRY"] = str(self.bridge_entry)

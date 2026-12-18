@@ -16,8 +16,8 @@ import tempfile
 class LocalPhoneHarness:
     """在隔离 HOME 中加载真实插件和官方 execute_code 内核。
 
-    只替换 ``hermes_mcp.lifecycle.Backend`` 的构造入口，其余注册、SDK 注入、
-    Hermes 内核、工具白名单、RPC 预算与回执包装全部使用生产代码。
+    Device 通过真实 TCP JSON-RPC 连接本机合成手机桥；注册、SDK 注入、
+    Backend、Device 分发、Hermes 内核、预算与回执包装全部使用生产代码。
     """
 
     def __init__(self, *, source=None, root=None, max_tool_calls=2, timeout=None):
@@ -34,7 +34,7 @@ class LocalPhoneHarness:
         self._temp = None
         self._old_cwd = None
         self._old_env = {}
-        self._active_backend = None
+        self._bridge_server = None
         self._handle_function_call = None
         self._shutdown = None
         self.phone_tool_names = []
@@ -47,10 +47,12 @@ class LocalPhoneHarness:
         )
         self._old_env = {key: os.environ.get(key) for key in keys}
         try:
+            tooling = Path(__file__).resolve().parent
+            if str(tooling) not in sys.path:
+                sys.path.insert(0, str(tooling))
             sys.path[:0] = [str(self.source), str(self.root / 'tools')]
             os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
             os.environ['HERMES_DEVICE_COMMAND'] = ''
-            os.environ.pop('HERMES_PHONE_BRIDGE_CONFIG', None)
             self._temp = tempfile.TemporaryDirectory(prefix='phone-code-')
             temp = Path(self._temp.name)
             home = temp / '.hermes'
@@ -59,9 +61,16 @@ class LocalPhoneHarness:
             plugin = home / 'plugins' / 'hermes-phone'
             shutil.copytree(self.root / 'tools' / 'hermes_plugin', plugin)
             from hermes_plugin import render_manifest
-            from hermes_mcp import backend as backend_module
-            from hermes_mcp import lifecycle as lifecycle_module
-            from hermes_mcp.backend import Backend as RealBackend
+            from phone_chains.synthetic_bridge import FixturePhoneBridgeServer
+
+            self._bridge_server = FixturePhoneBridgeServer()
+            bridge_config = temp / 'phone-bridge.json'
+            bridge_config.write_text(json.dumps({
+                'v': 1,
+                'tcpPort': self._bridge_server.port,
+                'token': self._bridge_server.token,
+            }, separators=(',', ':')), encoding='utf-8')
+            os.environ['HERMES_PHONE_BRIDGE_CONFIG'] = str(bridge_config)
 
             manifest = plugin / 'plugin.yaml'
             manifest.write_text(render_manifest(manifest.read_text()))
@@ -75,32 +84,6 @@ class LocalPhoneHarness:
                 config += f'  timeout: {int(self.timeout)}\n'
             (home / 'config.yaml').write_text(config)
 
-            harness = self
-
-            class ActiveDevice:
-                """只替换设备数据源；Backend.call、校验包装、生命周期与插件仍走生产代码。"""
-
-                def call(self, name, args):
-                    device_backend = harness._active_backend
-                    if device_backend is None:
-                        raise RuntimeError('当前场景未注入合成后端')
-                    return device_backend.call(name, args)
-
-                def close(self):
-                    device_backend = harness._active_backend
-                    close = getattr(device_backend, 'close', None)
-                    if callable(close):
-                        close()
-
-                def abort(self):
-                    device_backend = harness._active_backend
-                    abort = getattr(device_backend, 'abort', None)
-                    if callable(abort):
-                        abort()
-
-            # PhoneLifecycle 保持生产 Backend；仅把设备适配器替换为当前场景夹具。
-            lifecycle_module.Backend = RealBackend
-            backend_module.Device = lambda: ActiveDevice()
             from hermes_cli.plugins import discover_plugins
             from tools.calls import handle_function_call
             from tools.code_kernel import shutdown_all_kernels
@@ -123,12 +106,14 @@ class LocalPhoneHarness:
             raise
 
     def set_backend(self, backend):
-        self._active_backend = backend
+        if self._bridge_server is None:
+            raise RuntimeError('LocalPhoneHarness 尚未启动')
+        self._bridge_server.set_backend(backend)
 
     def run_code(self, code, *, backend=None, task_id='phone-test', session_id='session-1',
                  turn_id='turn-1', enabled_tools=None):
         if backend is not None:
-            self._active_backend = backend
+            self.set_backend(backend)
         if self._handle_function_call is None:
             raise RuntimeError('LocalPhoneHarness 尚未启动')
         if enabled_tools is None:
@@ -169,6 +154,12 @@ class LocalPhoneHarness:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
+        if self._bridge_server is not None:
+            try:
+                self._bridge_server.close()
+            except Exception:
+                pass
+            self._bridge_server = None
         if self._temp is not None:
             try:
                 self._temp.cleanup()
