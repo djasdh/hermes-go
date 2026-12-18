@@ -186,7 +186,7 @@ class NotificationActions private constructor(
         val items = active.asSequence()
             .mapNotNull { records[it.key] }
             .take(limit)
-            .map(::snapshot)
+            .map { snapshot(it, args) }
             .toList()
         return linkedMapOf("items" to items, "next_cursor" to null)
     }
@@ -201,7 +201,7 @@ class NotificationActions private constructor(
         )
         val page = environment.history.query(query)
         return linkedMapOf(
-            "items" to page.items.map(::snapshot),
+            "items" to page.items.map { snapshot(it, args) },
             "next_cursor" to page.nextCursor,
         )
     }
@@ -212,7 +212,7 @@ class NotificationActions private constructor(
         val record = env.history.get(reference.ref)
             ?: throw NotificationNotFoundException("未找到通知记录：${reference.ref}")
         requireVersion(reference, record)
-        return snapshot(record)
+        return snapshot(record, args)
     }
 
     private fun delete(args: Map<String, Any?>): Map<String, Any?> {
@@ -302,7 +302,7 @@ class NotificationActions private constructor(
         }
     }
 
-    private fun snapshot(record: NotificationRecord): Map<String, Any?> {
+    private fun snapshot(record: NotificationRecord, args: Map<String, Any?>): Map<String, Any?> {
         val n = record.notification
         return linkedMapOf(
             "kind" to NotificationActionContract.RESOURCE_KIND,
@@ -331,7 +331,11 @@ class NotificationActions private constructor(
             "updated_at" to record.updatedAt,
             "removed_at" to record.removedAt,
             "update_count" to record.updateCount,
-        )
+        ).apply {
+            if (args["include_content"] == false) {
+                keys.removeAll(setOf("title", "text", "big_text", "sub_text", "text_lines"))
+            }
+        }
     }
 }
 

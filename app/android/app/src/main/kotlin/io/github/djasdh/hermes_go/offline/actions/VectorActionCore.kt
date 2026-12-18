@@ -80,8 +80,13 @@ internal class VectorActionCore(
     private val engine: EmbeddingEngine,
     private val clock: () -> Long = System::currentTimeMillis,
     private val newRef: () -> String = ::defaultEmbeddingRef,
+    private val resolveHit: ((VectorHit) -> Map<String, Any?>?)? = null,
 ) {
     fun call(name: String, args: Map<String, Any?>): Map<String, Any?> = guarded {
+        if (name == "embedding" || name == "vectors") {
+            val action = args["action"] as? String ?: throw invalid("缺少 action")
+            return@guarded call("$name.$action", args - "action")
+        }
         val (group, action) = parseAction(name)
         when (group) {
             "embedding" -> callEmbedding(action, args)
@@ -512,6 +517,12 @@ internal class VectorActionCore(
     )
 
     private fun resolveVectorArg(value: Any?, label: String): ResolvedVector = when (value) {
+        is String -> {
+            if (!value.startsWith("embedding:") && !value.startsWith("emb_")) throw invalid("无效的向量引用")
+            validateReference(value, label)
+            val record = lookupCatalog(value, null)
+            ResolvedVector(record.vector.copyOf(), record.spaceId)
+        }
         is Map<*, *> -> {
             val kind = value["kind"] as? String
             when (kind) {
@@ -631,6 +642,7 @@ internal class VectorActionCore(
             throw VectorActionException(VectorActionError.SPACE_MISMATCH, "查询向量空间与 space_id 不一致")
         }
         val baseSpace = resolved.spaceId ?: explicitSpace ?: currentModelSpace()
+        if (baseSpace.startsWith(CUSTOM_COLLECTION_PREFIX)) throw invalid("请使用 collection 选择自定义集合")
         val searchSpace = collectionSpace(collection, baseSpace)
         val filter = buildFilter(args, searchSpace)
         val excludeIds = optionalStringListArg(args, "exclude_ids") ?: emptyList()
@@ -646,17 +658,31 @@ internal class VectorActionCore(
             excludeIds = excludeIds,
             filter = filter,
         )
-        val hits = repository.search(query)
-        return linkedMapOf(
-            "items" to hits.map(::vectorHitMap),
-            "next_cursor" to null,
-        )
+        val items = mutableListOf<Map<String, Any?>>()
+        val seen = hashSetOf<String>()
+        val excluded = excludeIds.toSet()
+        var k = limit
+        while (true) {
+            val hits = repository.search(query.copy(topK = k))
+            for (hit in hits) {
+                if (!seen.add(hit.id) || hit.sourceId in excluded) continue
+                val snapshot = if (collection == DEFAULT_COLLECTION && resolveHit != null) {
+                    resolveHit.invoke(hit) ?: continue
+                } else emptyMap()
+                items.add(vectorHitMap(hit) + snapshot)
+                if (items.size == limit) break
+            }
+            if (items.size == limit || hits.size < k || k > Int.MAX_VALUE / 2) break
+            k *= 2
+        }
+        return linkedMapOf("items" to items, "next_cursor" to null)
     }
 
     private fun vectorHitMap(hit: VectorHit): Map<String, Any?> = linkedMapOf(
         "id" to hit.id,
         "kind" to hit.sourceType,
         "ref" to hit.sourceId,
+        "version" to hit.sourceVersion,
         "source_type" to hit.sourceType,
         "source_id" to hit.sourceId,
         "modality" to hit.modality,

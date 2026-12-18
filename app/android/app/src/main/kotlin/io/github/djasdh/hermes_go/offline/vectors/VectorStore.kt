@@ -80,7 +80,7 @@ class VectorStore(private val databaseFile: File) {
                 // 先过滤，再用 sqlite-vec 的原生距离函数排序。阈值在截取后检查，避免重复算距离。
                 db.prepare(
                     """SELECT id, source_type, source_id, modality, start_ms, end_ms, source_time,
-                              vec_distance_cosine(vector, ?) AS distance
+                              vec_distance_cosine(vector, ?) AS distance, source_version
                        FROM vectors WHERE ${where.sql}
                        ORDER BY distance, id LIMIT ?""",
                 ).use { stmt ->
@@ -96,6 +96,7 @@ class VectorStore(private val databaseFile: File) {
                                 id = stmt.getText(0), sourceType = stmt.getText(1), sourceId = stmt.getText(2),
                                 modality = stmt.getText(3), startMs = stmt.nullableLong(4),
                                 endMs = stmt.nullableLong(5), sourceTime = stmt.nullableLong(6), score = score,
+                                sourceVersion = if (stmt.isNull(8)) null else stmt.getText(8),
                             ))
                         }
                     }

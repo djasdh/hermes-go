@@ -1948,7 +1948,9 @@ class PhoneCore(
         } catch (error: PhoneActionException) {
             if (!current(owner)) return stoppedOut(name)
             val code = error.code.ifBlank { "ERROR" }
-            return Out(Json.write(linkedMapOf("code" to code, "message" to (error.message ?: "手机操作失败"))),
+            return Out(Json.write(linkedMapOf<String, Any?>("code" to code, "message" to (error.message ?: "手机操作失败")).apply {
+                error.details?.let { put("details", it) }
+            }),
                 error = true, summary = name, decision = "error")
         } catch (error: SecurityException) {
             if (!current(owner)) return stoppedOut(name)

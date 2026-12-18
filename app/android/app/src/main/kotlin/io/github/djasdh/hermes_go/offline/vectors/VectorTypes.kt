@@ -44,6 +44,7 @@ data class VectorHit(
     val startMs: Long?,
     val endMs: Long?,
     val sourceTime: Long?,
+    val sourceVersion: String? = null,
 )
 
 /** storageBytes 为显式数据库文件当前占用的字节数；spaceIds 按升序排列。 */

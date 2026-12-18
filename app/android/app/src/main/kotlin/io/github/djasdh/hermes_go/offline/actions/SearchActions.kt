@@ -9,10 +9,6 @@ import io.github.djasdh.hermes_go.offline.vectors.VectorRecord
 import io.github.djasdh.hermes_go.offline.vectors.VectorStore
 import io.github.djasdh.hermes_go.phone.Json
 import java.io.File
-import java.lang.reflect.Constructor
-import java.lang.reflect.InvocationTargetException
-import java.lang.reflect.Method
-import java.lang.reflect.Modifier
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -255,6 +251,7 @@ internal class SearchDependencies(
     val clock: () -> Long = { System.currentTimeMillis() },
     val isConfirmedInvalid: (Throwable) -> Boolean = { defaultConfirmedInvalid(it) },
     val autoIndexLimit: Int = DEFAULT_AUTO_INDEX_LIMIT,
+    val release: () -> Unit = {},
 )
 
 internal class VectorStoreSearchIndex(private val store: VectorStore) : SearchIndex {
@@ -277,11 +274,19 @@ internal class VectorStoreSearchIndex(private val store: VectorStore) : SearchIn
 class SearchActions internal constructor(private val deps: SearchDependencies) {
     constructor(context: Context) : this(defaultDependencies(context))
 
-    fun call(name: String, args: Map<String, Any?>): Map<String, Any?> = when (name) {
-        "search" -> search(args)
-        "vectors" -> vectors(args)
-        else -> throw IllegalArgumentException("不支持的操作：$name")
+    fun call(name: String, args: Map<String, Any?>): Map<String, Any?> = synchronized(indexLock) {
+        try {
+            when (name) {
+                "search" -> search(args)
+                "vectors" -> vectors(args)
+                else -> throw IllegalArgumentException("不支持的操作：$name")
+            }
+        } finally {
+            deps.release()
+        }
     }
+
+    private companion object { val indexLock = Any() }
 
     private fun search(args: Map<String, Any?>): Map<String, Any?> {
         val rawQuery = args["query"] ?: throw IllegalArgumentException("缺少 query")
@@ -303,7 +308,11 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
             throw IllegalArgumentException("from_time 不能晚于 to_time")
         }
         val offset = parseSearchCursor(args["cursor"])
-        val queryVector = resolveQueryVector(rawQuery)
+        val queryVector = resolveQueryVector(if (rawQuery is List<*>) {
+            mapOf("values" to rawQuery, "space_id" to args["space_id"])
+        } else rawQuery)
+        require(!queryVector.spaceId.startsWith(CUSTOM_COLLECTION_PREFIX)) { "自定义集合请使用 vectors.search" }
+        require(args["space_id"] == null || args["space_id"] == queryVector.spaceId) { "向量空间不匹配" }
         val requestedSources = sources ?: ALL_SOURCES
         val state = loadState()
         val stats = RunStats()
@@ -355,6 +364,10 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
         if (action != "sync") throw IllegalArgumentException("不支持的 vectors action：$action")
         validateSyncCursor(args["cursor"])
         val sources = parseSources(args["sources"]) ?: INDEXABLE_SOURCES
+        val from = longValue(args["from_time"], "from_time")
+        val to = longValue(args["to_time"], "to_time")
+        require(from == null || to == null || from <= to) { "时间范围无效" }
+        parseModalities(args["modalities"])
         val batchLimit = intValue(
             firstArg(args, "batch_size", "batchSize") ?: args["limit"],
             "batch_size",
@@ -367,7 +380,9 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
         val state = loadState()
         val stats = RunStats()
         try {
-            val scopes = sources.associateWith { scopeFor(it, args) }
+            val scopeSuffix = listOfNotNull(from?.let { "from=$it" }, to?.let { "to=$it" },
+                args["modalities"]?.let { "modalities=$it" }).joinToString(";")
+            val scopes = sources.associateWith { scopeFor(it, args) + scopeSuffix }
             val allDone = sources.all { source ->
                 if (source == "annotation") return@all true
                 val progress = state.sources[source]
@@ -542,6 +557,23 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
         state: SearchState,
         stats: RunStats,
     ) {
+        if (args["action"] == "sync") {
+            val from = longValue(args["from_time"], "from_time")
+            val to = longValue(args["to_time"], "to_time")
+            val time = extractSourceTime(item)
+            val modalities = parseModalities(args["modalities"])
+            val modality = when (source) {
+                "image", "video" -> "image"
+                "audio" -> "audio"
+                else -> "text"
+            }
+            if ((from != null && (time == null || time < from)) ||
+                (to != null && (time == null || time >= to)) ||
+                (modalities != null && modality !in modalities && !(source == "video" && "video" in modalities))) {
+                stats[source].skipped++
+                return
+            }
+        }
         val units = try {
             unitsFor(source, item, args)
         } catch (e: Exception) {
@@ -819,6 +851,9 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
                     "limit" to (itemLong(args, "segments_limit", "segmentsLimit")
                         ?.toInt()?.coerceAtLeast(1) ?: 4),
                 )
+                segmentArgs["chunk_duration_ms"] = segmentArgs["duration_ms"]
+                val duration = itemLong(item, "duration_ms")
+                if (duration != null && duration > 0) segmentArgs["end_ms"] = minOf(duration, 120_000L)
                 val result = deps.phoneCall("audio", segmentArgs)
                 val segmentItems = extractItems(result, listOf("items", "segments"))
                 segmentItems.mapIndexed { index, segment ->
@@ -900,7 +935,7 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
     private fun extractSourceTime(item: Map<String, Any?>): Long? {
         for (key in listOf(
             "source_time", "sourceTime", "taken_at", "takenAt", "post_time", "postTime",
-            "start_time", "startTime", "begin_time", "beginTime",
+            "start_time", "startTime", "begin_time", "beginTime", "begin_ms",
             "modified_at", "modifiedAt", "updated_at", "updatedAt",
         )) {
             val value = item[key] ?: continue
@@ -937,7 +972,7 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
         val target = offset + limit + 1
         val accepted = ArrayList<Map<String, Any?>>()
         val processedIds = HashSet<String>()
-        val invalidRefs = LinkedHashMap<String, String>()
+        val invalidHits = mutableListOf<VectorHit>()
         val entryByRecordId = HashMap<String, IndexedEntry>()
         for (progress in state.sources.values) {
             for (entry in progress.entries.values) {
@@ -964,20 +999,22 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
                     stats[hit.sourceType].skipped++
                     continue
                 }
-                val kind = entry?.kind ?: inferResourceKind(hit.sourceType, ref)
-                val version = entry?.version
+                val kind = entry?.kind ?: sourceKind(hit.sourceType, ref)
+                val version = hit.sourceVersion ?: entry?.version
                 val resolved = try {
                     resolveResource(kind, ref, version)
                 } catch (e: Exception) {
                     if (deps.isConfirmedInvalid(e)) {
-                        invalidRefs.putIfAbsent(ref, hit.sourceType)
+                        invalidHits.add(hit)
+                    } else if (extractErrorCode(e) == "PERMISSION_DENIED") {
+                        state.sources[hit.sourceType]?.permission = "partial"
                     }
                     stats[hit.sourceType].skipped++
                     continue
                 }
                 val resolvedVersion = resolved["version"] as? String
                 if (version != null && resolvedVersion != null && version != resolvedVersion) {
-                    invalidRefs.putIfAbsent(ref, hit.sourceType)
+                    invalidHits.add(hit)
                     stats[hit.sourceType].skipped++
                     continue
                 }
@@ -997,16 +1034,13 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
             if (hits.size < searchTopK) break
             val step = maxOf(limit, 1)
             if (searchTopK > Int.MAX_VALUE - step) break
-            searchTopK += step
+            searchTopK = (searchTopK.toLong() * 2).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         }
-        for ((ref, sourceType) in invalidRefs) {
-            val deleted = try {
-                deps.index.deleteByFilter(VectorFilter(sourceIds = listOf(ref)))
-            } catch (_: Exception) {
-                0L
-            }
-            removeStateEntriesByRef(state, ref)
-            if (deleted > 0) stats[sourceType].removed += deleted.toInt()
+        for (hit in invalidHits) {
+            if (deps.index.delete(hit.id)) stats[hit.sourceType].removed++
+            val progress = state.sources[hit.sourceType] ?: continue
+            progress.entries.entries.removeAll { hit.id in it.value.recordIds }
+            progress.enumerationDone = false
         }
         val pageItems = when {
             offset >= accepted.size -> emptyList()
@@ -1018,22 +1052,6 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
         val hasMore = accepted.size > offset + limit
         val nextCursor = if (hasMore) "search:${offset + limit}" else null
         return pageItems to nextCursor
-    }
-
-    private fun removeStateEntriesByRef(state: SearchState, ref: String): Int {
-        var removed = 0
-        for (progress in state.sources.values) {
-            val iterator = progress.entries.entries.iterator()
-            while (iterator.hasNext()) {
-                val entry = iterator.next().value
-                if (entry.ref == ref) {
-                    iterator.remove()
-                    removed++
-                }
-            }
-            if (removed > 0 && progress.initialized) progress.enumerationDone = false
-        }
-        return removed
     }
 
     private fun buildCoverage(
@@ -1164,13 +1182,6 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
                     return QueryVector(spaceId, vector)
                 }
                 val kind = firstNonBlank(map, "kind")
-                if (kind == "embedding") {
-                    val id = firstNonBlank(map, "id", "ref")
-                        ?: throw IllegalArgumentException("查询向量对象缺少 id 或 ref")
-                    val record = deps.index.get(id)
-                        ?: throw IllegalArgumentException("未找到查询向量：$id")
-                    return QueryVector(requireSpaceId(record.spaceId), record.vector)
-                }
                 val ref = firstNonBlank(map, "ref", "source_id", "sourceId", "id")
                     ?: throw IllegalArgumentException("不支持的查询对象")
                 val effectiveKind = kind ?: inferResourceKind("", ref)
@@ -1234,6 +1245,10 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
         val result = LinkedHashSet<String>()
         for (entry in raw) {
             val key = entry.trim().lowercase(Locale.ROOT)
+            if (key == "media") {
+                result.addAll(listOf("image", "video", "audio"))
+                continue
+            }
             val canonical = SOURCE_ALIASES[key]
                 ?: throw IllegalArgumentException("不支持的来源：${entry}")
             result += canonical
@@ -1517,6 +1532,12 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
     ).joinToString("|")
 
     private fun inferResourceKind(sourceType: String, ref: String): String {
+        when (ref.substringBefore(':')) {
+            "frame", "thumb", "contact-photo" -> return "image"
+            "aseg" -> return "audio"
+            "vseg" -> return "video"
+            "event" -> return "event"
+        }
         if (sourceType != "annotation" && sourceType in KNOWN_RESOURCE_KINDS) return sourceType
         val prefix = ref.substringBefore(':').takeIf { ':' in ref && it.isNotBlank() }
         if (prefix != null && prefix in KNOWN_RESOURCE_KINDS) return prefix
@@ -1564,168 +1585,25 @@ private fun defaultDependencies(context: Context): SearchDependencies {
         "phone-search-index.json",
     )
     val store = VectorStore(databaseFile)
-    val vectorActions = lazy { ReflectionBridge.newVectorActions(context) }
+    val vectorActions = VectorActions(context)
     return SearchDependencies(
-        phoneCall = { name, args -> ReflectionBridge.callPhone(context, name, args) },
-        embed = { input -> vectorActions.value.embed(input) },
+        phoneCall = { name, args -> PhoneActions.call(context, name, args) },
+        embed = vectorActions::embed,
+        release = vectorActions::close,
         index = VectorStoreSearchIndex(store),
         stateStore = FileSearchStateStore(stateFile),
         clock = { System.currentTimeMillis() },
     )
 }
 
-private data class PhoneCallTarget(val method: Method, val receiver: Any?)
-
-private class ReflectedVectorActions(
-    private val method: Method,
-    private val instance: Any,
-) {
-    fun embed(input: Any?): VectorRecord {
-        val result = try {
-            method.invoke(instance, input)
-        } catch (e: InvocationTargetException) {
-            throw e.targetException ?: e
-        }
-        return result as? VectorRecord
-            ?: throw IllegalStateException("VectorActions.embed 未返回 VectorRecord")
-    }
-}
-
-private object ReflectionBridge {
-    private val phoneTarget: PhoneCallTarget by lazy { resolvePhoneTarget() }
-    private val vectorConstructor: Constructor<*> by lazy { resolveVectorConstructor() }
-    private val vectorEmbedMethod: Method by lazy { resolveVectorEmbedMethod() }
-
-    fun callPhone(
-        context: Context,
-        name: String,
-        args: Map<String, Any?>,
-    ): Map<String, Any?> {
-        val target = phoneTarget
-        val result = try {
-            if (target.receiver == null) {
-                target.method.invoke(null, context, name, args)
-            } else {
-                target.method.invoke(target.receiver, context, name, args)
-            }
-        } catch (e: InvocationTargetException) {
-            throw e.targetException ?: e
-        }
-        @Suppress("UNCHECKED_CAST")
-        return result as? Map<String, Any?>
-            ?: throw IllegalStateException("PhoneActions.call 未返回字典")
-    }
-
-    fun newVectorActions(context: Context): ReflectedVectorActions {
-        val instance = try {
-            vectorConstructor.newInstance(context)
-        } catch (e: InvocationTargetException) {
-            throw e.targetException ?: e
-        }
-        return ReflectedVectorActions(vectorEmbedMethod, instance)
-    }
-
-    private fun resolvePhoneTarget(): PhoneCallTarget {
-        val type = try {
-            Class.forName("io.github.djasdh.hermes_go.offline.actions.PhoneActions")
-        } catch (e: ClassNotFoundException) {
-            throw IllegalStateException("缺少统一 PhoneActions 实现", e)
-        }
-        fun matches(method: Method): Boolean =
-            method.name == "call" &&
-                method.parameterCount == 3 &&
-                method.parameterTypes[0].name == "android.content.Context" &&
-                method.parameterTypes[1] == String::class.java &&
-                Map::class.java.isAssignableFrom(method.parameterTypes[2])
-
-        val direct = type.methods.firstOrNull(::matches)
-        if (direct != null) {
-            direct.isAccessible = true
-            if (Modifier.isStatic(direct.modifiers)) return PhoneCallTarget(direct, null)
-            val instance = runCatching { type.getField("INSTANCE").get(null) }.getOrNull()
-                ?: throw IllegalStateException("PhoneActions 不是可调用对象")
-            return PhoneCallTarget(direct, instance)
-        }
-        val companion = runCatching { type.getField("Companion").get(null) }.getOrNull()
-            ?: throw IllegalStateException("未找到 PhoneActions.call(Context, String, Map)")
-        val companionMethod = companion.javaClass.methods.firstOrNull(::matches)
-            ?: throw IllegalStateException("未找到 PhoneActions.call(Context, String, Map)")
-        companionMethod.isAccessible = true
-        return PhoneCallTarget(
-            companionMethod,
-            if (Modifier.isStatic(companionMethod.modifiers)) null else companion,
-        )
-    }
-
-    private fun resolveVectorConstructor(): Constructor<*> {
-        val type = try {
-            Class.forName("io.github.djasdh.hermes_go.offline.actions.VectorActions")
-        } catch (e: ClassNotFoundException) {
-            throw IllegalStateException("缺少 VectorActions 实现", e)
-        }
-        val constructor = type.constructors.firstOrNull {
-            it.parameterCount == 1 && it.parameterTypes[0].name == "android.content.Context"
-        } ?: type.declaredConstructors.firstOrNull {
-            it.parameterCount == 1 && it.parameterTypes[0].name == "android.content.Context"
-        } ?: throw IllegalStateException("VectorActions 缺少 Context 构造函数")
-        constructor.isAccessible = true
-        return constructor
-    }
-
-    private fun resolveVectorEmbedMethod(): Method {
-        val type = try {
-            Class.forName("io.github.djasdh.hermes_go.offline.actions.VectorActions")
-        } catch (e: ClassNotFoundException) {
-            throw IllegalStateException("缺少 VectorActions 实现", e)
-        }
-        val method = type.methods.firstOrNull {
-            it.name == "embed" && it.parameterCount == 1
-        } ?: type.declaredMethods.firstOrNull {
-            it.name == "embed" && it.parameterCount == 1
-        } ?: throw IllegalStateException("VectorActions 缺少 embed(input)")
-        method.isAccessible = true
-        return method
-    }
-}
-
 private fun normalizeCode(raw: String): String =
     raw.trim().uppercase(Locale.ROOT).replace('-', '_').replace(' ', '_')
 
-private fun extractErrorCode(error: Throwable): String? {
-    for (name in listOf("getCode", "getStatus", "getErrorCode", "getReason")) {
-        val method = error.javaClass.methods.firstOrNull {
-            it.name == name && it.parameterCount == 0
-        } ?: continue
-        val value = runCatching { method.invoke(error) }.getOrNull()
-        when (value) {
-            is String -> if (value.isNotBlank()) return normalizeCode(value)
-            is Enum<*> -> return normalizeCode(value.name)
-        }
-    }
-    for (field in error.javaClass.fields) {
-        if (field.name != "code" && field.name != "status") continue
-        val value = runCatching { field.get(error) }.getOrNull()
-        when (value) {
-            is String -> if (value.isNotBlank()) return normalizeCode(value)
-            is Enum<*> -> return normalizeCode(value.name)
-        }
-    }
-    val message = error.message?.uppercase(Locale.ROOT).orEmpty()
-    for (token in listOf(
-        "PERMISSION_DENIED", "PERMISSION DENIED", "NOT_FOUND", "NOT FOUND",
-        "DELETED", "TRASHED", "CHANGED", "INVALID_URI", "INVALID_RANGE",
-        "UNAVAILABLE", "DENIED", "PERMISSION", "UNAUTHORIZED", "FORBIDDEN",
-        "GONE", "STALE",
-    )) {
-        if (message.contains(token)) return normalizeCode(token)
-    }
-    val className = error.javaClass.simpleName.uppercase(Locale.ROOT)
-    for (token in listOf(
-        "NOTFOUND", "PERMISSION", "DENIED", "UNAVAILABLE", "DELETED", "TRASHED",
-    )) {
-        if (className.contains(token)) return normalizeCode(token)
-    }
-    return null
+private fun extractErrorCode(error: Throwable): String? = when (error) {
+    is PhoneActionException -> error.code
+    is VectorActionException -> error.code
+    is SecurityException -> "PERMISSION_DENIED"
+    else -> null
 }
 
 private fun isPermissionCode(code: String): Boolean {

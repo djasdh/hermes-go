@@ -20,6 +20,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VisionActionsTest {
+    @Test fun embeddingWeightsCannotBeSelectedAsVisionModel() {
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            File(dir, VectorActions.EMBEDDING_MODEL_FILE).writeText("embedding")
+            val resolver = LocalModelPathResolver(listOf(dir), dir)
+            expectActionError("MODEL_UNAVAILABLE") { resolver.resolve(null) }
+            val vision = File(dir, "vision.litertlm").apply { writeText("vision") }
+            assertEquals(vision.canonicalPath, resolver.resolve(null))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
     private val tempDirs = mutableListOf<java.nio.file.Path>()
 
     @After

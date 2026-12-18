@@ -280,6 +280,10 @@ class NotificationActionsTest {
 
         val byString = actions.call("get", mapOf("resource" to first.recordId))
         assertEquals(first.recordId, byString["ref"])
+        val hidden = actions.call("get", mapOf("resource" to first.recordId, "include_content" to false))
+        assertFalse(hidden.containsKey("text"))
+        assertFalse(hidden.containsKey("title"))
+        assertEquals(first.recordId, hidden["ref"])
         val byPrefixed = actions.call("get", mapOf("resource" to "notification:${first.recordId}"))
         assertEquals(first.recordId, byPrefixed["ref"])
         val resource = mapOf(

@@ -61,6 +61,11 @@ class PhoneOfflineDispatchTest {
             val tool = PhoneToolCatalog.tools.singleOrNull { it.name == name }
             assertNotNull("missing native catalog tool $name", tool)
             val action = tool!!.properties["action"] as? Map<*, *>
+            if (name == "search") {
+                assertNull(action)
+                assertEquals(listOf("query"), tool.required)
+                continue
+            }
             assertNotNull("$name needs action property", action)
             val values = action!!["enum"] as? List<*>
             assertNotNull("$name action needs enum", values)
@@ -90,9 +95,11 @@ class PhoneOfflineDispatchTest {
         val groups = PhoneToolCatalog.OBJECT_GROUPS + PhoneToolCatalog.CALENDAR_LIST
         for (name in groups) {
             dataCalls.clear()
-            val action = if (name == PhoneToolCatalog.CALENDAR_LIST) "events"
-                else PhoneToolCatalog.DATA_ACTIONS.getValue(name).first()
-            val args = mapOf("action" to action, "ref" to "image:1", "limit" to 2)
+            val props = PhoneToolCatalog.tools.single { it.name == name }.properties
+            val args = if (name == "search") mapOf("query" to "猫") else {
+                val actions = (props.getValue("action") as Map<*, *>)["enum"] as List<*>
+                mapOf("action" to actions.first())
+            }
             val out = core.call(name, args)
             assertFalse("$name: ${out.text}", out.isError)
             assertEquals(name, dataCalls.single().first)
@@ -161,6 +168,6 @@ class PhoneOfflineDispatchTest {
             "android.service.notification.NotificationListenerService",
             PhoneNotificationListener::class.java.superclass?.name,
         )
-        assertEquals("hermes_phone_offline.db", PhoneNotificationListener.DATABASE_NAME)
+        assertEquals("phone-notifications.db", io.github.djasdh.hermes_go.offline.actions.NotificationActionContract.DATABASE_NAME)
     }
 }

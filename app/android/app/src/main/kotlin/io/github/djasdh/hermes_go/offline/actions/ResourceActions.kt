@@ -9,7 +9,7 @@ import io.github.djasdh.hermes_go.offline.vectors.*
 import java.io.FileNotFoundException
 import java.util.concurrent.CancellationException
 
-class PhoneActionException(val code: String, message: String) : Exception(message)
+class PhoneActionException(val code: String, message: String, val details: Any? = null) : Exception(message)
 
 internal fun Exception.asPhoneError(): PhoneActionException {
     val code = when (this) {
@@ -19,18 +19,21 @@ internal fun Exception.asPhoneError(): PhoneActionException {
         is NotificationPermissionException, is SecurityException -> "PERMISSION_DENIED"
         is MediaNotFoundException, is FileNotFoundException, is NoSuchElementException,
         is NotificationNotFoundException -> "NOT_FOUND"
-        is NotificationStaleReferenceException -> "CHANGED"
+        is NotificationStaleReferenceException, is MediaStaleException -> "CHANGED"
+        is VisionActionException -> if (code == "RESOURCE_CHANGED") "CHANGED" else this.code
         is NotificationVectorCleanupException -> "CLEANUP_INCOMPLETE"
         is MediaDecodeException, is VectorDecodingException -> "DECODE_FAILED"
         is AudioExtractionException -> this.code.name
         is FrameException -> this.code.name
         is OfflineModelException -> this.code.name
+        is VectorActionException -> if (this.code == "VERSION_MISMATCH") "CHANGED" else this.code
         is DimensionConflictException -> "DIMENSION_CONFLICT"
         is IllegalArgumentException, is MediaInvalidArgumentException, is InvalidVectorArgumentException,
         is NonFiniteVectorException, is ZeroVectorException -> "INVALID_ARGUMENT"
         else -> "UNAVAILABLE"
     }
-    return PhoneActionException(code, "手机资源操作失败：$code").also { it.initCause(this) }
+    val details = (this as? VisionActionException)?.details
+    return PhoneActionException(code, "手机资源操作失败：$code", details).also { it.initCause(this) }
 }
 
 /** 每次都从来源重新解析。调用者的元数据只用于校验，不能覆盖系统回执。 */

@@ -166,7 +166,11 @@ class MediaLibrary(context: Context) {
         ) { cursor ->
             if (cursor.moveToFirst()) readMediaItem(cursor, parsed.type, parsed.volume) else null
         }
-        return item ?: throw MediaNotFoundException("媒体不存在：$id")
+        if (item != null) return item
+        if (accessLevel(parsed.type, getAccessStatus()) != MediaAccess.FULL) {
+            throw MediaPermissionDeniedException("当前授权范围无法确认该媒体是否存在")
+        }
+        throw MediaNotFoundException("媒体不存在：$id")
     }
 
     /** 打开媒体 ID 对应的原件流，调用方负责关闭。 */

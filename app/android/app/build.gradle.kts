@@ -40,7 +40,21 @@ val phonePlugin = tasks.register<Zip>("packageHermesPhonePlugin") {
     }
 }
 
+abstract class GeneratePhoneCatalog : Exec() {
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+}
+val generatePhoneCatalog = tasks.register<GeneratePhoneCatalog>("generatePhoneCatalog") {
+    workingDir = repoRoot
+    outputDirectory.set(layout.buildDirectory.dir("generated/phoneCatalog"))
+    inputs.file(repoRoot.resolve("tooling/phone_catalog.py"))
+    inputs.files(fileTree(repoRoot.resolve("tools/hermes_mcp")) { include("*.py") })
+    commandLine(preparePython, "-B", "tooling/phone_catalog.py", outputDirectory.file("PhoneGroupSchemas.kt").get().asFile)
+}
+
 androidComponents {
+    onVariants { variant ->
+        variant.sources.java?.addGeneratedSourceDirectory(generatePhoneCatalog) { it.outputDirectory }
+    }
     onVariants(selector().withFlavor("abi" to "arm64")) { variant ->
         variant.sources.assets?.addGeneratedSourceDirectory(phonePlugin) { it.destinationDirectory }
         // Zip 的输出是归档文件，AGP 无法从其父目录推导生产任务。

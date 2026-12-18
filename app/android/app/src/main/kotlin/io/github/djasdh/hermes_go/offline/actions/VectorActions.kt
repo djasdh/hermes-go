@@ -17,7 +17,7 @@ import java.io.File
  * 数据库固定在应用私有路径 `context.getDatabasePath("phone-vectors.db")`；
  * M01 权重只从固定的应用私有路径读取，不下载、不创建权重文件。
  */
-class VectorActions(private val context: Context) {
+class VectorActions(private val context: Context) : AutoCloseable {
     private val session = VectorActionSession {
         AndroidVectorActionRuntime.create(context.applicationContext ?: context)
     }
@@ -32,7 +32,7 @@ class VectorActions(private val context: Context) {
     fun embed(input: Any?): VectorRecord = session.current().core.embed(input)
 
     /** 显式释放共享模型引擎租约；数据库无状态。close 后可再次使用或重建 VectorActions。 */
-    fun close() {
+    override fun close() {
         session.close()
     }
 

@@ -481,6 +481,15 @@ class VectorActionsTest {
     }
 
     @Test
+    fun groupedCallsConsumeActionExactlyOnce() {
+        val h = Harness()
+        val ref = h.core.call("embedding", mapOf("action" to "text", "text" to "query"))
+        val result = h.core.call("vectors", mapOf("action" to "get", "resource" to ref))
+        assertEquals(ref, result)
+        expectError("INVALID_ARGUMENT") { h.core.call("vectors", mapOf("action" to "text", "text" to "query")) }
+    }
+
+    @Test
     fun vectorSearchReturnsPageAndIsolatesSystemCustomAndModelSpaces() {
         val h = Harness()
         h.repository.upsertBatch(

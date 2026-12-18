@@ -166,7 +166,7 @@ internal class AndroidMediaActionsBackend(context: Context) : MediaActionsBacken
         }
     }
 
-    private fun loadOrCreateDeviceToken(): ByteArray {
+    private fun loadOrCreateDeviceToken(): ByteArray = synchronized(Companion) {
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val existing = prefs.getString(KEY_DEVICE_TOKEN, null)
         if (!existing.isNullOrBlank()) {
@@ -183,7 +183,7 @@ internal class AndroidMediaActionsBackend(context: Context) : MediaActionsBacken
         val bytes = ByteArray(32)
         SecureRandom().nextBytes(bytes)
         val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
-        prefs.edit().putString(KEY_DEVICE_TOKEN, encoded).commit()
+        check(prefs.edit().putString(KEY_DEVICE_TOKEN, encoded).commit()) { "无法保存媒体引用密钥" }
         return bytes
     }
 

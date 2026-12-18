@@ -487,7 +487,8 @@ class PeopleActions internal constructor(
     // ---- 联系人 ----
 
     private fun contactsList(args: Map<String, Any?>): Map<String, Any?> {
-        val keyword = optionalString(args, "keyword", allowBlank = true)?.trim()?.takeIf { it.isNotEmpty() }
+        val keyword = (optionalString(args, "keyword", allowBlank = true)
+            ?: optionalString(args, "query", allowBlank = true))?.trim()?.takeIf { it.isNotEmpty() }
         val organization = optionalString(args, "organization", allowBlank = true)?.trim()?.takeIf { it.isNotEmpty() }
         val cursor = optionalString(args, "cursor", allowBlank = false)
         val hasPhone = optionalBoolean(args, "has_phone")
@@ -568,6 +569,7 @@ class PeopleActions internal constructor(
         val detail = resolveContactDetail(input)
         val summary = detail.summary
         val (bytes, mimeType) = loadContactPhoto(contactRef(summary))
+        if (bytes.size > 2 * 1024 * 1024) throw invalidArgument("联系人头像超过桥接上限")
         val data = Base64.getEncoder().encodeToString(bytes)
         val resource = linkedMapOf<String, Any?>(
             "kind" to "image",

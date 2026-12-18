@@ -46,6 +46,7 @@ class VectorEngineTest {
             VectorQuery(vector = floatArrayOf(1f, 0f), spaceId = "space-a", topK = 10),
         )
         assertEquals(listOf("a", "b", "c", "d"), all.map { it.id })
+        assertEquals("v1", all.first().sourceVersion)
         assertEquals(1f, all[0].score, 1e-5f)
         assertEquals(0.8f, all[1].score, 1e-5f)
 

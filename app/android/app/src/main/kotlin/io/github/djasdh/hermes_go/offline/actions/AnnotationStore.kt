@@ -197,7 +197,7 @@ internal fun mergeAnnotationChanges(
 
 /** 只保存显式标注的私有 JSON 文件存储；每次调用重新读取，支持新实例/重启回读。 */
 internal class AnnotationStore(private val file: File) {
-    private val lock = Any()
+    private companion object { val lock = Any() }
 
     fun get(ref: String): AnnotationRecord? = synchronized(lock) {
         load()[ref]

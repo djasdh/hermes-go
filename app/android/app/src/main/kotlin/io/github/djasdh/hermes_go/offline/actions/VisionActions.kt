@@ -22,14 +22,12 @@ import io.github.djasdh.hermes_go.offline.vectors.InvalidVectorArgumentException
 import io.github.djasdh.hermes_go.offline.vectors.NonFiniteVectorException
 import io.github.djasdh.hermes_go.offline.vectors.VectorDatabaseException
 import io.github.djasdh.hermes_go.offline.vectors.VectorDecodingException
-import io.github.djasdh.hermes_go.offline.vectors.VectorFilter
 import io.github.djasdh.hermes_go.offline.vectors.VectorPermissionException
 import io.github.djasdh.hermes_go.offline.vectors.VectorRecord
 import io.github.djasdh.hermes_go.offline.vectors.VectorRules
 import io.github.djasdh.hermes_go.offline.vectors.VectorStore
 import io.github.djasdh.hermes_go.offline.vectors.ZeroVectorException
 import java.io.File
-import java.lang.reflect.InvocationTargetException
 
 /** 视觉与标注动作的结构化失败；[code] 与返回契约里的错误码一致。 */
 class VisionActionException(
@@ -748,6 +746,7 @@ internal class VisionActionDelegate(private val deps: VisionDependencies) {
         out["action"] = action
         out["kind"] = resolved.kind
         out["ref"] = resolved.ref
+        out["version"] = resolved.version
         out["resource_version"] = resolved.version
         out["resource"] = resourceMap(resolved)
         out["id"] = result.id
@@ -800,6 +799,7 @@ internal class VisionActionDelegate(private val deps: VisionDependencies) {
         val out = LinkedHashMap<String, Any?>()
         out["kind"] = record.kind
         out["ref"] = record.ref
+        out["version"] = record.resourceVersion
         out["resource_version"] = record.resourceVersion
         out["current_resource_version"] = resolved.version
         out["resource_changed"] = resourceChanged
@@ -830,6 +830,7 @@ internal class VisionActionDelegate(private val deps: VisionDependencies) {
         val out = LinkedHashMap<String, Any?>()
         out["kind"] = resolved.kind
         out["ref"] = resolved.ref
+        out["version"] = resolved.version
         out["resource_version"] = resolved.version
         out["current_resource_version"] = resolved.version
         out["resource_changed"] = false
@@ -966,33 +967,20 @@ private data class IndexFailure(
 )
 
 private fun classifyIndexFailure(error: Throwable): IndexFailure {
-    val unwrapped = unwrapReflection(error)
-    val code = codeOf(unwrapped) ?: "INDEX_FAILED"
+    val code = codeOf(error) ?: "INDEX_FAILED"
     val status = when (code) {
         "NOT_LOADED", "MODEL_UNAVAILABLE", "DEPENDENCY_UNAVAILABLE" -> "pending_model"
         else -> "failed"
     }
-    val message = unwrapped.message?.takeIf { it.isNotBlank() } ?: unwrapped.javaClass.simpleName
+    val message = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
     return IndexFailure(status, code, message)
 }
 
 internal fun toActionException(error: Throwable): VisionActionException {
     if (error is VisionActionException) return error
-    val unwrapped = unwrapReflection(error)
-    if (unwrapped is VisionActionException) return unwrapped
-    val code = codeOf(unwrapped) ?: "INTERNAL_ERROR"
-    val message = unwrapped.message?.takeIf { it.isNotBlank() } ?: unwrapped.javaClass.simpleName
-    return VisionActionException(code, message, details = null, cause = unwrapped)
-}
-
-private fun unwrapReflection(error: Throwable): Throwable {
-    var current = error
-    var guard = 0
-    while (current is InvocationTargetException && current.targetException != null && guard < 8) {
-        current = current.targetException
-        guard++
-    }
-    return current
+    val code = codeOf(error) ?: "INTERNAL_ERROR"
+    val message = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+    return VisionActionException(code, message, details = null, cause = error)
 }
 
 private fun codeOf(error: Throwable): String? = when (error) {
@@ -1016,23 +1004,10 @@ private fun codeOf(error: Throwable): String? = when (error) {
     is VectorPermissionException -> "PERMISSION_DENIED"
     is VectorDatabaseException -> "STORAGE_ERROR"
     is SecurityException -> "PERMISSION_DENIED"
-    else -> reflectiveCode(error)
-}
-
-private fun reflectiveCode(error: Throwable): String? {
-    val candidate = runCatching {
-        error.javaClass.methods.firstOrNull { it.name == "getCode" && it.parameterCount == 0 }
-            ?.apply { isAccessible = true }
-            ?.invoke(error)
-    }.getOrNull() ?: runCatching {
-        error.javaClass.getField("code").get(error)
-    }.getOrNull()
-    return when (candidate) {
-        null -> null
-        is Enum<*> -> candidate.name
-        is String -> candidate.takeIf { it.isNotBlank() }
-        else -> candidate.toString().takeIf { it.isNotBlank() }
-    }
+    is PhoneActionException -> error.code
+    is VectorActionException -> error.code
+    is MediaStaleException -> "CHANGED"
+    else -> null
 }
 
 /** 解析 `PhoneActions.call(context, "resources", ...)` 返回的资源解析快照。 */
@@ -1169,6 +1144,7 @@ internal class LocalModelPathResolver(
         }
         val candidates = try {
             defaultModelDir.listFiles()
+                ?.filterNot { it.name == VectorActions.EMBEDDING_MODEL_FILE }
                 ?.filter { it.isFile && it.canRead() && it.extension.lowercase() in MODEL_EXTENSIONS }
                 ?.sortedBy { it.name }
                 ?: emptyList()
@@ -1249,25 +1225,11 @@ internal class VectorStoreVisionIndex(private val databaseFile: File) : VisionVe
     }
 
     override fun replace(record: VectorRecord) {
-        val store = VectorStore(databaseFile)
-        store.deleteByFilter(
-            VectorFilter(
-                sourceTypes = listOf(ANNOTATION_SOURCE_TYPE),
-                sourceIds = listOf(record.sourceId),
-            ),
-        )
-        store.upsert(record)
+        VectorStore(databaseFile).upsert(record)
     }
 
     override fun delete(sourceId: String): Boolean {
         if (sourceId.isBlank()) return false
-        val store = VectorStore(databaseFile)
-        val filter = VectorFilter(
-            sourceTypes = listOf(ANNOTATION_SOURCE_TYPE),
-            sourceIds = listOf(sourceId),
-        )
-        val before = store.count(filter)
-        store.deleteByFilter(filter)
-        return before > 0L
+        return VectorStore(databaseFile).delete("annotation:$sourceId")
     }
 }

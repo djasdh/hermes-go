@@ -190,6 +190,7 @@ object VectorSearchEngine {
                 startMs = record.startMs,
                 endMs = record.endMs,
                 sourceTime = record.sourceTime,
+                sourceVersion = record.sourceVersion,
             )
             if (heap.size < topK) {
                 heap.add(hit)

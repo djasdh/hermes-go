@@ -29,7 +29,7 @@ internal object AndroidVectorActionRuntime {
         val databaseFile = VectorActions.databaseFile(context)
         val repository = VectorStoreRepository(VectorStore(databaseFile))
         val catalog = SqliteEmbeddingCatalog(databaseFile)
-        val media = DirectMediaInputSource(MediaActions(context))
+        val media = DirectMediaInputSource(context)
         val modelPath = VectorActions.modelFile(context).absolutePath
         val lease = SharedModelEngines.acquire(modelPath)
         val engine = lease.engine
@@ -40,6 +40,16 @@ internal object AndroidVectorActionRuntime {
             engine = engine,
             clock = System::currentTimeMillis,
             newRef = ::defaultEmbeddingRef,
+            resolveHit = { hit ->
+                val ref = mapOf("kind" to sourceKind(hit.sourceType, hit.sourceId), "ref" to hit.sourceId,
+                    "version" to hit.sourceVersion)
+                try {
+                    PhoneActions.call(context, "resources", mapOf("action" to "resolve", "resource" to ref))
+                        .filterKeys { it in setOf("kind", "ref", "version", "source_ref", "source_version") }
+                } catch (_: PhoneActionException) {
+                    null
+                }
+            },
         )
         return VectorActionRuntime(core = core, release = { lease.close() })
     }
@@ -60,10 +70,15 @@ internal class VectorStoreRepository(private val store: VectorStore) : VectorRep
 /** 直接调用同包 MediaActions 的 M01 输入接口；不缓存媒体内容或引用。 */
 internal class DirectMediaInputSource(
     private val actions: MediaActions,
+    private val avatar: (Any?) -> ImageInput = actions::image,
 ) : MediaInputSource {
-    constructor(context: Context) : this(MediaActions(context))
+    constructor(context: Context) : this(MediaActions(context), { PeopleActions(context).image(it) })
 
-    override fun image(resource: Any?): ImageInput = actions.image(resource)
+    override fun image(resource: Any?): ImageInput {
+        val ref = resource as? String ?: (resource as? Map<*, *>)?.get("ref") as? String
+        return if (ref?.startsWith("contact-photo:") == true) avatar(resource)
+        else actions.image(resource)
+    }
 
     override fun audio(resource: Any?): AudioInput = actions.audio(resource)
 }

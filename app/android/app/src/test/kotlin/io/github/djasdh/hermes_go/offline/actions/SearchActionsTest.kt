@@ -21,7 +21,7 @@ class SearchActionsTest {
     @get:Rule
     val temp = TemporaryFolder()
 
-    private class CodedException(val code: String, message: String = code) : RuntimeException(message)
+    private fun CodedException(code: String, message: String = code) = PhoneActionException(code, message)
 
     private class Call(val name: String, val args: Map<String, Any?>)
 
@@ -276,6 +276,18 @@ class SearchActionsTest {
     @Suppress("UNCHECKED_CAST")
     private fun items(result: Map<String, Any?>): List<Map<String, Any?>> =
         result["items"] as List<Map<String, Any?>>
+
+    @Test
+    fun syncHonorsTimeRangeAndMediaAlias() {
+        val world = World()
+        world.addImage("image:1", floatArrayOf(1f, 0f))
+        world.addImage("image:2", floatArrayOf(0f, 1f))
+        world.images.first()["taken_at"] = 10L
+        world.images.last()["taken_at"] = 20L
+        world.actions().call("vectors", mapOf("action" to "sync", "sources" to listOf("media"),
+            "from_time" to 10L, "to_time" to 20L, "modalities" to listOf("image")))
+        assertEquals(listOf("image:1"), world.index.records.values.map { it.sourceId })
+    }
 
     @Test
     fun firstSearchBuildsBoundedIndexAndReportsPartialCoverage() {
@@ -710,6 +722,13 @@ class SearchActionsTest {
         )
         assertEquals(listOf("image:1"), items(embeddingHit).map { it["ref"] })
         assertTrue(world.embedInputs.isEmpty())
+        world.vectorsByRef["emb_query"] = floatArrayOf(1f, 0f)
+        val referenced = actions.call("search", mapOf(
+            "query" to mapOf("kind" to "embedding", "ref" to "emb_query", "version" to "v2"),
+            "sources" to listOf("image"), "limit" to 1,
+        ))
+        assertEquals("image:1", items(referenced).first()["ref"])
+        assertEquals("v2", world.mapInputs().last()["version"])
     }
 
     @Test
@@ -723,7 +742,7 @@ class SearchActionsTest {
             sourceId = "image:1",
             modality = "text",
             vector = floatArrayOf(1f, 0f),
-            sourceVersion = "rev1",
+            sourceVersion = "v1",
             createdAt = 10L,
             updatedAt = 10L,
         )

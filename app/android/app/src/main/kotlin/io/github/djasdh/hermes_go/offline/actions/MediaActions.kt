@@ -205,8 +205,14 @@ class MediaActions private constructor(
             throw IllegalArgumentException(error.message ?: "媒体查询参数无效", error)
         }
         val page: MediaPage = backend.queryMedia(query)
+        val access = backend.accessStatus()
         return linkedMapOf(
             "items" to page.items.map { mediaItemToMap(it) },
+            "permission" to when (types?.singleOrNull()) {
+                MediaItemType.IMAGE -> access.images
+                MediaItemType.VIDEO -> access.videos
+                else -> if (access.images == access.videos) access.images else "partial"
+            },
             "next_cursor" to page.nextCursor,
         )
     }
