@@ -18,23 +18,22 @@ import java.io.File
  * M01 权重只从固定的应用私有路径读取，不下载、不创建权重文件。
  */
 class VectorActions(private val context: Context) {
-    private val coreDelegate = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+    private val session = VectorActionSession {
         AndroidVectorActionRuntime.create(context.applicationContext ?: context)
     }
-    private val core: VectorActionCore by coreDelegate
 
     /** 调用 `embedding.*` 或 `vectors.*` 动作；也接受不带组名的唯一动作名。 */
-    fun call(name: String, args: Map<String, Any?>): Map<String, Any?> = core.call(name, args)
+    fun call(name: String, args: Map<String, Any?>): Map<String, Any?> = session.current().core.call(name, args)
 
     /**
      * 供检索编排（H 组）使用：字符串按文本嵌入；Map 按资源对象（图片/音频）嵌入，
      * 或按 `{kind:"embedding",ref,version}` 解析已存向量引用。越权/伪造/过期引用会抛出结构化错误。
      */
-    fun embed(input: Any?): VectorRecord = core.embed(input)
+    fun embed(input: Any?): VectorRecord = session.current().core.embed(input)
 
-    /** 显式卸载 M01 模型；不会删除数据库或任何持久化向量。 */
+    /** 显式释放共享模型引擎租约；数据库无状态。close 后可再次使用或重建 VectorActions。 */
     fun close() {
-        if (coreDelegate.isInitialized()) core.close()
+        session.close()
     }
 
     companion object {

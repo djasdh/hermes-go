@@ -32,7 +32,7 @@ internal const val DEFAULT_COLLECTION = "system"
 internal const val CUSTOM_COLLECTION_PREFIX = "custom|"
 
 private val embeddingActionNames = setOf("info", "text", "image", "audio", "similarity", "batch")
-private val vectorActionNames = setOf("get", "search", "count", "stats", "upsert")
+private val vectorActionNames = setOf("get", "search", "count", "stats", "upsert", "upsert_batch", "delete", "delete_batch")
 private val imageResourceKinds = setOf("image", "frame", "video_frame", "photo", "screenshot")
 private val audioResourceKinds = setOf("audio", "audio_clip", "audio_segment", "track")
 private val random = SecureRandom()
@@ -92,14 +92,6 @@ internal class VectorActionCore(
 
     fun embed(input: Any?): VectorRecord = guarded { embedInternal(input) }
 
-    fun close() {
-        try {
-            engine.close()
-        } catch (_: Throwable) {
-            // 释放资源失败不覆盖调用方的主流程结果。
-        }
-    }
-
     private fun callEmbedding(action: String, args: Map<String, Any?>): Map<String, Any?> = when (action) {
         "info" -> {
             checkAllowed(args, emptySet())
@@ -158,6 +150,9 @@ internal class VectorActionCore(
             )
         }
         "upsert" -> vectorsUpsert(args)
+        "upsert_batch" -> vectorsUpsertBatch(args)
+        "delete" -> vectorsDelete(args)
+        "delete_batch" -> vectorsDeleteBatch(args)
         else -> throw invalid("未知 vectors 动作：$action")
     }
 
@@ -687,30 +682,41 @@ internal class VectorActionCore(
         return linkedMapOf("value" to count)
     }
 
-    private fun vectorsUpsert(args: Map<String, Any?>): Map<String, Any?> {
-        checkAllowed(
-            args,
-            setOf(
-                "collection", "input", "vector", "id", "source_type", "source_id",
-                "modality", "source_version", "start_ms", "end_ms", "source_time", "space_id",
-            ),
-        )
-        val collectionRaw = args["collection"] as? String
-            ?: throw invalid("vectors.upsert 需要显式 collection")
-        if (collectionRaw.isBlank()) throw invalid("collection 不能为空白")
-        validateCollection(collectionRaw)
-        if (collectionRaw == DEFAULT_COLLECTION) {
+    private val customUpsertItemKeys = setOf(
+        "input", "vector", "id", "source_type", "source_id", "modality",
+        "source_version", "start_ms", "end_ms", "source_time", "space_id",
+    )
+
+    private data class CustomRecordBuild(
+        val collection: String,
+        val logicalId: String,
+        val record: VectorRecord,
+    )
+
+    private fun requireCustomCollectionArg(args: Map<String, Any?>, action: String): String {
+        val raw = args["collection"] as? String
+            ?: throw invalid("$action 需要显式 collection")
+        if (raw.isBlank()) throw invalid("collection 不能为空白")
+        validateCollection(raw)
+        if (raw == DEFAULT_COLLECTION) {
             throw VectorActionException(
                 VectorActionError.PERMISSION_DENIED,
-                "系统索引只读，只能随来源更新；写入必须显式命名自定义集合",
+                "系统索引只读，只能随来源更新；写入或删除必须显式命名自定义集合",
             )
         }
+        return raw
+    }
+
+    private fun buildCustomRecord(
+        collection: String,
+        args: Map<String, Any?>,
+        now: Long,
+    ): CustomRecordBuild {
         val input = args["input"]
         val vectorArg = args["vector"]
         if ((input == null) == (vectorArg == null)) {
-            throw invalid("vectors.upsert 需要且只能提供 input 或 vector 之一")
+            throw invalid("自定义集合 upsert 需要且只能提供 input 或 vector 之一")
         }
-        val now = clock()
         val explicitSpace = optionalStringArg(args, "space_id")?.also(::validateSpaceId)
         val baseRecord: VectorRecord
         val baseSpace: String
@@ -752,10 +758,10 @@ internal class VectorActionCore(
             }
             baseRecord = record
         }
-        val rawId = optionalNonBlankStringArg(args, "id") ?: baseRecord.id
+        val logicalId = optionalNonBlankStringArg(args, "id") ?: baseRecord.id
         val record = baseRecord.copy(
-            id = "custom|" + encodeCollection(collectionRaw) + "|" + rawId,
-            spaceId = collectionSpace(collectionRaw, baseSpace),
+            id = customRecordId(collection, baseSpace, logicalId),
+            spaceId = collectionSpace(collection, baseSpace),
             sourceType = optionalNonBlankStringArg(args, "source_type") ?: baseRecord.sourceType,
             sourceId = optionalNonBlankStringArg(args, "source_id") ?: baseRecord.sourceId,
             modality = optionalNonBlankStringArg(args, "modality") ?: baseRecord.modality,
@@ -771,14 +777,155 @@ internal class VectorActionCore(
         } catch (error: VectorException) {
             throw mapVectorError(error)
         }
-        repository.upsert(record)
-        return linkedMapOf(
-            "id" to record.id,
-            "collection" to collectionRaw,
-            "space_id" to record.spaceId,
-            "dimensions" to record.vector.size,
+        val existing = repository.get(record.id)
+        if (existing != null && existing.spaceId != record.spaceId) {
+            throw VectorActionException(
+                VectorActionError.ID_CONFLICT,
+                "记录 ID 与其它空间（系统索引或另一个自定义集合）冲突",
+            )
+        }
+        return CustomRecordBuild(collection, logicalId, record)
+    }
+
+    private fun upsertResult(build: CustomRecordBuild): Map<String, Any?> = linkedMapOf(
+        "id" to build.logicalId,
+        "record_id" to build.record.id,
+        "collection" to build.collection,
+        "space_id" to build.record.spaceId,
+        "dimensions" to build.record.vector.size,
+    )
+
+    private fun vectorsUpsert(args: Map<String, Any?>): Map<String, Any?> {
+        checkAllowed(args, customUpsertItemKeys + "collection")
+        val collection = requireCustomCollectionArg(args, "vectors.upsert")
+        val now = clock()
+        val build = buildCustomRecord(collection, args, now)
+        repository.upsert(build.record)
+        return upsertResult(build)
+    }
+
+    private fun vectorsUpsertBatch(args: Map<String, Any?>): Map<String, Any?> {
+        checkAllowed(args, setOf("collection", "items"))
+        val collection = requireCustomCollectionArg(args, "vectors.upsert_batch")
+        val rawItems = args["items"] as? List<*> ?: throw invalid("items 必须为数组")
+        if (rawItems.size > MAX_BATCH_INPUTS) {
+            throw invalid("items 最多 $MAX_BATCH_INPUTS 项")
+        }
+        val now = clock()
+        val items = ArrayList<Map<String, Any?>>(rawItems.size)
+        for ((index, raw) in rawItems.withIndex()) {
+            items += batchItem {
+                val item = stringKeyMap(raw, "items[$index]")
+                checkAllowed(item, customUpsertItemKeys, "items[$index]")
+                val build = buildCustomRecord(collection, item, now)
+                repository.upsert(build.record)
+                upsertResult(build)
+            }
+        }
+        return linkedMapOf("items" to items, "next_cursor" to null)
+    }
+
+    private fun resolveDeleteTargetId(
+        collection: String,
+        idArg: Any?,
+        recordIdArg: Any?,
+    ): String {
+        if ((idArg == null) == (recordIdArg == null)) {
+            throw invalid("删除需要且只能提供 id 或 record_id 之一")
+        }
+        if (idArg != null) {
+            val logical = idArg as? String ?: throw invalid("id 必须为字符串")
+            if (logical.isBlank()) throw invalid("id 不能为空白")
+            if (logical.any { it.isISOControl() } || logical.length > 4_096) {
+                throw invalid("id 无效")
+            }
+            return customRecordId(collection, currentModelSpace(), logical)
+        }
+        val recordId = recordIdArg as? String ?: throw invalid("record_id 必须为字符串")
+        if (recordId.isBlank()) throw invalid("record_id 不能为空白")
+        if (recordId.any { it.isISOControl() } || recordId.length > 8_192) {
+            throw invalid("record_id 无效")
+        }
+        return recordId
+    }
+
+    private fun deleteCustomIfOwned(collection: String, recordId: String): Boolean {
+        val existing = repository.get(recordId) ?: return false
+        if (!isCustomCollectionSpace(existing.spaceId, collection)) return false
+        return repository.delete(recordId)
+    }
+
+    private fun vectorsDelete(args: Map<String, Any?>): Map<String, Any?> {
+        checkAllowed(args, setOf("collection", "id", "record_id"))
+        val collection = requireCustomCollectionArg(args, "vectors.delete")
+        val target = resolveDeleteTargetId(collection, args["id"], args["record_id"])
+        val deleted = deleteCustomIfOwned(collection, target)
+        return linkedMapOf("value" to if (deleted) 1L else 0L)
+    }
+
+    private fun vectorsDeleteBatch(args: Map<String, Any?>): Map<String, Any?> {
+        checkAllowed(args, setOf("collection", "items"))
+        val collection = requireCustomCollectionArg(args, "vectors.delete_batch")
+        val rawItems = args["items"] as? List<*> ?: throw invalid("items 必须为数组")
+        if (rawItems.size > MAX_BATCH_INPUTS) {
+            throw invalid("items 最多 $MAX_BATCH_INPUTS 项")
+        }
+        val items = ArrayList<Map<String, Any?>>(rawItems.size)
+        for ((index, raw) in rawItems.withIndex()) {
+            items += batchItem {
+                val item = stringKeyMap(raw, "items[$index]")
+                checkAllowed(item, setOf("id", "record_id"), "items[$index]")
+                val idArg = item["id"]
+                val recordIdArg = item["record_id"]
+                val target = resolveDeleteTargetId(collection, idArg, recordIdArg)
+                val deleted = deleteCustomIfOwned(collection, target)
+                val result = linkedMapOf<String, Any?>("record_id" to target)
+                (idArg as? String)?.let { result["id"] = it }
+                result["value"] = if (deleted) 1L else 0L
+                result
+            }
+        }
+        return linkedMapOf("items" to items, "next_cursor" to null)
+    }
+
+    private inline fun batchItem(block: () -> Map<String, Any?>): Map<String, Any?> = try {
+        block()
+    } catch (error: VectorActionException) {
+        errorItem(error)
+    } catch (error: OfflineModelException) {
+        errorItem(mapModelError(error))
+    } catch (error: VectorException) {
+        errorItem(mapVectorError(error))
+    } catch (error: SecurityException) {
+        errorItem(VectorActionException(VectorActionError.PERMISSION_DENIED, error.message ?: "没有权限", error))
+    } catch (error: IllegalArgumentException) {
+        errorItem(VectorActionException(VectorActionError.INVALID_ARGUMENT, error.message ?: "参数无效", error))
+    } catch (error: Exception) {
+        errorItem(
+            VectorActionException(
+                VectorActionError.INTERNAL_ERROR,
+                error.message ?: error.javaClass.simpleName,
+                error,
+            ),
         )
     }
+
+    private fun stringKeyMap(value: Any?, label: String): Map<String, Any?> {
+        val raw = value as? Map<*, *> ?: throw invalid("$label 必须为对象")
+        val result = LinkedHashMap<String, Any?>(raw.size)
+        for ((key, item) in raw) {
+            val stringKey = key as? String ?: throw invalid("$label 的键必须为字符串")
+            result[stringKey] = item
+        }
+        return result
+    }
+
+    private fun customRecordId(collection: String, modelSpaceId: String, logicalId: String): String =
+        CUSTOM_COLLECTION_PREFIX + encodeCollection(collection) + "|" +
+            encodeCollection(modelSpaceId) + "|" + logicalId
+
+    private fun isCustomCollectionSpace(spaceId: String, collection: String): Boolean =
+        spaceId.startsWith(CUSTOM_COLLECTION_PREFIX + encodeCollection(collection) + "|")
 
     private fun buildFilter(args: Map<String, Any?>, spaceId: String): VectorFilter {
         val sourceTypes = optionalStringListArg(args, "source_types")
@@ -838,9 +985,15 @@ internal class VectorActionCore(
         if (space.any { it.isISOControl() }) throw invalid("space_id 包含控制字符")
     }
 
-    private fun checkAllowed(args: Map<String, Any?>, allowed: Set<String>) {
+    private fun checkAllowed(
+        args: Map<String, Any?>,
+        allowed: Set<String>,
+        label: String? = null,
+    ) {
         for (key in args.keys) {
-            if (key !in allowed) throw invalid("不支持的参数：$key")
+            if (key !in allowed) {
+                throw invalid(if (label == null) "不支持的参数：$key" else "$label 不支持参数：$key")
+            }
         }
     }
 

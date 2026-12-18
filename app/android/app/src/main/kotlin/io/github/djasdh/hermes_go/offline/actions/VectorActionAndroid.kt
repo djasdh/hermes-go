@@ -16,16 +16,24 @@ import io.github.djasdh.hermes_go.offline.vectors.VectorRecord
 import io.github.djasdh.hermes_go.offline.vectors.VectorStats
 import io.github.djasdh.hermes_go.offline.vectors.VectorStore
 import java.io.File
-import java.lang.reflect.InvocationTargetException
+
+/** 全进程共享的 M01 引擎池；键是固定的应用私有模型路径。 */
+internal object SharedModelEngines {
+    private val pool = ModelEnginePool { path -> ModelEmbeddingEngine(path) }
+
+    fun acquire(path: String): ModelEngineLease = pool.acquire(path)
+}
 
 internal object AndroidVectorActionRuntime {
-    fun create(context: Context): VectorActionCore {
+    fun create(context: Context): VectorActionRuntime {
         val databaseFile = VectorActions.databaseFile(context)
         val repository = VectorStoreRepository(VectorStore(databaseFile))
         val catalog = SqliteEmbeddingCatalog(databaseFile)
-        val media = ReflectiveMediaInputSource(context)
-        val engine = ModelEmbeddingEngine(VectorActions.modelFile(context).absolutePath)
-        return VectorActionCore(
+        val media = DirectMediaInputSource(MediaActions(context))
+        val modelPath = VectorActions.modelFile(context).absolutePath
+        val lease = SharedModelEngines.acquire(modelPath)
+        val engine = lease.engine
+        val core = VectorActionCore(
             repository = repository,
             catalog = catalog,
             media = media,
@@ -33,6 +41,7 @@ internal object AndroidVectorActionRuntime {
             clock = System::currentTimeMillis,
             newRef = ::defaultEmbeddingRef,
         )
+        return VectorActionRuntime(core = core, release = { lease.close() })
     }
 }
 
@@ -48,70 +57,15 @@ internal class VectorStoreRepository(private val store: VectorStore) : VectorRep
     override fun clear() = store.clear()
 }
 
-/**
- * 同包 MediaActions 由媒体组提供：`MediaActions(context).image(resource:Any?)` /
- * `.audio(resource:Any?)` 返回 M01 的 ImageInput / AudioInput。
- * 这里用反射桥接，保证本组可独立编译，合并后直接调用同一实现，不另建媒体解码逻辑。
- */
-internal class ReflectiveMediaInputSource(private val context: Context) : MediaInputSource {
-    override fun image(resource: Any?): ImageInput {
-        val result = invoke("image", resource)
-        return result as? ImageInput
-            ?: throw VectorActionException(VectorActionError.MEDIA_UNAVAILABLE, "媒体动作未返回 M01 图片输入")
-    }
+/** 直接调用同包 MediaActions 的 M01 输入接口；不缓存媒体内容或引用。 */
+internal class DirectMediaInputSource(
+    private val actions: MediaActions,
+) : MediaInputSource {
+    constructor(context: Context) : this(MediaActions(context))
 
-    override fun audio(resource: Any?): AudioInput {
-        val result = invoke("audio", resource)
-        return result as? AudioInput
-            ?: throw VectorActionException(VectorActionError.MEDIA_UNAVAILABLE, "媒体动作未返回 M01 音频输入")
-    }
+    override fun image(resource: Any?): ImageInput = actions.image(resource)
 
-    private fun invoke(methodName: String, resource: Any?): Any? {
-        val clazz = try {
-            Class.forName("io.github.djasdh.hermes_go.offline.actions.MediaActions")
-        } catch (error: ClassNotFoundException) {
-            throw VectorActionException(
-                VectorActionError.MEDIA_UNAVAILABLE,
-                "媒体动作 MediaActions 尚未接入",
-                error,
-            )
-        }
-        val instance = try {
-            clazz.getConstructor(Context::class.java).newInstance(context)
-        } catch (error: Throwable) {
-            throw VectorActionException(
-                VectorActionError.MEDIA_UNAVAILABLE,
-                "无法创建媒体动作：${error.message ?: error.javaClass.simpleName}",
-                error,
-            )
-        }
-        val method = try {
-            clazz.getMethod(methodName, Any::class.java)
-        } catch (error: NoSuchMethodException) {
-            throw VectorActionException(
-                VectorActionError.MEDIA_UNAVAILABLE,
-                "媒体动作缺少 $methodName(resource) 方法",
-                error,
-            )
-        }
-        return try {
-            method.invoke(instance, resource)
-        } catch (error: InvocationTargetException) {
-            val cause = error.targetException
-            if (cause is VectorActionException) throw cause
-            throw VectorActionException(
-                VectorActionError.MEDIA_UNAVAILABLE,
-                cause?.message ?: "媒体资源读取失败",
-                cause,
-            )
-        } catch (error: Throwable) {
-            throw VectorActionException(
-                VectorActionError.MEDIA_UNAVAILABLE,
-                error.message ?: "媒体资源读取失败",
-                error,
-            )
-        }
-    }
+    override fun audio(resource: Any?): AudioInput = actions.audio(resource)
 }
 
 /** 与 M03 `vectors` 表同库的临时 embedding 引用表；不保存原始媒体或文本正文。 */

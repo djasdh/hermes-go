@@ -1,5 +1,18 @@
 package io.github.djasdh.hermes_go.offline.actions
 
+import io.github.djasdh.hermes_go.offline.audio.AudioChunk
+import io.github.djasdh.hermes_go.offline.audio.AudioTrackInfo
+import io.github.djasdh.hermes_go.offline.audio.VideoAudioRequest
+import io.github.djasdh.hermes_go.offline.frames.ExtractRequest
+import io.github.djasdh.hermes_go.offline.frames.FrameOptions
+import io.github.djasdh.hermes_go.offline.frames.VideoFrame
+import io.github.djasdh.hermes_go.offline.frames.VideoInfo
+import io.github.djasdh.hermes_go.offline.media.Album
+import io.github.djasdh.hermes_go.offline.media.MediaAccessStatus
+import io.github.djasdh.hermes_go.offline.media.MediaItem
+import io.github.djasdh.hermes_go.offline.media.MediaPage
+import io.github.djasdh.hermes_go.offline.media.MediaQuery
+import io.github.djasdh.hermes_go.offline.media.MediaThumbnail
 import io.github.djasdh.hermes_go.offline.models.AudioInput
 import io.github.djasdh.hermes_go.offline.models.EmbeddingModel
 import io.github.djasdh.hermes_go.offline.models.EmbeddingModelConfig
@@ -31,6 +44,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -774,5 +789,322 @@ class VectorActionsTest {
         engine.close()
         engine.close()
         assertEquals(1, factory.runtime.closeCalls)
+    }
+
+    @Test
+    fun directMediaInputSourceCallsMediaActionsWithoutReflection() {
+        val source = DirectMediaInputSource(MediaActions(DirectMediaBackend()))
+        val input = source.image("image:external_primary:1")
+        assertArrayEquals(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()), input.data)
+        assertEquals("image/jpeg", input.mimeType)
+        // MediaActions 直接抛出的参数错误不应被反射桥接包装成 MEDIA_UNAVAILABLE。
+        assertThrows(IllegalArgumentException::class.java) {
+            source.audio("image:external_primary:1")
+        }
+    }
+
+    @Test
+    fun modelEnginePoolReusesByPathAndReleasesAfterLastClose() {
+        val dir = tempDir("vector-pool")
+        val fixed = fixedModelFile(dir.toFile())
+        fixed.parentFile!!.mkdirs()
+        fixed.writeBytes("model-v1".toByteArray())
+        val metadata = EmbeddingRuntimeMetadata(
+            modalities = listOf("text", "image", "audio"),
+            defaultDimension = 2,
+            supportedDimensions = listOf(2),
+            maxTextTokens = 128,
+            maxAudioDurationMs = 30_000L,
+            supportsDimensionTruncation = true,
+        )
+        var runtimeCreated = 0
+        var runtimeInitialized = 0
+        var runtimeClosed = 0
+        val runtimeFactory = object : EmbeddingRuntimeFactory {
+            override fun create(config: EmbeddingModelConfig): EmbeddingRuntime {
+                runtimeCreated++
+                return object : EmbeddingRuntime {
+                    private var initialized = false
+                    override fun initialize() {
+                        initialized = true
+                        runtimeInitialized++
+                    }
+                    override fun metadata(): EmbeddingRuntimeMetadata = metadata
+                    override fun embedText(text: String): FloatArray = floatArrayOf(3f, 4f)
+                    override fun embedImage(imageBytes: ByteArray): FloatArray = floatArrayOf(1f, 0f)
+                    override fun embedAudio(wavBytes: ByteArray): FloatArray = floatArrayOf(0f, 1f)
+                    override fun close() {
+                        if (initialized) runtimeClosed++
+                    }
+                }
+            }
+        }
+        val transformer = object : ImageTransformer {
+            override fun rotate(encoded: ByteArray, mimeType: String, degrees: Int): ByteArray = encoded
+        }
+        var engineCreated = 0
+        val pool = ModelEnginePool { path ->
+            engineCreated++
+            ModelEmbeddingEngine(path) { config ->
+                EmbeddingModel(config, runtimeFactory, transformer)
+            }
+        }
+
+        val lease1 = pool.acquire(fixed.path)
+        val lease2 = pool.acquire(fixed.path)
+        assertSame(lease1.engine, lease2.engine)
+        assertEquals(1, engineCreated)
+        assertEquals(1, pool.size())
+        val info = lease2.engine.info()
+        assertTrue(info.spaceId.contains("dim=2|normalize=true"))
+        assertEquals(1, runtimeCreated)
+        assertEquals(1, runtimeInitialized)
+
+        val lease3 = pool.acquire(fixed.path)
+        assertSame(lease1.engine, lease3.engine)
+        lease1.close()
+        lease1.close()
+        assertEquals(0, runtimeClosed)
+        assertEquals(1, pool.size())
+
+        lease2.close()
+        assertEquals(0, runtimeClosed)
+        val lease4 = pool.acquire(fixed.path)
+        assertSame(lease3.engine, lease4.engine)
+        lease3.close()
+        lease4.close()
+        assertEquals(1, runtimeClosed)
+        assertEquals(0, pool.size())
+
+        val lease5 = pool.acquire(fixed.path)
+        assertNotSame(lease1.engine, lease5.engine)
+        assertEquals(2, engineCreated)
+        lease5.engine.info()
+        assertEquals(2, runtimeCreated)
+        assertEquals(2, runtimeInitialized)
+        lease5.close()
+        assertEquals(2, runtimeClosed)
+        assertEquals(0, pool.size())
+
+        val other = tempDir("vector-pool-other")
+        val otherFile = File(other.toFile(), "other.litertlm").apply { writeBytes("other".toByteArray()) }
+        val otherLease = pool.acquire(otherFile.path)
+        assertNotSame(lease5.engine, otherLease.engine)
+        assertEquals(1, pool.size())
+        otherLease.close()
+        assertEquals(0, pool.size())
+    }
+
+    @Test
+    fun vectorActionSessionCloseReleasesAndAllowsRecreate() {
+        val h = Harness()
+        var created = 0
+        var released = 0
+        val session = VectorActionSession {
+            created++
+            val core = VectorActionCore(
+                repository = h.repository,
+                catalog = h.catalog,
+                media = h.media,
+                engine = h.engine,
+                clock = { h.now },
+                newRef = { "ref-${++h.refCounter}" },
+            )
+            VectorActionRuntime(core) { released++ }
+        }
+        val first = session.current()
+        assertSame(first, session.current())
+        assertEquals(1, created)
+        session.close()
+        assertTrue(first.isClosed)
+        assertEquals(1, released)
+        session.close()
+        assertEquals(1, released)
+
+        val second = session.current()
+        assertNotSame(first, second)
+        assertFalse(second.isClosed)
+        assertEquals(2, created)
+        session.close()
+        assertEquals(2, released)
+    }
+
+    @Test
+    fun customCollectionSingleUpsertDeleteAndIdConflictPreserveSystemRecords() {
+        val h = Harness()
+        h.repository.upsert(
+            record(id = "shared", sourceType = "image", sourceId = "image:shared", vector = floatArrayOf(1f, 0f)),
+        )
+        val upsert = h.core.call(
+            "vectors.upsert",
+            mapOf(
+                "collection" to "fav",
+                "id" to "shared",
+                "input" to "alpha",
+                "source_type" to "note",
+                "source_id" to "note:1",
+            ),
+        )
+        assertEquals("shared", upsert["id"])
+        val recordId = upsert["record_id"] as String
+        assertNotEquals("shared", recordId)
+        assertTrue(recordId.startsWith("custom|"))
+        val customSpace = upsert["space_id"] as String
+        assertTrue(customSpace.startsWith("custom|"))
+        assertEquals("image:shared", h.repository.get("shared")!!.sourceId)
+        assertEquals("space-v1", h.repository.get("shared")!!.spaceId)
+        assertEquals(recordId, h.repository.get(recordId)!!.id)
+
+        val deleted = h.core.call("vectors.delete", mapOf("collection" to "fav", "id" to "shared"))
+        assertEquals(1L, deleted["value"])
+        assertNull(h.repository.get(recordId))
+        assertNotNull(h.repository.get("shared"))
+        assertEquals(0L, h.core.call("vectors.delete", mapOf("collection" to "fav", "id" to "shared"))["value"])
+
+        val encFav = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("fav".toByteArray())
+        val encSpace = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("space-v1".toByteArray())
+        val collidingId = "custom|$encFav|$encSpace|collide"
+        h.repository.upsert(
+            record(id = collidingId, sourceType = "image", sourceId = "image:collision", vector = floatArrayOf(1f, 0f)),
+        )
+        expectError("ID_CONFLICT") {
+            h.core.call("vectors.upsert", mapOf("collection" to "fav", "id" to "collide", "input" to "alpha"))
+        }
+        assertEquals("image:collision", h.repository.get(collidingId)!!.sourceId)
+        assertEquals(0L, h.core.call("vectors.delete", mapOf("collection" to "fav", "id" to "collide"))["value"])
+        assertNotNull(h.repository.get(collidingId))
+        assertEquals(0L, h.core.call("vectors.delete", mapOf("collection" to "fav", "record_id" to "shared"))["value"])
+        assertNotNull(h.repository.get("shared"))
+
+        expectError("PERMISSION_DENIED") {
+            h.core.call("vectors.delete", mapOf("collection" to "system", "id" to "shared"))
+        }
+        expectError("INVALID_ARGUMENT") { h.core.call("vectors.delete", mapOf("collection" to "fav")) }
+        val upsert2 = h.core.call("vectors.upsert", mapOf("collection" to "fav", "id" to "two", "input" to "alpha"))
+        val recordId2 = upsert2["record_id"] as String
+        assertEquals(1L, h.core.call("vectors.delete", mapOf("collection" to "fav", "record_id" to recordId2))["value"])
+        assertNull(h.repository.get(recordId2))
+    }
+
+    @Test
+    fun customCollectionBatchUpsertAndDeleteIsolateErrorsAndPreserveOrder() {
+        val h = Harness()
+        h.repository.upsert(record(id = "sys", sourceId = "image:sys", vector = floatArrayOf(1f, 0f)))
+        val encFav = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("fav".toByteArray())
+        val encSpace = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("space-v1".toByteArray())
+        val blockedId = "custom|$encFav|$encSpace|blocked"
+        h.repository.upsert(record(id = blockedId, sourceId = "image:blocked", vector = floatArrayOf(0f, 1f)))
+
+        val page = h.core.call(
+            "vectors.upsert_batch",
+            mapOf(
+                "collection" to "fav",
+                "items" to listOf(
+                    mapOf("id" to "one", "input" to "alpha", "source_type" to "note", "source_id" to "note:1"),
+                    mapOf(
+                        "id" to "two",
+                        "vector" to listOf(0f, 1f),
+                        "space_id" to "space-v1",
+                        "source_type" to "custom",
+                        "source_id" to "custom:2",
+                        "modality" to "image",
+                    ),
+                    mapOf("id" to "blocked", "input" to "alpha"),
+                    mapOf("id" to "bad"),
+                ),
+            ),
+        )
+        assertEquals(setOf("items", "next_cursor"), page.keys)
+        assertNull(page["next_cursor"])
+        @Suppress("UNCHECKED_CAST")
+        val batchItems = page["items"] as List<Map<String, Any?>>
+        assertEquals(4, batchItems.size)
+        assertEquals("one", batchItems[0]["id"])
+        assertEquals("fav", batchItems[0]["collection"])
+        assertTrue((batchItems[0]["record_id"] as String).startsWith("custom|"))
+        assertEquals(2, batchItems[0]["dimensions"])
+        assertEquals("two", batchItems[1]["id"])
+        assertEquals("error", batchItems[2]["kind"])
+        assertEquals("ID_CONFLICT", batchItems[2]["code"])
+        assertEquals("error", batchItems[3]["kind"])
+        assertEquals("INVALID_ARGUMENT", batchItems[3]["code"])
+        assertNotNull(h.repository.get("sys"))
+        assertEquals("image:blocked", h.repository.get(blockedId)!!.sourceId)
+        assertEquals(2L, h.core.call("vectors.count", mapOf("collection" to "fav"))["value"])
+
+        val deletePage = h.core.call(
+            "vectors.delete_batch",
+            mapOf(
+                "collection" to "fav",
+                "items" to listOf(
+                    mapOf("id" to "one"),
+                    mapOf("record_id" to batchItems[1]["record_id"]),
+                    mapOf("id" to "missing"),
+                    mapOf("record_id" to "sys"),
+                    mapOf("id" to "x", "record_id" to "y"),
+                ),
+            ),
+        )
+        assertEquals(setOf("items", "next_cursor"), deletePage.keys)
+        @Suppress("UNCHECKED_CAST")
+        val deletedItems = deletePage["items"] as List<Map<String, Any?>>
+        assertEquals(5, deletedItems.size)
+        assertEquals(1L, deletedItems[0]["value"])
+        assertEquals("one", deletedItems[0]["id"])
+        assertEquals(1L, deletedItems[1]["value"])
+        assertEquals(batchItems[1]["record_id"], deletedItems[1]["record_id"])
+        assertEquals(0L, deletedItems[2]["value"])
+        assertEquals(0L, deletedItems[3]["value"])
+        assertEquals("error", deletedItems[4]["kind"])
+        assertEquals("INVALID_ARGUMENT", deletedItems[4]["code"])
+        assertNotNull(h.repository.get("sys"))
+        assertNotNull(h.repository.get(blockedId))
+        assertEquals(0L, h.core.call("vectors.count", mapOf("collection" to "fav"))["value"])
+
+        expectError("PERMISSION_DENIED") {
+            h.core.call("vectors.upsert_batch", mapOf("collection" to "system", "items" to emptyList<Any?>()))
+        }
+        expectError("PERMISSION_DENIED") {
+            h.core.call("vectors.delete_batch", mapOf("collection" to "system", "items" to emptyList<Any?>()))
+        }
+    }
+
+    private class DirectMediaBackend : MediaActionsBackend {
+        override val deviceToken: ByteArray = ByteArray(32) { (it + 1).toByte() }
+
+        override fun accessStatus(): MediaAccessStatus = MediaAccessStatus("full", "full")
+        override fun listAlbums(): List<Album> = emptyList()
+        override fun queryMedia(query: MediaQuery): MediaPage = MediaPage(emptyList(), null, false)
+        override fun getMedia(id: String): MediaItem = MediaItem(
+            id = id,
+            uri = "content://media/external_primary/images/media/1",
+            type = "image",
+            displayName = "one.jpg",
+            mimeType = "image/jpeg",
+            albumId = null,
+            albumName = null,
+            version = "v1",
+            width = 10,
+            height = 10,
+            rotationDegrees = 0,
+            sizeBytes = 3,
+            durationMs = null,
+            takenAt = null,
+            addedAt = null,
+            modifiedAt = null,
+        )
+        override fun readMedia(item: MediaItem, maxBytes: Int): ByteArray =
+            byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())
+        override fun thumbnail(itemId: String, width: Int, height: Int, mimeType: String): MediaThumbnail =
+            throw UnsupportedOperationException()
+        override fun videoInfo(uri: String): VideoInfo = throw UnsupportedOperationException()
+        override fun videoFrame(uri: String, positionMs: Long, options: FrameOptions): VideoFrame =
+            throw UnsupportedOperationException()
+        override fun videoFrames(uri: String, request: ExtractRequest, options: FrameOptions): List<VideoFrame> =
+            throw UnsupportedOperationException()
+        override fun audioTracks(uri: String): List<AudioTrackInfo> = emptyList()
+        override fun audioChunks(request: VideoAudioRequest): List<AudioChunk> = emptyList()
+        override fun normalizeImage(data: ByteArray, mimeType: String?): NormalizedImage =
+            NormalizedImage(data, mimeType ?: "image/jpeg")
     }
 }

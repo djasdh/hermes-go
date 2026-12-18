@@ -32,6 +32,7 @@ internal object VectorActionError {
     const val STORAGE_ERROR = "STORAGE_ERROR"
     const val MEDIA_UNAVAILABLE = "MEDIA_UNAVAILABLE"
     const val INTERNAL_ERROR = "INTERNAL_ERROR"
+    const val ID_CONFLICT = "ID_CONFLICT"
 }
 
 internal data class EmbeddingEngineInfo(
