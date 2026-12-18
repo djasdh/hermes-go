@@ -30,7 +30,7 @@ PARAMETERS = object_schema(
         "resources": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 200,
+            "maxItems": 100,
             "items": RESOURCE_SCHEMA,
             "description": "批量资源引用，保持输入顺序",
         },

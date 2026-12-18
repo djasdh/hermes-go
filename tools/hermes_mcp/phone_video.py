@@ -22,7 +22,7 @@ GROUP = "video"
 TOOL_NAME = "video"
 NAMESPACE = "video"
 NATIVE_NAME = "video"
-ACTIONS = ("info", "frame", "frames")
+ACTIONS = ("info", "frame", "frames", "segment")
 DESCRIPTION = (
     "读取视频信息与画面：info 返回时长/尺寸/音轨数，frame 按 position_ms 抽取实际时间帧，"
     "frames 按区间逐帧读取。返回可继续读取的图片帧引用。"
@@ -36,7 +36,7 @@ PARAMETERS = object_schema(
         "start_ms": integer(description="区间起点（含，毫秒）"),
         "end_ms": integer(description="区间终点（不含，毫秒）"),
         "interval_ms": integer(minimum=1, maximum=3_600_000, description="抽帧间隔（毫秒）"),
-        "max_frames": integer(minimum=1, maximum=1000, description="最多返回帧数"),
+        "max_frames": integer(minimum=1, maximum=50, description="最多返回帧数"),
         "max_width": integer(minimum=1, maximum=16384, description="最大宽度"),
         "max_height": integer(minimum=1, maximum=16384, description="最大高度"),
         "width": integer(minimum=1, maximum=16384, description="目标宽度"),
@@ -51,6 +51,11 @@ PARAMETERS = object_schema(
 PARAMETERS["required"] = ["action"]
 
 _ACTION_SPECS = {
+    "segment": action_spec(
+        name="segment", tool=TOOL_NAME, native=NATIVE_NAME,
+        parameters=("action", "resource", "start_ms", "end_ms"), returns="Video",
+        accepts=("Video",), required=("resource", "start_ms", "end_ms"),
+    ),
     "info": action_spec(
         name="info", tool=TOOL_NAME, native=NATIVE_NAME,
         parameters=("action", "resource"), returns="VideoInfo",
@@ -83,5 +88,7 @@ def validate_group(args: Any) -> dict[str, Any]:
     require(result, ("resource",), f"video {action}")
     if action == "frame":
         require(result, ("resource", "position_ms"), "video frame")
+    if action == "segment":
+        require(result, ("resource", "start_ms", "end_ms"), "video segment")
     check_range(result)
     return result

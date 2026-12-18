@@ -629,6 +629,9 @@ class Device:
                 data = {"text": text, **parsed}
         elif tool_name == "apps":
             self._parse_apps(text, data, normalized)
+        elif tool_name == 'intent' and normalized.get('kind') == 'dial':
+            # 保留系统回执；number 是此次调用的目标，并不表示电话已接通。
+            data.update(kind='dial', number=normalized['number'])
         elif tool_name in phone.GROUP_TOOLS:
             data = self._group_receipt(tool_name, text, normalized, uncertain)
         if tool_name in _SCREEN_TOOLS:

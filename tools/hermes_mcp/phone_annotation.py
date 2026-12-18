@@ -29,7 +29,6 @@ PARAMETERS = object_schema(
         "action": {"type": "string", "enum": list(ACTIONS), "description": "标注操作"},
         "resource": RESOURCE_SCHEMA,
         "expected_revision": integer(description="期望当前版本号，用于乐观并发校验"),
-        "revision": integer(description="显式目标版本号（重置时可选）"),
         "changes": {
             "type": "object",
             "description": "显式修改补丁；省略不改，显式空值可清除可空字段",

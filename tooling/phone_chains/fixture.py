@@ -197,9 +197,9 @@ class Fixture:
                 display_name=name,
                 name=name,
                 email=email,
-                emails=[email],
+                emails=[{"address": email}],
                 phone=phone,
-                phones=[phone],
+                phones=[{"number": phone}],
                 lookup=f"lookup:{ref}",
             )
             self._contact_refs.append(ref)
@@ -1177,7 +1177,7 @@ class Fixture:
             return copy.deepcopy(self._require_resource(args))
         if action == "validate":
             obj = self._require_resource(args)
-            return {"value": bool(obj)}
+            return {"valid": bool(obj), "status": "VALID", "exists": True}
         if action == "exists":
             ref = self._ref_of(args.get("resource"))
             assert ref is not None

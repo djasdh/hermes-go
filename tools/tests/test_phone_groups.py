@@ -22,7 +22,7 @@ TOOLS_DIR = Path(__file__).resolve().parents[1]
 
 GROUPS = {
     "media": ["access", "albums", "list", "get", "thumbnail", "read"],
-    "video": ["info", "frame", "frames"],
+    "video": ["info", "frame", "frames", "segment"],
     "audio": ["tracks", "extract", "segments"],
     "contacts": ["list", "get", "find_by_email", "find_by_phone", "photo"],
     "calendar_list": ["events", "get", "attendees", "reminders"],
