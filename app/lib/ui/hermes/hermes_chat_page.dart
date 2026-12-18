@@ -20,6 +20,7 @@ import '../../state/smart_canvas_state.dart';
 import '../assistant/live_binding.dart';
 import '../assistant/live_controls.dart';
 import '../assistant/live_settings_page.dart';
+import '../assistant/assistant_live_state.dart';
 import '../phone/phone_panel.dart';
 import '../resources/resource_library_page.dart';
 import '../theme/theme.dart';
@@ -1720,16 +1721,33 @@ class _LivePage extends StatefulWidget {
 }
 
 class _LivePageState extends State<_LivePage> {
+  late final PetController _livePet;
+
   @override
   void initState() {
     super.initState();
+    _livePet = PetController();
     widget.live.attach();
+    widget.live.addListener(_syncLivePet);
+    _syncLivePet();
   }
 
   @override
   void dispose() {
+    widget.live.removeListener(_syncLivePet);
     widget.live.detach();
+    _livePet.dispose();
     super.dispose();
+  }
+
+  void _syncLivePet() {
+    final mood = switch (widget.live.state.status) {
+      AssistantLiveStatus.speaking => PetMood.happy,
+      AssistantLiveStatus.thinking || AssistantLiveStatus.connecting => PetMood.thinking,
+      AssistantLiveStatus.listening => PetMood.curious,
+      AssistantLiveStatus.idle => PetMood.idle,
+    };
+    _livePet.setAmbient(mood == PetMood.idle ? null : mood);
   }
 
   @override
@@ -1775,53 +1793,70 @@ class _LivePageState extends State<_LivePage> {
                   ),
                 ),
                 Expanded(
-                  child: Center(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.symmetric(horizontal: 28),
-                      child: GlassSurface(
-                        tier: GlassTier.card,
-                        borderRadius: BorderRadius.circular(28),
-                        padding: const EdgeInsets.fromLTRB(28, 32, 28, 30),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 92,
-                              height: 92,
-                              decoration: BoxDecoration(color: scheme.primaryContainer, shape: BoxShape.circle),
-                              alignment: Alignment.center,
-                              child: _LiveWaveform(size: 42, color: scheme.onPrimaryContainer),
-                            ),
-                            const SizedBox(height: 22),
-                            Text(
-                              'Live 语音',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 22,
-                                fontWeight: FontWeight.w700,
-                                height: 1.25,
-                                color: scheme.onSurface,
-                              ),
-                            ),
-                            const SizedBox(height: 16),
-                            LiveControls(live: widget.live, standalone: true),
-                            ListenableBuilder(
-                              listenable: widget.live.chat,
-                              builder: (context, _) => Column(
+                  child: ListenableBuilder(
+                    listenable: widget.live,
+                    builder: (context, _) => Stack(
+                      children: [
+                        const Positioned.fill(child: _LiveAmbientDecoration()),
+                        Center(
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.fromLTRB(28, 18, 28, 28),
+                            child: GlassSurface(
+                              tier: GlassTier.card,
+                              borderRadius: BorderRadius.circular(30),
+                              padding: const EdgeInsets.fromLTRB(24, 30, 24, 26),
+                              child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  for (final prompt in widget.live.chat.pendingPrompts)
-                                    HermesPromptCard(
-                                      key: ValueKey(prompt.key),
-                                      controller: widget.live.chat,
-                                      prompt: prompt,
+                                  SizedBox(
+                                    key: const ValueKey('live-mascot'),
+                                    width: 190,
+                                    height: 190,
+                                    child: Stack(
+                                      alignment: Alignment.center,
+                                      children: [
+                                        _LiveMascotGlow(active: widget.live.state.active),
+                                        PetView(
+                                          controller: _livePet,
+                                          palette: PetPalette.resolve(context, 'rhine'),
+                                          semanticLabel: 'R-01 Live 智能体',
+                                        ),
+                                      ],
                                     ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Text(
+                                    'Live 语音',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w700,
+                                      height: 1.25,
+                                      color: scheme.onSurface,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  LiveControls(live: widget.live, standalone: true),
+                                  ListenableBuilder(
+                                    listenable: widget.live.chat,
+                                    builder: (context, _) => Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        for (final prompt in widget.live.chat.pendingPrompts)
+                                          HermesPromptCard(
+                                            key: ValueKey(prompt.key),
+                                            controller: widget.live.chat,
+                                            prompt: prompt,
+                                          ),
+                                      ],
+                                    ),
+                                  ),
                                 ],
                               ),
                             ),
-                          ],
+                          ),
                         ),
-                      ),
+                      ],
                     ),
                   ),
                 ),
@@ -1829,6 +1864,84 @@ class _LivePageState extends State<_LivePage> {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _LiveAmbientDecoration extends StatelessWidget {
+  const _LiveAmbientDecoration();
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return IgnorePointer(
+      child: CustomPaint(
+        painter: _LiveAmbientPainter(color: scheme.primary.withValues(alpha: 0.12)),
+      ),
+    );
+  }
+}
+
+class _LiveAmbientPainter extends CustomPainter {
+  const _LiveAmbientPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height * 0.42);
+    final radius = size.shortestSide * 0.32;
+    final glow = Paint()
+      ..shader = RadialGradient(
+        colors: [color.withValues(alpha: 0.5), color.withValues(alpha: 0)],
+      ).createShader(Rect.fromCircle(center: center, radius: radius));
+    canvas.drawCircle(center, radius, glow);
+
+    final line = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1;
+    final path = Path()
+      ..moveTo(size.width * 0.08, size.height * 0.34)
+      ..quadraticBezierTo(size.width * 0.28, size.height * 0.19, size.width * 0.42, size.height * 0.23)
+      ..moveTo(size.width * 0.58, size.height * 0.23)
+      ..quadraticBezierTo(size.width * 0.72, size.height * 0.19, size.width * 0.92, size.height * 0.34)
+      ..moveTo(size.width * 0.12, size.height * 0.62)
+      ..quadraticBezierTo(size.width * 0.3, size.height * 0.76, size.width * 0.43, size.height * 0.71)
+      ..moveTo(size.width * 0.57, size.height * 0.71)
+      ..quadraticBezierTo(size.width * 0.7, size.height * 0.76, size.width * 0.88, size.height * 0.62);
+    canvas.drawPath(path, line);
+  }
+
+  @override
+  bool shouldRepaint(_LiveAmbientPainter oldDelegate) => oldDelegate.color != color;
+}
+
+class _LiveMascotGlow extends StatelessWidget {
+  const _LiveMascotGlow({required this.active});
+
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 500),
+      curve: Curves.easeOut,
+      width: active ? 172 : 156,
+      height: active ? 172 : 156,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: scheme.primary.withValues(alpha: active ? 0.07 : 0.045),
+        border: Border.all(color: scheme.primary.withValues(alpha: active ? 0.2 : 0.1)),
+        boxShadow: [
+          BoxShadow(
+            color: scheme.primary.withValues(alpha: active ? 0.18 : 0.1),
+            blurRadius: active ? 26 : 18,
+            spreadRadius: active ? 5 : 2,
+          ),
+        ],
       ),
     );
   }
