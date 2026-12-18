@@ -7,7 +7,7 @@
 选用 [Hermes 原生插件接口](https://hermesagent.com/docs/developer-guide/plugins/)：服务器用 `ctx.register_tool` 注册同一套手机 schema，模型、工具目录和开关因此共享 `phone` 工具集。仅修改 Bridge 返回的目录或提示词无法给模型提供可执行的 handler。`ctx.request_client` 通过已认证的会话 WebSocket 发送 `plugin.request`，普通对话和 Live 共用这条路径。手机无需开放入站端口，也无需把 `bridge.json` 交给服务器。服务器会收到工具结果，包括可能的屏幕内容；只连接可信服务器。同一会话有多个查看端时由 Hermes 按连接顺序选择一个，不能指定物理设备。
 
 1. 在仓库根目录运行 `python3 -B tooling/package_remote_phone.py dist/remote`，生成 `dist/remote/hermes-phone/`。打包器拒绝覆盖已有目录。将整个目录复制到远端目标 profile 的 `plugins/hermes-phone/`，不要与本机版同名插件混装。
-2. 在该 profile 的 `config.yaml` 中将 `hermes-phone` 加入 `plugins.enabled`，保留已有条目，确认 `plugins.disabled` 未禁用它，然后重启 Gateway，新建对话。使用 Python SDK 需要将旧插件整体升级到 2.1.0。以后更新手机工具只需更新 App 并重连，远端无需重新部署或重启。
+2. 在该 profile 的 `config.yaml` 中将 `hermes-phone` 加入 `plugins.enabled`，保留已有条目，确认 `plugins.disabled` 未禁用它，然后重启 Gateway，新建对话。使用对象 SDK 需要将旧插件整体升级到 2.2.0。协议兼容的工具变更可通过更新 App 并重连同步；SDK 或协议升级需同步更新远端插件。
 3. Hermes 1.0.4 的 `tools.configure` 可能只识别 TUI 会话。仅默认 profile 的已持有远端会话单独切换 `phone` 且返回 `session not found` 时，Bridge 才改用 profile 级配置；它影响该 profile 的 CLI/GUI。插件在列出和执行时复核显式开关，阻止已缓存的旧 handler 继续执行。已有会话若创建时就不含该工具集，启用后请新建会话。
 
 客户端仅处理已持有会话上的实时 `hermes-phone/phone.call`，复用本机参数校验、手机操控权限及回执转换。重放请求被拒绝，断链后不自动重试可能已执行的操作。
