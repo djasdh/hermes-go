@@ -168,6 +168,8 @@ dependencies {
     implementation("androidx.core:core:1.17.0") // Apache-2.0，Android 16 实时活动通知
     // Bundled Chinese OCR. SDK statistics disclosed separately; initialization is opt-in per use.
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    // 离线多模态向量与表情包识别（M01/M02）：LiteRT-LM 官方 Android 运行时，Apache-2.0。
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
     // Local Hermes runtime archive: XZ rootfs + POSIX tar extraction.
     implementation("org.tukaani:xz:1.10")                       // public domain
     implementation("org.apache.commons:commons-compress:1.27.1") // Apache-2.0
