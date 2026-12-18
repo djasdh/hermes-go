@@ -134,22 +134,6 @@ void main() {
     expect(minBlink, lessThan(0.3));
   });
 
-  test('petting bursts +/− particles that fade out; reduced motion spawns none', () {
-    final c = PetController();
-    addTearDown(c.dispose);
-    c.petMe();
-    expect(c.mood, PetMood.happy);
-    expect(c.particles, isNotEmpty);
-    expect(c.particles.any((p) => p.text == '+' || p.text == '−'), isTrue);
-    advance(c, 4.0);
-    expect(c.particles, isEmpty);
-
-    final calm = PetController(reducedMotion: true);
-    addTearDown(calm.dispose);
-    calm.petMe();
-    expect(calm.particles, isEmpty);
-  });
-
   test('poked mood shows chevron eyes until the flash expires', () {
     final c = PetController();
     addTearDown(c.dispose);

@@ -19,8 +19,8 @@ const _mono = TextStyle(
 
 /// R-01「莱茵培养体」首页 —— hermes-go 的第一屏。
 ///
-/// 版式对照 Hermes 的宠物主页：顶部圆形玻璃按钮 + 头像/名称，中央是会呼吸、
-/// 会变形的凝胶宠物，下面是中文大标题、输入条、建议指令和「SPECIMEN CONTROL」
+/// 顶部提供聊天与设置入口，中央是会呼吸、会变形的凝胶宠物，下面是中文大标题、
+/// 输入条和少量建议指令。
 /// 控制条。所有动作都是本地的；不属于宠物小把戏的输入交给 [onOpenChat] 送进
 /// Hermes 对话。
 class PetHomePage extends StatefulWidget {
@@ -67,11 +67,7 @@ class _PetHomePageState extends State<PetHomePage> {
     '我的眼睛会一直跟着你，像刻度环盯着 ∞。',
     '双环结构看久了，会想在里面打个滚。',
   ];
-  static const _petLinesDark = [
-    '机密档案期间，请保持安静。',
-    'C-023 的权限……我只给你看一点点。',
-    '……别盯着我的眼睛看，会被记录的。',
-  ];
+  static const _petLinesDark = ['机密档案期间，请保持安静。', 'C-023 的权限……我只给你看一点点。', '……别盯着我的眼睛看，会被记录的。'];
   static const _pokeLines = ['唔——被戳到了！', '喂！我还在校准阶段呢。', '＞＜ 别戳啦……'];
   static const _landLines = ['着陆成功。', '呼——又被你拎起来了。', '下次记得轻拿轻放。'];
 
@@ -166,8 +162,10 @@ class _PetHomePageState extends State<PetHomePage> {
   // ── 互动反应 ────────────────────────────────────────────────────────
   void _onPet() {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    _say((dark ? _petLinesDark : _petLinesLight)[_rng.nextInt((dark ? _petLinesDark : _petLinesLight).length)],
-        hold: const Duration(milliseconds: 2300));
+    _say(
+      (dark ? _petLinesDark : _petLinesLight)[_rng.nextInt((dark ? _petLinesDark : _petLinesLight).length)],
+      hold: const Duration(milliseconds: 2300),
+    );
   }
 
   void _onPoke() {
@@ -263,8 +261,10 @@ class _PetHomePageState extends State<PetHomePage> {
     }
     if (has(const ['能做什么', '帮助', '功能', 'help', '会什么', '怎么玩'])) {
       _pet.flashMood(PetMood.curious, 2.2);
-      _say('我会盯着你的手指看，被摸、被戳、被拎起来，还会变成 ∞ 里的 + 和 −。随便说个任务——比如「查看当前工作区」——我会把你送进对话交给 Hermes。',
-          hold: const Duration(seconds: 6));
+      _say(
+        '我会盯着你的手指看，被摸、被戳、被拎起来，还会变成 ∞ 里的 + 和 −。随便说个任务——比如「查看当前工作区」——我会把你送进对话交给 Hermes。',
+        hold: const Duration(seconds: 6),
+      );
       return true;
     }
     if (has(const ['晚安', '睡', '困', '休息', 'sleep'])) {
@@ -286,24 +286,6 @@ class _PetHomePageState extends State<PetHomePage> {
     return false;
   }
 
-  void _onMoodChip(PetMood mood) {
-    _pet.setBaseMood(mood);
-    const lines = {
-      PetMood.idle: '回到待机。眼睛继续跟着你。',
-      PetMood.happy: '嘿嘿，今天也要开开心心地翻手机！',
-      PetMood.curious: '嗯？你发现了什么？',
-      PetMood.thinking: '让我想想……',
-      PetMood.sleepy: '呼……让我眯一会儿……',
-      PetMood.alert: '！有情况？',
-    };
-    _say(lines[mood] ?? '', hold: const Duration(milliseconds: 2300));
-  }
-
-  void _onPokeChip() {
-    _pet.poke();
-    _onPoke();
-  }
-
   // ── 配色与说明面板 ──────────────────────────────────────────────────
   Future<void> _showOptionsSheet() async {
     await showModalBottomSheet<void>(
@@ -311,10 +293,7 @@ class _PetHomePageState extends State<PetHomePage> {
       backgroundColor: Colors.transparent,
       elevation: 0,
       isScrollControlled: true,
-      builder: (sheetContext) => _PetOptionsSheet(
-        accentId: widget.accentId,
-        onAccentSelected: widget.onAccentSelected,
-      ),
+      builder: (sheetContext) => _PetOptionsSheet(accentId: widget.accentId, onAccentSelected: widget.onAccentSelected),
     );
   }
 
@@ -322,14 +301,12 @@ class _PetHomePageState extends State<PetHomePage> {
   Widget build(BuildContext context) {
     final palette = PetPalette.resolve(context, widget.accentId);
     final scheme = Theme.of(context).colorScheme;
-    final isDark = palette.isDark;
     final muted = scheme.onSurfaceVariant;
 
     return Stack(
       fit: StackFit.expand,
       children: [
         AppBackdrop(child: SizedBox.expand()),
-        IgnorePointer(child: CustomPaint(painter: _RhineBackdropPainter(isDark: isDark, ink: scheme.onSurface))),
         SafeArea(
           bottom: false,
           child: LayoutBuilder(
@@ -345,11 +322,7 @@ class _PetHomePageState extends State<PetHomePage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        _TopBar(
-                          palette: palette,
-                          onOpenChat: () => widget.onOpenChat(null),
-                          onMore: _showOptionsSheet,
-                        ),
+                        _TopBar(palette: palette, onOpenChat: () => widget.onOpenChat(null), onMore: _showOptionsSheet),
                         SizedBox(
                           height: stageHeight,
                           child: _Stage(
@@ -374,12 +347,6 @@ class _PetHomePageState extends State<PetHomePage> {
                         ),
                         const SizedBox(height: 9),
                         _SuggestionChips(onPick: (text) => _submitPrompt(text)),
-                        const SizedBox(height: 10),
-                        _Console(
-                          activeMood: _pet.baseMood,
-                          onMood: _onMoodChip,
-                          onPoke: _onPokeChip,
-                        ),
                       ],
                     ),
                   ),
@@ -424,7 +391,7 @@ class _TopBar extends StatelessWidget {
               ),
               const SizedBox(height: 3),
               Text(
-                '莱茵培养体 · SPECIMEN PET AGENT',
+                '可交互助手 · 点击或拖动试试',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: _mono.copyWith(fontSize: 8.5, color: scheme.onSurfaceVariant),
@@ -458,11 +425,7 @@ class _RoundGlassButton extends StatelessWidget {
           tier: GlassTier.pill,
           circle: true,
           onTap: onTap,
-          child: SizedBox(
-            width: 44,
-            height: 44,
-            child: Icon(icon, size: 21, color: scheme.onSurfaceVariant),
-          ),
+          child: SizedBox(width: 44, height: 44, child: Icon(icon, size: 21, color: scheme.onSurfaceVariant)),
         ),
       ),
     );
@@ -495,16 +458,17 @@ class _MiniAvatar extends StatelessWidget {
             stops: const [0, 0.55, 1],
           ),
           boxShadow: [
-            BoxShadow(color: palette.shadow.withValues(alpha: palette.isDark ? 0.4 : 0.28), blurRadius: 12, offset: const Offset(0, 5)),
+            BoxShadow(
+              color: palette.shadow.withValues(alpha: palette.isDark ? 0.4 : 0.28),
+              blurRadius: 12,
+              offset: const Offset(0, 5),
+            ),
           ],
         ),
         child: Center(
           child: Padding(
             padding: const EdgeInsets.only(top: 5),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [eye(), const SizedBox(width: 6), eye()],
-            ),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [eye(), const SizedBox(width: 6), eye()]),
           ),
         ),
       ),
@@ -513,7 +477,7 @@ class _MiniAvatar extends StatelessWidget {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Stage: pet + corner readouts + speech bubble
+// Stage: pet + meaningful speech feedback
 // ═══════════════════════════════════════════════════════════════════════
 class _Stage extends StatelessWidget {
   const _Stage({
@@ -541,7 +505,6 @@ class _Stage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final metaStyle = _mono.copyWith(fontSize: 8.2, color: scheme.onSurfaceVariant);
     return Stack(
       clipBehavior: Clip.none,
       children: [
@@ -553,41 +516,6 @@ class _Stage extends StatelessWidget {
             onPoke: onPoke,
             onDragStart: onDragStart,
             onDragEnd: onDragEnd,
-          ),
-        ),
-        Positioned(
-          left: 2,
-          top: 2,
-          child: IgnorePointer(child: Text('SPECIMEN R-01  ·  ∞ / LAB', style: metaStyle)),
-        ),
-        Positioned(
-          right: 2,
-          top: 2,
-          child: IgnorePointer(
-            child: Text(
-              palette.isDark ? 'CLASSIFIED · C-023' : 'PUBLIC FEED',
-              style: metaStyle.copyWith(color: scheme.onSurface, fontWeight: FontWeight.w700),
-            ),
-          ),
-        ),
-        Positioned(
-          left: 2,
-          bottom: 2,
-          child: IgnorePointer(
-            child: ValueListenableBuilder<PetReadout>(
-              valueListenable: pet.readout,
-              builder: (context, r, _) => Text('${r.state}  ·  ${r.eyes}', style: metaStyle),
-            ),
-          ),
-        ),
-        Positioned(
-          right: 2,
-          bottom: 2,
-          child: IgnorePointer(
-            child: ValueListenableBuilder<PetReadout>(
-              valueListenable: pet.readout,
-              builder: (context, r, _) => Text(r.coords, style: metaStyle),
-            ),
           ),
         ),
         // speech bubble
@@ -615,7 +543,12 @@ class _Stage extends StatelessWidget {
                         bubbleText,
                         key: ValueKey<int>(bubbleNonce),
                         textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 13, height: 1.5, fontWeight: FontWeight.w500, color: scheme.onSurface),
+                        style: TextStyle(
+                          fontSize: 13,
+                          height: 1.5,
+                          fontWeight: FontWeight.w500,
+                          color: scheme.onSurface,
+                        ),
                       ),
                     ),
                   ),
@@ -751,12 +684,7 @@ class _SuggestionChips extends StatelessWidget {
 
   final ValueChanged<String> onPick;
 
-  static const _chips = [
-    ('展示一下你的眼睛', false),
-    ('换个配色', false),
-    ('查看当前工作区', true),
-    ('你能做什么？', false),
-  ];
+  static const _chips = [('展示一下你的眼睛', false), ('换个配色', false), ('查看当前工作区', true), ('你能做什么？', false)];
 
   @override
   Widget build(BuildContext context) {
@@ -781,108 +709,17 @@ class _SuggestionChips extends StatelessWidget {
                 ],
                 Text(
                   label,
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: scheme.onSurfaceVariant, height: 1.15),
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: scheme.onSurfaceVariant,
+                    height: 1.15,
+                  ),
                 ),
               ],
             ),
           ),
       ],
-    );
-  }
-}
-
-// ═══════════════════════════════════════════════════════════════════════
-// Specimen control console
-// ═══════════════════════════════════════════════════════════════════════
-class _Console extends StatelessWidget {
-  const _Console({required this.activeMood, required this.onMood, required this.onPoke});
-
-  final PetMood activeMood;
-  final ValueChanged<PetMood> onMood;
-  final VoidCallback onPoke;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return GlassSurface(
-      tier: GlassTier.card,
-      borderRadius: BorderRadius.circular(19),
-      padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Text('SPECIMEN CONTROL', style: _mono.copyWith(fontSize: 8.4, color: scheme.onSurfaceVariant)),
-              const Spacer(),
-              Flexible(
-                child: Text(
-                  '点按 · 摸摸  ·  双击 · 戳  ·  拖动 · 带走',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.right,
-                  style: _mono.copyWith(fontSize: 8, letterSpacing: 0.6, color: scheme.onSurfaceVariant.withValues(alpha: 0.9)),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 5,
-            runSpacing: 5,
-            children: [
-              for (final m in PetMood.values)
-                _ConsoleChip(label: m.zh, selected: m == activeMood, onTap: () => onMood(m)),
-              _ConsoleChip(label: '戳一下', selected: false, onTap: onPoke),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _ConsoleChip extends StatelessWidget {
-  const _ConsoleChip({required this.label, required this.selected, required this.onTap});
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Semantics(
-      button: true,
-      selected: selected,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: AppMotion.quick,
-          curve: AppMotion.std,
-          height: 29,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: selected ? scheme.primaryContainer : scheme.surface.withValues(alpha: 0.01),
-            borderRadius: BorderRadius.circular(9),
-            border: Border.all(
-              color: selected ? Colors.transparent : scheme.outlineVariant,
-              width: 1,
-            ),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              height: 1.1,
-              color: selected ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -916,11 +753,17 @@ class _PetOptionsSheet extends StatelessWidget {
                 child: Container(
                   width: 36,
                   height: 4,
-                  decoration: BoxDecoration(color: scheme.onSurfaceVariant.withValues(alpha: 0.35), borderRadius: BorderRadius.circular(2)),
+                  decoration: BoxDecoration(
+                    color: scheme.onSurfaceVariant.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
               ),
               const SizedBox(height: 14),
-              Text('R-01 · 控制台', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: scheme.onSurface)),
+              Text(
+                'R-01 · 控制台',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: scheme.onSurface),
+              ),
               const SizedBox(height: 12),
               Text('配色 / ACCENT', style: _mono.copyWith(fontSize: 8.6, color: scheme.onSurfaceVariant)),
               const SizedBox(height: 8),
@@ -1002,60 +845,4 @@ class _AccentOption extends StatelessWidget {
       ),
     );
   }
-}
-
-// ═══════════════════════════════════════════════════════════════════════
-// Rhine Lab backdrop: fine grid + giant ∞ watermark
-// ═══════════════════════════════════════════════════════════════════════
-class _RhineBackdropPainter extends CustomPainter {
-  const _RhineBackdropPainter({required this.isDark, required this.ink});
-
-  final bool isDark;
-  final Color ink;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    // 细网格：只在画面上半部隐约可见
-    final grid = Paint()
-      ..color = ink.withValues(alpha: isDark ? 0.032 : 0.036)
-      ..strokeWidth = 1;
-    const step = 64.0;
-    final fade = Rect.fromLTWH(0, 0, size.width, size.height * 0.82);
-    canvas.save();
-    canvas.clipRect(fade);
-    for (var x = step; x < size.width; x += step) {
-      canvas.drawLine(Offset(x, 0), Offset(x, fade.height), grid);
-    }
-    for (var y = step; y < fade.height; y += step) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
-    }
-    canvas.restore();
-
-    // 巨大的 ∞ 水印（右侧略出画）
-    canvas.save();
-    final scale = size.width * 0.92 / 240;
-    canvas.translate(size.width * 0.86, size.height * 0.19);
-    canvas.rotate(-9 * math.pi / 180);
-    canvas.scale(scale);
-    _paintInfinity(canvas, ink.withValues(alpha: isDark ? 0.04 : 0.038));
-    canvas.restore();
-  }
-
-  void _paintInfinity(Canvas canvas, Color color) {
-    final stroke = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 22;
-    canvas.drawCircle(const Offset(60, 62), 42, stroke);
-    canvas.drawCircle(const Offset(180, 62), 42, stroke);
-    canvas.drawLine(const Offset(89.7, 32.3), const Offset(150.3, 91.7), stroke);
-    canvas.drawLine(const Offset(150.3, 32.3), const Offset(89.7, 91.7), stroke);
-    final fill = Paint()..color = color;
-    canvas.drawRect(const Rect.fromLTWH(48, 59, 24, 6), fill);
-    canvas.drawRect(const Rect.fromLTWH(57, 50, 6, 24), fill);
-    canvas.drawRect(const Rect.fromLTWH(168, 59, 24, 6), fill);
-  }
-
-  @override
-  bool shouldRepaint(_RhineBackdropPainter oldDelegate) => oldDelegate.isDark != isDark || oldDelegate.ink != ink;
 }

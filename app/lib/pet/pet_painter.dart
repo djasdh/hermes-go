@@ -28,12 +28,10 @@ class PetPainter extends CustomPainter {
     final spec = c.spec;
     final mood = c.mood;
 
-    _drawHud(canvas, t, spec);
     final pose = _poseFor(t, spec);
     _drawShadow(canvas, pose);
     _drawPet(canvas, t, spec, pose);
     _drawEmotes(canvas, t, mood);
-    _drawParticles(canvas);
 
     canvas.restore();
   }
@@ -48,8 +46,7 @@ class PetPainter extends CustomPainter {
   // ── pose ────────────────────────────────────────────────────────────
   ({double sx, double sy, double tilt, double py}) _poseFor(double t, PetMoodSpec spec) {
     final breathe = math.sin(t * 1.65 * spec.breathe) * 0.012 * (0.6 + spec.energy * 0.4);
-    final bob =
-        math.sin(t * 1.7) * 2.2 * (spec.energy * 0.6) + (spec.bounce ? -(math.sin(t * 5.4)).abs() * 12 : 0);
+    final bob = math.sin(t * 1.7) * 2.2 * (spec.energy * 0.6) + (spec.bounce ? -(math.sin(t * 5.4)).abs() * 12 : 0);
     var sx = 1 + breathe + c.sq * 0.11 + (c.vel.dx * 0.00055).clamp(-0.14, 0.14).toDouble();
     var sy = 1 - breathe - c.sq * 0.11 + (c.vel.dy.abs() * -0.00035).clamp(-0.1, 0.0).toDouble();
     if (spec.stretch != null) {
@@ -67,59 +64,6 @@ class PetPainter extends CustomPainter {
     }
     final tilt = spec.tilt + c.vel.dx * 0.03 + (c.inputFocus ? 3.2 : 0) + c.lookX * 2.4;
     return (sx: sx, sy: sy, tilt: tilt, py: c.pose.dy + bob);
-  }
-
-  // ── HUD ─────────────────────────────────────────────────────────────
-  void _drawHud(Canvas canvas, double t, PetMoodSpec spec) {
-    // 刻度：每 30° 一根长刻度，其余短刻度
-    canvas.save();
-    canvas.rotate(c.hudAngle * 0.18 * math.pi / 180);
-    final tickPaint = Paint()
-      ..color = palette.ring.withValues(alpha: palette.ring.a * 0.62)
-      ..strokeWidth = 1.3
-      ..strokeCap = StrokeCap.round;
-    for (var i = 0; i < 72; i++) {
-      final a = i * 5 * math.pi / 180;
-      final long = i % 6 == 0;
-      final r2 = long ? 169.0 : 175.0;
-      canvas.drawLine(
-        Offset(math.cos(a) * 181, math.sin(a) * 181),
-        Offset(math.cos(a) * r2, math.sin(a) * r2),
-        tickPaint,
-      );
-    }
-    canvas.restore();
-
-    // 四角十字定位点
-    canvas.save();
-    canvas.rotate(-c.hudAngle * 0.06 * math.pi / 180);
-    final crossPaint = Paint()
-      ..color = palette.ring.withValues(alpha: palette.ring.a * 0.75)
-      ..strokeWidth = 1.5
-      ..strokeCap = StrokeCap.round;
-    const corners = [Offset(-198, -158), Offset(198, -158), Offset(-198, 158), Offset(198, 158)];
-    for (final p in corners) {
-      canvas.drawLine(p.translate(-5, 0), p.translate(5, 0), crossPaint);
-      canvas.drawLine(p.translate(0, -5), p.translate(0, 5), crossPaint);
-    }
-    canvas.restore();
-
-    // 弧线 + 端点：思考时飞速旋转，警觉时脉冲
-    final rot = (-128 + c.hudAngle * 0.9 - 22) * math.pi / 180;
-    final warn = spec.ringWarn;
-    final pulse = warn ? 0.72 + math.sin(t * 8) * 0.28 : 1.0;
-    final arcPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.6 + (warn ? math.sin(t * 8) * 1.1 + 1.1 : 0)
-      ..strokeCap = StrokeCap.round
-      ..color = palette.glow.withValues(alpha: pulse.clamp(0.35, 1.0).toDouble());
-    canvas.drawArc(Rect.fromCircle(center: Offset.zero, radius: 178), rot, 0.62, false, arcPaint);
-    final endAngle = rot + 0.62;
-    canvas.drawCircle(
-      Offset(math.cos(endAngle) * 178, math.sin(endAngle) * 178),
-      5.2,
-      Paint()..color = palette.glow.withValues(alpha: pulse.clamp(0.5, 1.0).toDouble()),
-    );
   }
 
   // ── shadow ──────────────────────────────────────────────────────────
@@ -191,11 +135,7 @@ class PetPainter extends CustomPainter {
       for (var i = 0; i < 3; i++) {
         final y = (t * speeds[i] + i * 140) % 360 - 180;
         final rect = Rect.fromLTWH(-150, y, 300, heights[i]);
-        canvas.drawRect(
-          rect,
-          Paint()
-            ..color = (i == 2 ? Colors.white : palette.glow).withValues(alpha: alphas[i]),
-        );
+        canvas.drawRect(rect, Paint()..color = (i == 2 ? Colors.white : palette.glow).withValues(alpha: alphas[i]));
       }
     }
     canvas.restore();
@@ -348,16 +288,25 @@ class PetPainter extends CustomPainter {
         canvas.drawPath(p, stroke);
       case PetEyeShape.plus:
         canvas.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromCenter(center: Offset.zero, width: 36, height: 12), const Radius.circular(4)),
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(center: Offset.zero, width: 36, height: 12),
+            const Radius.circular(4),
+          ),
           fill,
         );
         canvas.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromCenter(center: Offset.zero, width: 12, height: 36), const Radius.circular(4)),
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(center: Offset.zero, width: 12, height: 36),
+            const Radius.circular(4),
+          ),
           fill,
         );
       case PetEyeShape.minus:
         canvas.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromCenter(center: Offset.zero, width: 36, height: 12), const Radius.circular(4)),
+          RRect.fromRectAndRadius(
+            Rect.fromCenter(center: Offset.zero, width: 36, height: 12),
+            const Radius.circular(4),
+          ),
           fill,
         );
       case PetEyeShape.dot:
@@ -372,7 +321,14 @@ class PetPainter extends CustomPainter {
     switch (mood) {
       case PetMood.curious:
         final bob = math.sin(t * 4.2) * 5 * settle;
-        _drawText(canvas, '?', Offset(96, -134 + bob), size: 52, color: palette.accent, rotation: -0.1 + math.sin(t * 2.1) * 0.06 * settle);
+        _drawText(
+          canvas,
+          '?',
+          Offset(96, -134 + bob),
+          size: 52,
+          color: palette.accent,
+          rotation: -0.1 + math.sin(t * 2.1) * 0.06 * settle,
+        );
         _drawText(canvas, '?', Offset(132, -98 - bob * 0.5), size: 24, color: palette.accent.withValues(alpha: 0.56));
       case PetMood.alert:
         final pop = 1 + math.sin(t * 9) * 0.08 * settle;
@@ -411,38 +367,6 @@ class PetPainter extends CustomPainter {
       case PetMood.happy:
       case PetMood.idle:
         break;
-    }
-  }
-
-  // ── 粒子 ────────────────────────────────────────────────────────────
-  void _drawParticles(Canvas canvas) {
-    for (final p in c.particles) {
-      final t = p.progress;
-      final alpha = math.sin(t * math.pi).clamp(0.0, 1.0).toDouble();
-      if (alpha <= 0.01) continue;
-      final scale = 0.6 + 0.55 * math.sin(math.min(1.0, t * 1.6) * math.pi * 0.5) + 0.6 * (1 - t) * 0.2;
-      if (p.isGlyph) {
-        final color = p.ink ? palette.eye : palette.glow;
-        _drawText(
-          canvas,
-          p.text,
-          p.pos,
-          size: p.size,
-          color: color.withValues(alpha: 0.95 * alpha),
-          rotation: p.rotation + t * 0.4,
-          scale: scale,
-          anchorCenter: true,
-        );
-      } else {
-        canvas.save();
-        canvas.translate(p.pos.dx, p.pos.dy);
-        canvas.rotate(p.rotation + t * 1.6);
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(Rect.fromCenter(center: Offset.zero, width: 6.5, height: 6.5), const Radius.circular(2)),
-          Paint()..color = (p.ink ? palette.eye : palette.glow).withValues(alpha: 0.85 * alpha),
-        );
-        canvas.restore();
-      }
     }
   }
 

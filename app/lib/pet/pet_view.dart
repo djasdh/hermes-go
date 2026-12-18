@@ -58,12 +58,7 @@ class _PetViewState extends State<PetView> with SingleTickerProviderStateMixin, 
 
   bool get _needsFullRate {
     final c = widget.controller;
-    return _pointerId != null ||
-        _dragStarted ||
-        c.dragging ||
-        c.excite > 0.001 ||
-        c.particles.isNotEmpty ||
-        c.mood != PetMood.idle;
+    return _pointerId != null || _dragStarted || c.dragging || c.excite > 0.001 || c.mood != PetMood.idle;
   }
 
   @override

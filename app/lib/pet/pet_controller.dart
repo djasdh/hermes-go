@@ -52,32 +52,6 @@ const kInfinityEyeSteps = <EyeShowStep>[
   EyeShowStep(duration: Duration(milliseconds: 320)),
 ];
 
-/// 飞扬的粒子：`+` / `−` 字符或小方块（由 painter 用 TextPainter 画）。
-class PetParticle {
-  PetParticle({
-    required this.text,
-    required this.pos,
-    required this.velocity,
-    required this.life,
-    required this.size,
-    required this.rotation,
-    required this.ink,
-    required this.isGlyph,
-  });
-
-  final String text;
-  Offset pos;
-  Offset velocity;
-  double age = 0;
-  final double life;
-  final double size;
-  final double rotation;
-  final bool ink;
-  final bool isGlyph;
-
-  double get progress => (age / life).clamp(0.0, 1.0);
-}
-
 /// 取景器角落里的等宽读数（8Hz 刷新）。
 @immutable
 class PetReadout {
@@ -153,10 +127,7 @@ class PetController extends ChangeNotifier {
   void _enterMood(PetMood next) {
     switch (next) {
       case PetMood.happy:
-        spawnBurst(10, 1.05);
-        _happyBurstIn = 0.7;
       case PetMood.alert:
-        spawnBurst(5, 0.8);
       case PetMood.curious:
       case PetMood.thinking:
       case PetMood.sleepy:
@@ -177,11 +148,9 @@ class PetController extends ChangeNotifier {
   double lookX = 0;
   double lookY = 0;
   double near = 0;
-  double hudAngle = 0;
   bool dragging = false;
   bool inputFocus = false;
   double blinkFactor = 1;
-  final List<PetParticle> particles = <PetParticle>[];
 
   // ── 指针 / 注视 ───────────────────────────────────────────────────
   Offset? _pointer;
@@ -191,7 +160,6 @@ class PetController extends ChangeNotifier {
   double _glanceIn = 1.4;
   double _blinkIn = 1.5;
   double _blinkT = -1;
-  double _happyBurstIn = 0.8;
   double _statusIn = 0;
   Offset _dragGrab = Offset.zero;
 
@@ -241,7 +209,6 @@ class PetController extends ChangeNotifier {
   void petMe() {
     excite = math.min(1.2, excite + 0.55);
     _sqVel += 1.6;
-    spawnBurst(7, 0.9);
     flashMood(PetMood.happy, 1.25);
   }
 
@@ -249,7 +216,6 @@ class PetController extends ChangeNotifier {
     excite = 1.25;
     _sqVel += 2.6;
     flashMood(PetMood.poked, 1.15);
-    spawnBurst(5, 0.75);
   }
 
   // ── 眼睛演出 ──────────────────────────────────────────────────────
@@ -283,31 +249,6 @@ class PetController extends ChangeNotifier {
 
   PetEyeShape get shapeLeft => eyeShowStep?.left ?? spec.shapes?.$1 ?? PetEyeShape.capsule;
   PetEyeShape get shapeRight => eyeShowStep?.right ?? spec.shapes?.$2 ?? PetEyeShape.capsule;
-
-  // ── 粒子 ──────────────────────────────────────────────────────────
-  void spawnBurst(int count, double power) {
-    if (reducedMotion) return;
-    const glyphs = ['+', '−', '+', '−', '·', '+'];
-    final cx = pose.dx;
-    final cy = pose.dy - 14;
-    for (var i = 0; i < count; i++) {
-      final isGlyph = i % 3 != 2;
-      final angle = -math.pi * 0.92 + _rng.nextDouble() * math.pi * 0.84;
-      final dist = (52 + _rng.nextDouble() * 62) * power;
-      particles.add(
-        PetParticle(
-          text: isGlyph ? glyphs[i % glyphs.length] : '·',
-          pos: Offset(cx + (_rng.nextDouble() * 2 - 1) * 30, cy + (_rng.nextDouble() * 2 - 1) * 16),
-          velocity: Offset(math.cos(angle) * dist * 1.5, math.sin(angle) * dist * 1.5),
-          life: 1.45,
-          size: isGlyph ? 15 + _rng.nextDouble() * 10 : 9 + _rng.nextDouble() * 4,
-          rotation: (_rng.nextDouble() * 2 - 1) * 0.6,
-          ink: i.isOdd,
-          isGlyph: isGlyph,
-        ),
-      );
-    }
-  }
 
   // ── 每帧推进 ──────────────────────────────────────────────────────
   void tick(double dt) {
@@ -407,29 +348,6 @@ class PetController extends ChangeNotifier {
           blinkFactor = 1 - math.sin(_blinkT * math.pi) * 0.92;
         }
       }
-    }
-
-    // HUD 弧线旋转
-    hudAngle += (s.arcSpeed * (1 + near * 0.6)) * dt;
-
-    // 开心时持续冒一点粒子
-    if (m == PetMood.happy) {
-      _happyBurstIn -= dt;
-      if (_happyBurstIn <= 0) {
-        _happyBurstIn = 0.95;
-        spawnBurst(4, 0.8);
-      }
-    }
-
-    // 粒子积分
-    if (particles.isNotEmpty) {
-      final drag = math.exp(-dt * 1.6);
-      for (final p in particles) {
-        p.age += dt;
-        p.pos += p.velocity * dt;
-        p.velocity *= drag;
-      }
-      particles.removeWhere((p) => p.age >= p.life);
     }
 
     // 角落读数（约 8Hz）

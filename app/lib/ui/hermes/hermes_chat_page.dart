@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -141,7 +140,15 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
       ..write('|')
       ..write(_controller.hasOlderMessages ? 1 : 0)
       ..write('|')
-      ..write(_controller.loadingOlderMessages ? 1 : 0);
+      ..write(_controller.loadingOlderMessages ? 1 : 0)
+      ..write('|')
+      ..write(_controller.status.phase.index)
+      ..write(':')
+      ..write(_controller.status.connection ?? '')
+      ..write(':')
+      ..write(_controller.status.installProgress ?? -1)
+      ..write(':')
+      ..write(_controller.currentModelLabel);
     for (final m in _controller.messages) {
       b
         ..write('|')
@@ -266,6 +273,16 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
       _composerFocus.requestFocus();
       setState(() {});
     });
+  }
+
+  void _handleEmptyRuntimeAction() {
+    final phase = _controller.status.phase;
+    if (phase == HermesRuntimePhase.running && _controller.status.connection == 'connected') {
+      unawaited(_showMoreSheet());
+      return;
+    }
+    if (phase == HermesRuntimePhase.installing || phase == HermesRuntimePhase.starting) return;
+    unawaited(_controller.startRuntime());
   }
 
   void _rememberReplyMeta(Duration duration) {
@@ -1071,6 +1088,12 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                     child: PetView(controller: _pet, palette: palette),
                   ),
                   const SizedBox(height: 14),
+                  _EmptyStateActions(
+                    controller: _controller,
+                    onRuntime: _handleEmptyRuntimeAction,
+                    onModel: () => unawaited(showHermesModelSheet(context, _controller)),
+                  ),
+                  const SizedBox(height: 12),
                   const FittedBox(
                     fit: BoxFit.scaleDown,
                     child: Text(
@@ -1107,14 +1130,14 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
           height: 46,
           child: Row(
             children: [
-              _DottedOrb(
-                size: 22,
-                color: scheme.primary,
-                highlight: Color.lerp(scheme.primary, scheme.onSurface, 0.3)!,
+              SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2.2, color: scheme.primary),
               ),
               const SizedBox(width: 11),
               Text(
-                'Thinking...',
+                '正在思考',
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w500,
@@ -2361,82 +2384,99 @@ class _ModelGlyphPainter extends CustomPainter {
   bool shouldRepaint(_ModelGlyphPainter oldDelegate) => oldDelegate.color != color || oldDelegate.eyeColor != eyeColor;
 }
 
-/// “Thinking...” 左侧的脉动点阵球。
-class _DottedOrb extends StatefulWidget {
-  const _DottedOrb({required this.size, required this.color, required this.highlight});
+class _EmptyStateActions extends StatelessWidget {
+  const _EmptyStateActions({required this.controller, required this.onRuntime, required this.onModel});
 
-  final double size;
-  final Color color;
-  final Color highlight;
-
-  @override
-  State<_DottedOrb> createState() => _DottedOrbState();
-}
-
-class _DottedOrbState extends State<_DottedOrb> with SingleTickerProviderStateMixin {
-  late final AnimationController _spin = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500))
-    ..repeat();
-
-  @override
-  void dispose() {
-    _spin.dispose();
-    super.dispose();
-  }
+  final HermesChatController controller;
+  final VoidCallback onRuntime;
+  final VoidCallback onModel;
 
   @override
   Widget build(BuildContext context) {
-    final reduce = MediaQuery.disableAnimationsOf(context);
-    if (reduce) {
-      return CustomPaint(
-        size: Size.square(widget.size),
-        painter: _DottedOrbPainter(t: 0.25, color: widget.color, highlight: widget.highlight),
-      );
-    }
-    return RepaintBoundary(
-      child: AnimatedBuilder(
-        animation: _spin,
-        builder: (context, _) => CustomPaint(
-          size: Size.square(widget.size),
-          painter: _DottedOrbPainter(t: _spin.value, color: widget.color, highlight: widget.highlight),
+    final scheme = Theme.of(context).colorScheme;
+    final status = controller.status;
+    final statusColor = switch (status.phase) {
+      HermesRuntimePhase.running when status.connection == 'connected' => AppColors.of(context).success,
+      HermesRuntimePhase.error => AppColors.of(context).danger,
+      HermesRuntimePhase.starting || HermesRuntimePhase.installing => scheme.primary,
+      _ => scheme.onSurfaceVariant,
+    };
+    final statusText = switch (status.phase) {
+      HermesRuntimePhase.notInstalled => 'Hermes 未安装',
+      HermesRuntimePhase.installing => '正在安装 Hermes',
+      HermesRuntimePhase.starting => '正在启动 Hermes',
+      HermesRuntimePhase.running when status.connection == 'connected' => 'Hermes 已连接',
+      HermesRuntimePhase.running => 'Hermes 连接中',
+      HermesRuntimePhase.stopping => '正在停止 Hermes',
+      HermesRuntimePhase.stopped => 'Hermes 已停止',
+      HermesRuntimePhase.error => 'Hermes 启动失败',
+    };
+    final statusIcon = switch (status.phase) {
+      HermesRuntimePhase.running when status.connection == 'connected' => Icons.check_circle_outline_rounded,
+      HermesRuntimePhase.error => Icons.error_outline_rounded,
+      HermesRuntimePhase.notInstalled || HermesRuntimePhase.stopped => Icons.power_settings_new_rounded,
+      _ => Icons.sync_rounded,
+    };
+    return Wrap(
+      alignment: WrapAlignment.center,
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        _EmptyActionChip(icon: statusIcon, label: statusText, color: statusColor, onTap: onRuntime),
+        _EmptyActionChip(
+          icon: Icons.memory_rounded,
+          label: controller.currentModelLabel,
+          color: scheme.onSurfaceVariant,
+          onTap: onModel,
         ),
-      ),
+      ],
     );
   }
 }
 
-class _DottedOrbPainter extends CustomPainter {
-  const _DottedOrbPainter({required this.t, required this.color, required this.highlight});
+class _EmptyActionChip extends StatelessWidget {
+  const _EmptyActionChip({required this.icon, required this.label, required this.color, required this.onTap});
 
-  final double t;
+  final IconData icon;
+  final String label;
   final Color color;
-  final Color highlight;
+  final VoidCallback onTap;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final c = Offset(size.width / 2, size.height / 2);
-    final r = size.width * 0.46;
-    const count = 34;
-    const golden = 2.399963229728653;
-    for (var i = 0; i < count; i++) {
-      // 球面均匀分布：螺旋 + 圆环半径
-      final frac = (i + 0.5) / count;
-      final ring = math.sqrt(frac) * r;
-      final ang = i * golden + t * 2 * math.pi * (0.35 + frac * 0.3);
-      final pulse = 0.5 + 0.5 * math.sin(t * 2 * math.pi * 2 + i * 0.9);
-      final dotR = size.width * (0.045 + 0.055 * pulse);
-      final alpha = 0.35 + 0.65 * pulse;
-      final dotColor = Color.lerp(color, highlight, pulse)!;
-      canvas.drawCircle(
-        Offset(c.dx + math.cos(ang) * ring, c.dy + math.sin(ang) * ring),
-        dotR,
-        Paint()..color = dotColor.withValues(alpha: alpha),
-      );
-    }
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Semantics(
+      button: true,
+      label: label,
+      child: Material(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.62),
+        borderRadius: BorderRadius.circular(18),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(18),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 16, color: color),
+                const SizedBox(width: 6),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 160),
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.onSurface),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
-
-  @override
-  bool shouldRepaint(_DottedOrbPainter oldDelegate) =>
-      oldDelegate.t != t || oldDelegate.color != color || oldDelegate.highlight != highlight;
 }
 
 class _SheetTile extends StatelessWidget {
