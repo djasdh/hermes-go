@@ -172,10 +172,13 @@ SCHEMAS: list[dict[str, Any]] = [
         },
         ["query"],
     )},
-    {"name": "phone_embed", **_obj(
-        "编码单个资源。",
-        {"resource": RESOURCE},
-        ["resource"],
+    {"name": "phone_intent", **_obj(
+        "旧版意图工具。",
+        {
+            "kind": {"type": "string"},
+            "number": {"type": "string"},
+        },
+        ["kind"],
     )},
     {"name": "phone_diagnostics", **_obj("诊断", {"action": {"type": "string", "enum": ["run"]}})},
 ]
@@ -217,11 +220,13 @@ class PhoneObjectSdkTests(unittest.TestCase):
         phone = self.Phone(SCHEMAS, call)
         self.assertIn("media", phone.tools())
         for group in ("video", "audio", "contacts", "calendar_list", "notifications",
-                      "embedding", "vectors", "vision", "annotation", "resources", "search", "embed"):
+                      "embedding", "vectors", "vision", "annotation", "resources", "search"):
             self.assertIn(group, phone.tools())
+        self.assertNotIn("embed", phone.tools())
         self.assertNotIn("diagnostics", phone.tools())
         self.assertFalse(hasattr(phone, "diagnostics"))
         self.assertIs(phone.calendar, phone.calendar_list)
+        self.assertTrue(callable(phone.embed))
         self.assertEqual(call.calls, [])
 
         self.assertTrue(callable(phone.media.list))
@@ -291,8 +296,25 @@ class PhoneObjectSdkTests(unittest.TestCase):
             "phone_search",
             {"query": "猫", "sources": ["image"], "limit": 1},
         ))
+        # 没有独立 phone_embed 注册：按输入 kind 分派到 embedding 动作。
         phone.embed(resource)
-        self.assertEqual(call.calls[-1], ("phone_embed", {"resource": resource}))
+        self.assertEqual(call.calls[-1], (
+            "phone_embedding",
+            {"action": "image", "resource": resource},
+        ))
+        phone.embed("猫文本")
+        self.assertEqual(call.calls[-1], (
+            "phone_embedding",
+            {"action": "text", "text": "猫文本"},
+        ))
+        audio = {"kind": "audio", "ref": "audio:1", "version": "v1"}
+        phone.embed(audio)
+        self.assertEqual(call.calls[-1], (
+            "phone_embedding",
+            {"action": "audio", "resource": audio},
+        ))
+        with self.assertRaises(self.PhoneError):
+            phone.embed({"kind": "unknown", "ref": "x:1"})
         # 旧式日历直接调用仍保留。
         phone.calendar_list(start_date="2026-12-19", end_date="2026-12-20")
         self.assertEqual(call.calls[-1], (
@@ -657,6 +679,138 @@ class PhoneObjectSdkTests(unittest.TestCase):
             annotation.update(expected_revision=0, changes={"tags": ["x"]})
         self.assertEqual(caught.exception.code, "VERSION_CONFLICT")
         self.assertEqual(len(write_call.calls), 1)
+
+    def test_legacy_intent_returns_original_data_for_parsing(self) -> None:
+        call = FakeCall(ok({
+            "kind": "dial",
+            "dialed": True,
+            "number": "13800000001",
+            "nested": {"x": 1},
+        }))
+        phone = self.Phone(SCHEMAS, call)
+        reply = phone.intent(kind="dial", number="13800000001")
+        self.assertIs(type(reply), dict)
+        self.assertEqual(reply["number"], "13800000001")
+        self.assertIs(type(reply["nested"]), dict)
+        self.assertEqual(call.calls, [(
+            "phone_intent",
+            {"kind": "dial", "number": "13800000001"},
+        )])
+
+    def test_sdk_action_metadata_controls_signature_and_help(self) -> None:
+        schemas = [schema_for("phone_media")]
+        schema = schemas[0]
+        schema["sdk"] = {
+            "namespace": "media",
+            "actions": {
+                "list": {
+                    "name": "list",
+                    "parameters": ["action", "types", "limit"],
+                    "required": ["action", "limit"],
+                    "accepts": ["Image", "Video"],
+                    "returns": "Page[Image]",
+                    "side_effect": "read",
+                },
+            },
+        }
+        call = FakeCall(ok({"items": [], "next_cursor": None}))
+        phone = self.Phone(schemas, call)
+        sig = inspect.signature(phone.media.list)
+        self.assertEqual(list(sig.parameters), ["types", "limit"])
+        self.assertIsNone(sig.parameters["types"].default)
+        self.assertIs(sig.parameters["limit"].default, inspect.Parameter.empty)
+        doc = inspect.getdoc(phone.media.list)
+        self.assertIn("Page[Image]", doc)
+        self.assertIn("Image", doc)
+        self.assertIn("Video", doc)
+        self.assertIn("limit", doc)
+        self.assertIn("必填", doc)
+        with self.assertRaises(TypeError):
+            phone.media.list(types=["image"])
+        phone.media.list(types=["image"], limit=1)
+        self.assertEqual(call.calls[-1], (
+            "phone_media",
+            {"types": ["image"], "limit": 1, "action": "list"},
+        ))
+
+    def test_actual_registry_compatibility_and_sdk_metadata(self) -> None:
+        tools_dir = str(TOOLS_DIR)
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        from hermes_mcp import phone as catalog
+
+        def registry_schemas(with_sdk: bool) -> list[dict[str, Any]]:
+            result = []
+            for raw, (description, parameters) in catalog.TOOLS.items():
+                if raw == "diagnostics":
+                    continue
+                item = {
+                    "name": f"phone_{raw}",
+                    "description": description,
+                    "parameters": copy.deepcopy(parameters),
+                }
+                if with_sdk:
+                    spec = catalog.GROUP_SPECS.get(raw)
+                    if spec:
+                        item["sdk"] = {
+                            "namespace": spec["namespace"],
+                            "actions": copy.deepcopy(spec["actions"]),
+                        }
+                result.append(item)
+            return result
+
+        call = FakeCall(ok({"items": [], "next_cursor": None}))
+        phone = self.Phone(registry_schemas(False), call)
+        phone.calendar_list(start_date="2026-12-19", end_date="2026-12-20")
+        self.assertEqual(call.calls[-1], (
+            "phone_calendar_list",
+            {"start_date": "2026-12-19", "end_date": "2026-12-20"},
+        ))
+        phone.calendar.events(start_date="2026-12-19", end_date="2026-12-20")
+        self.assertEqual(call.calls[-1], (
+            "phone_calendar_list",
+            {
+                "start_date": "2026-12-19",
+                "end_date": "2026-12-20",
+                "action": "events",
+            },
+        ))
+        phone.media.list(types=["image"])
+        self.assertEqual(call.calls[-1], (
+            "phone_media",
+            {"types": ["image"], "action": "list"},
+        ))
+        phone.search("猫", sources=["image"])
+        self.assertEqual(call.calls[-1], (
+            "phone_search",
+            {"query": "猫", "sources": ["image"]},
+        ))
+        self.assertEqual(call.calls[-1][0], "phone_search")
+
+        metadata_phone = self.Phone(registry_schemas(True), call)
+        list_sig = inspect.signature(metadata_phone.media.list)
+        self.assertEqual(list(list_sig.parameters), [
+            "types", "mime_types", "album_id", "cursor", "from_time", "to_time",
+            "modified_after", "limit", "sort",
+        ])
+        self.assertNotIn("resource", list_sig.parameters)
+        self.assertIn("Page[Image|Video]", inspect.getdoc(metadata_phone.media.list))
+        frame_sig = inspect.signature(metadata_phone.video.frame)
+        self.assertEqual(frame_sig.parameters["resource"].kind,
+                         inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        self.assertIn("position_ms", frame_sig.parameters)
+        self.assertEqual(frame_sig.parameters["position_ms"].kind,
+                         inspect.Parameter.KEYWORD_ONLY)
+        frame_doc = inspect.getdoc(metadata_phone.video.frame)
+        self.assertIn("Video", frame_doc)
+        self.assertIn("Image", frame_doc)
+        # sdk.namespace 产生别名，参数来自动作声明而不是整张 properties。
+        self.assertIs(metadata_phone.calendar, metadata_phone.calendar_list)
+        metadata_phone.embed({"kind": "image", "ref": "image:1", "version": "1"})
+        self.assertEqual(call.calls[-1], (
+            "phone_embedding",
+            {"action": "image", "resource": {"kind": "image", "ref": "image:1", "version": "1"}},
+        ))
 
 
 if __name__ == "__main__":

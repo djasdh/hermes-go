@@ -1,15 +1,11 @@
 """在 execute_code 沙箱内使用的手机工具 SDK。
 
-本模块只依赖 Python 标准库，可整份源码直接放进沙箱执行。它根据宿主授权的
-schema 动态包装手机工具与分组操作：``Phone.tools()`` 返回短名称，
-``Phone.describe(name)`` 返回 schema 副本，工具属性按 schema 自动生成签名与
-文档；属性访问不暴露诊断工具、非手机工具或内部实现。
-
-旧工具保留仅关键字参数与字典回执；带 ``action`` 枚举的分组暴露动作方法，首个
-位置参数按操作约定绑定（默认 ``resource``）。成功信封的 ``data`` 会按返回契约
-递归解码为可点属性、可按字典读取的快照对象、页对象或标量；普通字典即使带
-``ref`` 也不会自动升级。资源对象传入 RPC 时只序列化 ``kind/ref/version``。
-标准错误转为 ``PhoneError``；多模态信封解析文本回执并保留图像。
+只依赖 Python 标准库，可整份源码注入沙箱。按授权 schema 动态包装原手机工具和
+分组操作：原工具保持仅关键字签名并原样返回 data；分组暴露 action 方法，优先
+使用可选的 ``sdk: {namespace, actions}`` 元数据生成签名与帮助，缺失时回退到
+``parameters.properties.action.enum``。资源快照可点属性/按字典读取，传入 RPC
+时只序列化 ``kind/ref/version``；普通字典不会升级。页对象支持惰性翻页，标量
+``{value}`` 拆出。``phone.embed`` 按对象 kind 分派到 embedding.text/image/audio。
 """
 
 from __future__ import annotations
@@ -21,116 +17,46 @@ import keyword
 
 __all__ = ["Phone", "PhoneError"]
 
-_RESERVED_NAMES = frozenset({"tools", "describe"})
-_GROUP_NAMES = frozenset({
-    "media",
-    "video",
-    "audio",
-    "contacts",
-    "calendar_list",
-    "calendar",
-    "notifications",
-    "embedding",
-    "vectors",
-    "vision",
-    "annotation",
+_RESERVED_LABELS = frozenset({"tools", "describe"})
+_GROUP_LABELS = frozenset({
+    "media", "video", "audio", "contacts", "calendar_list", "calendar",
+    "notifications", "embedding", "vectors", "vision", "annotation",
     "resources",
 })
-_DIRECT_OPERATIONS = frozenset({"search", "embed"})
-_RESOURCE_KINDS = frozenset({
-    "image",
-    "video",
-    "audio",
-    "contact",
-    "contact_card",
-    "event",
-    "event_instance",
-    "calendar_event",
-    "notification",
-    "notification_item",
-    "embedding",
-    "embedding_vector",
-    "vector",
-    "annotation",
-    "annotation_entry",
-    "album",
-    "media",
-    "media_file",
-    "media_item",
-    "frame",
-    "frame_snapshot",
-    "thumbnail",
-    "thumbnail_ref",
-    "segment",
-    "audio_segment",
-    "audio_clip",
-    "track",
-    "clip",
-    "resource",
-    "resource_snapshot",
-    "snapshot",
-    "file",
-    "document",
-    "person",
-    "location",
-    "vision",
-    "vision_result",
-    "meme",
-})
+_RESOURCE_KINDS = frozenset((
+    "image video audio contact contact_card event event_instance calendar_event "
+    "notification notification_item embedding embedding_vector vector annotation "
+    "annotation_entry album media media_file media_item frame frame_snapshot "
+    "thumbnail thumbnail_ref segment audio_segment audio_clip track clip resource "
+    "resource_snapshot snapshot file document person location vision vision_result meme"
+).split())
 _KIND_GROUPS = {
-    "image": ("media",),
-    "thumbnail": ("media",),
-    "thumbnail_ref": ("media",),
-    "album": ("media",),
-    "media": ("media",),
-    "media_file": ("media",),
-    "media_item": ("media",),
-    "frame": ("media", "video"),
-    "frame_snapshot": ("media", "video"),
-    "video": ("video", "media"),
-    "audio": ("audio",),
-    "audio_segment": ("audio",),
-    "audio_clip": ("audio",),
-    "segment": ("audio",),
-    "track": ("audio",),
-    "contact": ("contacts",),
-    "contact_card": ("contacts",),
-    "person": ("contacts",),
+    "image": ("media", "video"), "video": ("video", "media"),
+    "audio": ("audio",), "contact": ("contacts",), "person": ("contacts",),
     "event": ("calendar_list", "calendar"),
-    "event_instance": ("calendar_list", "calendar"),
-    "calendar_event": ("calendar_list", "calendar"),
     "notification": ("notifications",),
-    "notification_item": ("notifications",),
-    "embedding": ("embedding", "vectors"),
-    "embedding_vector": ("embedding", "vectors"),
-    "vector": ("embedding", "vectors"),
-    "annotation": ("annotation",),
-    "annotation_entry": ("annotation",),
-    "meme": ("vision", "annotation"),
+    "embedding": ("embedding", "vectors"), "vector": ("embedding", "vectors"),
+    "annotation": ("annotation",), "album": ("media",), "media": ("media",),
+    "frame": ("media", "video"), "thumbnail": ("media",),
+    "segment": ("audio",), "track": ("audio",), "meme": ("vision", "annotation"),
 }
+for _alias, _base in {
+    "contact_card": "contact", "event_instance": "event", "calendar_event": "event",
+    "notification_item": "notification", "embedding_vector": "embedding",
+    "annotation_entry": "annotation", "media_file": "media", "media_item": "media",
+    "frame_snapshot": "frame", "thumbnail_ref": "thumbnail",
+    "audio_segment": "segment", "audio_clip": "segment", "clip": "segment",
+}.items():
+    _KIND_GROUPS[_alias] = _KIND_GROUPS[_base]
 _MAPPING_METHODS = frozenset({
-    "get",
-    "keys",
-    "items",
-    "values",
-    "pop",
-    "popitem",
-    "clear",
-    "copy",
-    "setdefault",
-    "fromkeys",
+    "get", "keys", "items", "values", "pop", "popitem", "clear", "copy",
+    "setdefault", "fromkeys",
 })
 _CURSOR_NAMES = ("cursor", "page_cursor", "next_cursor", "after", "page_token")
-_POSITIONAL_HINTS = (
-    ("embedding", "text", ("text",)),
-    ("vectors", "search", ("vector",)),
-    ("embedding", "similarity", ("left", "right")),
-    ("vectors", "similarity", ("left", "right")),
-    ("embedding", "batch", ("inputs",)),
-    ("resources", "resolve_batch", ("resources",)),
-    ("resources", "validate_batch", ("resources",)),
-)
-_UNKNOWN = object()
+_EMBED_IMAGE_KINDS = frozenset({"image", "frame", "thumbnail", "video"})
+_EMBED_AUDIO_KINDS = frozenset({
+    "audio", "audio_segment", "audio_clip", "segment", "clip", "track",
+})
 
 
 class PhoneError(Exception):
@@ -138,13 +64,7 @@ class PhoneError(Exception):
 
     __slots__ = ("code", "message", "effect", "details")
 
-    def __init__(
-        self,
-        code: str,
-        message: str,
-        effect: str = "none",
-        details: object = None,
-    ) -> None:
+    def __init__(self, code, message, effect="none", details=None):
         super().__init__(message)
         self.code = code
         self.message = message
@@ -163,7 +83,7 @@ def _copy_value(value):
         return value
 
 
-def _valid_parameter_name(name):
+def _valid_name(name):
     return (
         isinstance(name, str)
         and bool(name)
@@ -203,7 +123,7 @@ def _hashable_value(value):
 
 
 class _Record(dict):
-    """同时支持点属性与字典读取的普通回执字典。"""
+    """普通回执字典：可点属性、可按字典读取。"""
 
     __slots__ = ()
 
@@ -226,7 +146,7 @@ class _Record(dict):
 
 
 class _Resource(_Record):
-    """带身份与对象方法的资源快照；RPC 参数只传 kind/ref/version。"""
+    """资源快照；序列化只保留 kind/ref/version，可按对象方法继续调用。"""
 
     __slots__ = ("_owner",)
 
@@ -252,12 +172,6 @@ class _Resource(_Record):
                     return method
         return dict.__getattribute__(self, name)
 
-    def __getattr__(self, name):
-        try:
-            return dict.__getitem__(self, name)
-        except KeyError:
-            raise AttributeError(f"资源快照没有属性 {name!r}") from None
-
     def _identity(self):
         return (
             dict.get(self, "kind"),
@@ -280,26 +194,12 @@ class _Resource(_Record):
 
 
 class _Page:
-    """单页结果；迭代与索引只访问当前页，.iter() 才按游标惰性翻页。"""
+    """单页结果；迭代当前页，.iter() 按 next_cursor 惰性翻页。"""
 
-    __slots__ = (
-        "_items",
-        "_next_cursor",
-        "_coverage",
-        "_extra",
-        "_owner",
-        "_continuation",
-    )
+    __slots__ = ("_items", "_next_cursor", "_coverage", "_extra", "_owner", "_continuation")
 
-    def __init__(
-        self,
-        items,
-        next_cursor=None,
-        coverage=None,
-        extra=None,
-        owner=None,
-        continuation=None,
-    ):
+    def __init__(self, items, next_cursor=None, coverage=None, extra=None,
+                 owner=None, continuation=None):
         self._items = list(items)
         self._next_cursor = next_cursor
         self._coverage = coverage
@@ -353,7 +253,6 @@ class _Page:
         )
 
     def iter(self):
-        """返回惰性翻页迭代器；每次取下一页才调用一次 RPC。"""
         return self._iter_pages()
 
     def _iter_pages(self):
@@ -365,205 +264,67 @@ class _Page:
         seen = set()
         while cursor:
             if cursor in seen:
-                raise PhoneError(
-                    "INVALID_CURSOR",
-                    "分页游标未前进",
-                    "none",
-                    {"cursor": cursor},
-                )
+                raise PhoneError("INVALID_CURSOR", "分页游标未前进", "none", {"cursor": cursor})
             seen.add(cursor)
             continuation = self._continuation
             if continuation is None:
-                raise PhoneError(
-                    "INVALID_RESPONSE",
-                    "分页结果缺少后续请求上下文",
-                    "possible",
-                    None,
-                )
+                raise PhoneError("INVALID_RESPONSE", "分页结果缺少后续请求上下文", "possible", None)
             page = continuation(cursor)
             if isinstance(page, list):
                 for item in page:
                     yield item
                 return
             if not isinstance(page, _Page):
-                raise PhoneError(
-                    "INVALID_RESPONSE",
-                    "分页结果不是页对象",
-                    "possible",
-                    None,
-                )
+                raise PhoneError("INVALID_RESPONSE", "分页结果不是页对象", "possible", None)
             following = page.next_cursor
             if following and (following == cursor or following in seen):
-                raise PhoneError(
-                    "INVALID_CURSOR",
-                    "分页游标未前进",
-                    "none",
-                    {"cursor": following},
-                )
+                raise PhoneError("INVALID_CURSOR", "分页游标未前进", "none", {"cursor": following})
             for item in page.items:
                 yield item
             cursor = following
 
 
-def _action_enum(schema):
-    parameters = schema.get("parameters")
-    if not isinstance(parameters, dict):
-        return None
-    properties = parameters.get("properties")
-    if not isinstance(properties, dict):
-        return None
-    action = properties.get("action")
-    if not isinstance(action, dict):
-        return None
-    values = action.get("enum")
-    if not isinstance(values, list):
-        return None
-    actions = []
-    for value in values:
-        if isinstance(value, str) and _valid_parameter_name(value) and value not in actions:
-            actions.append(value)
-    return actions or None
-
-
-def _cursor_property(properties):
-    for name in _CURSOR_NAMES:
-        if name in properties:
-            return name
-    for name in properties:
-        if isinstance(name, str) and name.endswith("cursor"):
-            return name
-    return "cursor"
-
-
-def _positional_keys(group, action, properties):
-    candidates = None
-    if group == "search":
-        candidates = ("query",)
-    elif group == "embed":
-        candidates = ("resource", "image", "media", "object", "input")
-    else:
-        for hint_group, hint_action, hint_keys in _POSITIONAL_HINTS:
-            if group == hint_group and action == hint_action:
-                candidates = hint_keys
-                break
-        if candidates is None:
-            if action == "similarity" and ("left" in properties or "right" in properties):
-                candidates = ("left", "right")
-            elif action == "text" and "text" in properties:
-                candidates = ("text",)
-            elif action == "search" and "vector" in properties:
-                candidates = ("vector",)
-            elif action == "batch" and "inputs" in properties:
-                candidates = ("inputs",)
-            elif action in ("resolve_batch", "validate_batch") and "resources" in properties:
-                candidates = ("resources",)
-            else:
-                candidates = ("resource",)
-    return tuple(key for key in candidates if key in properties)
-
-
-def _properties_names(properties, required, names):
-    result = []
-    for name in names:
-        if _valid_parameter_name(name) and name not in result:
-            result.append(name)
-    for name in required:
-        if _valid_parameter_name(name) and name not in result:
-            result.append(name)
-    return result
-
-
-def _build_doc(short_name, full_name, description, properties, required, names):
+def _build_doc(label, full_name, description, properties, required, names, *,
+               action=None, accepts=None, returns=None, positional=()):
     text = description.strip() if isinstance(description, str) else ""
     if not text:
-        text = f"调用手机工具 {short_name}。"
-    lines = [
-        text,
-        "",
-        f"工具：{short_name}（RPC: {full_name}）",
-        "所有参数均为仅关键字参数：",
-    ]
+        text = f"调用手机工具 {label}。"
+    suffix = f"，action={action!r}" if action is not None else ""
+    lines = [text, "", f"工具：{label}（RPC: {full_name}{suffix}）"]
+    if returns:
+        lines.append(f"返回：{returns}")
+    if accepts:
+        lines.append("接收：" + "、".join(str(item) for item in accepts))
+    lines.append("参数：")
     if not names:
         lines.append("  （无参数）")
+    positional_set = set(positional)
     for name in names:
         schema = properties.get(name)
         if not isinstance(schema, dict):
             schema = {}
         status = "必填" if name in required else "可选"
-        label = _type_label(schema)
+        label_type = _type_label(schema)
+        hint = "，可按位置传入" if name in positional_set else ""
         item_desc = schema.get("description")
-        suffix = f"：{item_desc}" if isinstance(item_desc, str) and item_desc else ""
-        lines.append(f"  {name} ({label}, {status}){suffix}")
-    lines.extend(["", f"完整 schema：phone.describe({short_name!r})"])
+        desc = f"：{item_desc}" if isinstance(item_desc, str) and item_desc else ""
+        lines.append(f"  {name} ({label_type}, {status}{hint}){desc}")
+    lines.extend(["", f"完整 schema：phone.describe({label.split('.')[0]!r})"])
     return "\n".join(lines)
 
 
-def _build_action_doc(group, action, full_name, description, properties, required, names):
-    text = description.strip() if isinstance(description, str) else ""
-    if text:
-        text = f"{text}\n操作：{action}"
-    else:
-        text = f"调用手机操作 {group}.{action}。"
-    lines = [
-        text,
-        "",
-        f"工具：{group}.{action}（RPC: {full_name}，action={action!r}）",
-    ]
-    if names:
-        lines.append("参数（首个对象参数可按位置传入，其余为仅关键字参数）：")
-    else:
-        lines.append("（无参数）")
+def _build_signature(properties, required, names, positional=()):
+    positional_set = set(positional)
+    params = []
     for name in names:
-        schema = properties.get(name)
-        if not isinstance(schema, dict):
-            schema = {}
-        status = "必填" if name in required else "可选"
-        label = _type_label(schema)
-        item_desc = schema.get("description")
-        suffix = f"：{item_desc}" if isinstance(item_desc, str) and item_desc else ""
-        lines.append(f"  {name} ({label}, {status}){suffix}")
-    lines.extend(["", f"完整 schema：phone.describe({group!r})"])
-    return "\n".join(lines)
-
-
-def _build_signature(properties, required, names):
-    parameters = []
-    for name in names:
-        default = inspect.Parameter.empty if name in required else None
-        parameters.append(
-            inspect.Parameter(
-                name,
-                inspect.Parameter.KEYWORD_ONLY,
-                default=default,
-            )
-        )
-    return inspect.Signature(parameters=parameters)
-
-
-def _build_positional_signature(properties, required, positional_keys, names):
-    parameters = []
-    positional = set(positional_keys)
-    for name in names:
-        if name in positional:
+        if name in positional_set:
             default = inspect.Parameter.empty if name in required else None
-            parameters.append(
-                inspect.Parameter(
-                    name,
-                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                    default=default,
-                )
-            )
+            params.append(inspect.Parameter(name, inspect.Parameter.POSITIONAL_OR_KEYWORD, default=default))
     for name in names:
-        if name not in positional:
+        if name not in positional_set:
             default = inspect.Parameter.empty if name in required else None
-            parameters.append(
-                inspect.Parameter(
-                    name,
-                    inspect.Parameter.KEYWORD_ONLY,
-                    default=default,
-                )
-            )
-    return inspect.Signature(parameters=parameters)
+            params.append(inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, default=default))
+    return inspect.Signature(parameters=params)
 
 
 def _raise_error(error):
@@ -604,12 +365,8 @@ def _normalize_image(part):
     if url is None:
         data = info.get("data")
         mime = info.get("mimeType") or info.get("mime_type")
-        if (
-            isinstance(data, str)
-            and data
-            and isinstance(mime, str)
-            and mime.startswith("image/")
-        ):
+        if (isinstance(data, str) and data and isinstance(mime, str)
+                and mime.startswith("image/")):
             url = f"data:{mime};base64,{data}"
     if url is not None:
         info.setdefault("url", url)
@@ -641,13 +398,7 @@ def _attach_images(data, image_parts):
     if isinstance(existing, dict):
         merged = dict(existing)
         for key, value in first.items():
-            if key not in merged or key in (
-                "type",
-                "url",
-                "image_url",
-                "data",
-                "mimeType",
-            ):
+            if key not in merged or key in ("type", "url", "image_url", "data", "mimeType"):
                 merged[key] = value
         result["image"] = merged
     else:
@@ -660,9 +411,7 @@ def _attach_images(data, image_parts):
 def _decode_multimodal(envelope):
     content = envelope.get("content")
     if not isinstance(content, list):
-        raise PhoneError(
-            "INVALID_RESPONSE", "多模态结果缺少 content", "possible", None
-        )
+        raise PhoneError("INVALID_RESPONSE", "多模态结果缺少 content", "possible", None)
     texts = []
     images = []
     for part in content:
@@ -674,21 +423,14 @@ def _decode_multimodal(envelope):
         elif kind in ("image_url", "image") or "image_url" in part:
             images.append(part)
     if not texts and not images:
-        raise PhoneError(
-            "INVALID_RESPONSE", "多模态结果缺少内容", "possible", None
-        )
+        raise PhoneError("INVALID_RESPONSE", "多模态结果缺少内容", "possible", None)
     data = {}
     text = "".join(texts)
     if text.strip():
         try:
             parsed = json.loads(text)
         except (ValueError, TypeError):
-            raise PhoneError(
-                "INVALID_RESPONSE",
-                "多模态结果文本不是合法 JSON",
-                "possible",
-                None,
-            ) from None
+            raise PhoneError("INVALID_RESPONSE", "多模态结果文本不是合法 JSON", "possible", None) from None
         data = _decode_response(parsed)
     return _attach_images(data, images)
 
@@ -698,37 +440,24 @@ def _decode_response(raw):
         try:
             raw = json.loads(raw)
         except (ValueError, TypeError):
-            raise PhoneError(
-                "RPC_ERROR", raw or "手机工具执行失败", "none", None
-            ) from None
+            raise PhoneError("RPC_ERROR", raw or "手机工具执行失败", "none", None) from None
     if not isinstance(raw, dict):
-        raise PhoneError(
-            "RPC_ERROR", "手机工具返回格式无效", "possible", None
-        )
+        raise PhoneError("RPC_ERROR", "手机工具返回格式无效", "possible", None)
     if raw.get("_multimodal") is True:
         return _decode_multimodal(raw)
     if "success" in raw:
         if raw.get("success") is True:
             data = raw.get("data")
             if not isinstance(data, dict):
-                raise PhoneError(
-                    "INVALID_RESPONSE",
-                    "手机工具返回的 data 不是对象",
-                    "possible",
-                    None,
-                )
+                raise PhoneError("INVALID_RESPONSE", "手机工具返回的 data 不是对象", "possible", None)
             return data
         error = raw.get("error")
         if error is not None:
             _raise_error(error)
-        raise PhoneError(
-            "RPC_ERROR", "手机工具调用失败", "possible", None
-        )
+        raise PhoneError("RPC_ERROR", "手机工具调用失败", "possible", None)
     if "error" in raw:
         _raise_error(raw.get("error"))
-    raise PhoneError(
-        "RPC_ERROR", "手机工具返回格式无效", "possible", None
-    )
+    raise PhoneError("RPC_ERROR", "手机工具返回格式无效", "possible", None)
 
 
 def _invoke(call, full_name, args):
@@ -737,61 +466,8 @@ def _invoke(call, full_name, args):
     except PhoneError:
         raise
     except Exception as error:
-        message = str(error) or type(error).__name__
-        raise PhoneError("RPC_ERROR", message, "possible", None) from None
+        raise PhoneError("RPC_ERROR", str(error) or type(error).__name__, "possible", None) from None
     return _decode_response(raw)
-
-
-def _is_resource_dict(value):
-    if not isinstance(value, dict) or isinstance(value, _Resource):
-        return False
-    kind = value.get("kind")
-    ref = value.get("ref")
-    return (
-        isinstance(kind, str)
-        and bool(kind)
-        and isinstance(ref, str)
-        and bool(ref)
-        and kind in _RESOURCE_KINDS
-    )
-
-
-def _is_page_dict(value):
-    if not isinstance(value, dict) or not isinstance(value.get("items"), list):
-        return False
-    return "next_cursor" in value or "coverage" in value
-
-
-def _decode_value(value, owner=None, top=False):
-    if isinstance(value, dict):
-        if _is_page_dict(value):
-            extra = {}
-            for key, item in value.items():
-                if key not in ("items", "next_cursor", "coverage"):
-                    extra[key] = _decode_value(item, owner)
-            return _Page(
-                [_decode_value(item, owner) for item in value["items"]],
-                next_cursor=_decode_value(value.get("next_cursor"), owner),
-                coverage=_decode_value(value.get("coverage"), owner),
-                extra=extra,
-                owner=owner,
-            )
-        if top and len(value) == 1 and "value" in value:
-            return _decode_value(value["value"], owner)
-        if _is_resource_dict(value):
-            data = {}
-            for key, item in value.items():
-                data[key] = _decode_value(item, owner)
-            return _Resource(data, owner)
-        record = _Record()
-        for key, item in value.items():
-            record[key] = _decode_value(item, owner)
-        return record
-    if isinstance(value, list):
-        return [_decode_value(item, owner) for item in value]
-    if isinstance(value, tuple):
-        return [_decode_value(item, owner) for item in value]
-    return value
 
 
 def _serialize_arg(value, active=None):
@@ -800,87 +476,74 @@ def _serialize_arg(value, active=None):
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, _Resource):
-        return {
-            key: value[key]
-            for key in ("kind", "ref", "version")
-            if key in value
-        }
+        return {key: value[key] for key in ("kind", "ref", "version") if key in value}
     if isinstance(value, (dict, list, tuple)):
         ident = id(value)
         if ident in active:
-            raise PhoneError(
-                "INVALID_ARGUMENT",
-                "参数包含循环引用",
-                "none",
-                None,
-            )
+            raise PhoneError("INVALID_ARGUMENT", "参数包含循环引用", "none", None)
         active.add(ident)
         try:
             if isinstance(value, dict):
                 result = {}
                 for key, item in dict.items(value):
                     if not isinstance(key, str):
-                        raise PhoneError(
-                            "INVALID_ARGUMENT",
-                            "字典参数键必须是字符串",
-                            "none",
-                            None,
-                        )
+                        raise PhoneError("INVALID_ARGUMENT", "字典参数键必须是字符串", "none", None)
                     result[key] = _serialize_arg(item, active)
                 return result
             return [_serialize_arg(item, active) for item in value]
         finally:
             active.discard(ident)
-    raise PhoneError(
-        "INVALID_ARGUMENT",
-        f"不支持的参数类型: {type(value).__name__}",
-        "none",
-        None,
-    )
+    raise PhoneError("INVALID_ARGUMENT", f"不支持的参数类型: {type(value).__name__}", "none", None)
 
 
-def _prepare_arguments(arguments):
-    prepared = {}
-    for name, value in arguments.items():
-        prepared[name] = _serialize_arg(value)
-    return prepared
+def _decode_value(value, owner=None, top=False):
+    if isinstance(value, dict):
+        if isinstance(value.get("items"), list) and ("next_cursor" in value or "coverage" in value):
+            extra = {
+                key: _decode_value(item, owner)
+                for key, item in value.items()
+                if key not in ("items", "next_cursor", "coverage")
+            }
+            return _Page(
+                [_decode_value(item, owner) for item in value["items"]],
+                next_cursor=_decode_value(value.get("next_cursor"), owner),
+                coverage=_decode_value(value.get("coverage"), owner),
+                extra=extra, owner=owner,
+            )
+        if top and len(value) == 1 and "value" in value:
+            return _decode_value(value["value"], owner)
+        kind = value.get("kind")
+        ref = value.get("ref")
+        if isinstance(kind, str) and kind in _RESOURCE_KINDS and isinstance(ref, str) and ref:
+            return _Resource({key: _decode_value(item, owner) for key, item in value.items()}, owner)
+        record = _Record()
+        for key, item in value.items():
+            record[key] = _decode_value(item, owner)
+        return record
+    if isinstance(value, (list, tuple)):
+        return [_decode_value(item, owner) for item in value]
+    return value
 
 
-def _call_raw(call, owner, full_name, arguments):
-    serialized = _prepare_arguments(arguments)
-    raw = _invoke(call, full_name, serialized)
-    return _decode_value(raw, owner, top=True)
+def _call_operation(call, owner, operation, arguments):
+    serialized = {name: _serialize_arg(value) for name, value in arguments.items()}
+    result = _decode_value(_invoke(call, operation["full_name"], serialized), owner, top=True)
+    if isinstance(result, _Page):
+        cursor_prop = operation["cursor_property"]
 
+        def continuation(cursor):
+            next_args = dict(arguments)
+            next_args[cursor_prop] = cursor
+            return _call_operation(call, owner, operation, next_args)
 
-def _build_tool(call, full_name, signature, doc, owner=None):
-    def tool(*args, **kwargs):
-        bound = signature.bind(*args, **kwargs)
-        arguments = dict(bound.arguments)
-        return _call_raw(call, owner, full_name, arguments)
-
-    tool.__name__ = full_name[6:]
-    tool.__qualname__ = f"Phone.{tool.__name__}"
-    tool.__doc__ = doc
-    tool.__signature__ = signature
-    return tool
+        result._continuation = continuation
+    return result
 
 
 class _Group:
-    """手机操作分组：动作方法来自同一 schema 的 action 枚举。"""
+    """操作分组：可像旧工具一样按 schema 调用，也可用 action 方法。"""
 
-    __slots__ = (
-        "_owner",
-        "_name",
-        "_full_name",
-        "_schema",
-        "_operations",
-        "_methods",
-        "_cursor_property",
-        "_direct_method",
-        "_direct_signature",
-    )
-
-    def __init__(self, owner, name, full_name, schema, actions):
+    def __init__(self, owner, name, full_name, schema):
         self._owner = owner
         self._name = name
         self._full_name = full_name
@@ -901,106 +564,119 @@ class _Group:
                 if isinstance(item, str) and item not in required_all:
                     required_all.append(item)
 
-        action_properties = {
-            key: value for key, value in properties.items() if key != "action"
-        }
-        action_required = [item for item in required_all if item != "action"]
-        action_required_set = set(action_required)
-        action_names = _properties_names(action_properties, action_required, list(action_properties))
-
-        description = schema.get("description")
-        if not isinstance(description, str):
-            description = ""
+        sdk = schema.get("sdk")
+        if not isinstance(sdk, dict):
+            sdk = {}
+        meta_actions = sdk.get("actions")
+        if not isinstance(meta_actions, dict):
+            meta_actions = {}
+        actions = _action_enum(schema) or list(meta_actions)
+        description = schema.get("description") if isinstance(schema.get("description"), str) else ""
+        self.__name__ = name
+        self.__qualname__ = f"Phone.{name}"
 
         for action in actions:
-            positional_keys = _positional_keys(name, action, action_properties)
-            signature = _build_positional_signature(
-                action_properties,
-                action_required_set,
-                positional_keys,
-                action_names,
-            )
-            doc = _build_action_doc(
-                name,
-                action,
-                full_name,
-                description,
-                action_properties,
-                action_required_set,
-                action_names,
+            meta = meta_actions.get(action)
+            meta = meta if isinstance(meta, dict) else None
+            if meta is not None:
+                raw_names = meta.get("parameters")
+                if not isinstance(raw_names, (list, tuple)):
+                    raw_names = [key for key in properties if key != "action"]
+                names = [item for item in raw_names if item != "action" and _valid_name(item)]
+                for item in meta.get("required") or ():
+                    if _valid_name(item) and item != "action" and item not in names:
+                        names.append(item)
+                required = {
+                    item for item in (meta.get("required") or ())
+                    if _valid_name(item) and item != "action"
+                }
+                accepts = meta.get("accepts")
+                returns = meta.get("returns")
+            else:
+                names = [key for key in properties if key != "action" and _valid_name(key)]
+                for item in required_all:
+                    if item != "action" and _valid_name(item) and item not in names:
+                        names.append(item)
+                required = {item for item in required_all if item != "action"}
+                accepts = None
+                returns = None
+            included = {key: properties.get(key, {}) for key in names}
+            positional = _positional_keys(name, action, included)
+            signature = _build_signature(properties, required, names, positional)
+            doc = _build_doc(
+                f"{name}.{action}", full_name, description, properties, required, names,
+                action=action, accepts=accepts, returns=returns, positional=positional,
             )
             operation = {
                 "full_name": full_name,
                 "group": name,
                 "action": action,
-                "properties": action_properties,
-                "required": action_required_set,
-                "positional": positional_keys,
+                "properties": included,
+                "required": required,
+                "positional": positional,
                 "signature": signature,
-                "cursor_property": _cursor_property(action_properties),
+                "cursor_property": _cursor_property(properties),
+                "accepts": tuple(accepts) if isinstance(accepts, (list, tuple)) else (),
+                "returns": returns if isinstance(returns, str) else "",
             }
             self._operations[action] = operation
-            self._methods[action] = self._make_action_method(operation, doc, signature)
+            method = self._make_method(operation, doc, signature, is_action=True)
+            self._methods[action] = method
 
-        self._cursor_property = _cursor_property(action_properties)
-        direct_properties = dict(properties)
+        direct_names = [name for name in properties if _valid_name(name)]
+        for item in required_all:
+            if _valid_name(item) and item not in direct_names:
+                direct_names.append(item)
         direct_required = set(required_all)
-        direct_required.discard("action")
-        direct_names = _properties_names(direct_properties, list(direct_required), list(properties))
-        if "action" in direct_properties and "action" not in direct_names:
-            direct_names.append("action")
-        direct_signature = _build_signature(direct_properties, direct_required, direct_names)
+        if name == "calendar_list":
+            direct_required.discard("action")
+        direct_signature = _build_signature(properties, direct_required, direct_names)
         direct_doc = _build_doc(
-            name,
-            full_name,
-            description,
-            direct_properties,
-            direct_required,
-            direct_names,
+            name, full_name, description, properties, direct_required, direct_names,
         )
         direct_operation = {
             "full_name": full_name,
             "group": name,
             "action": None,
-            "properties": direct_properties,
+            "properties": properties,
             "required": direct_required,
             "positional": (),
             "signature": direct_signature,
-            "cursor_property": _cursor_property(direct_properties),
+            "cursor_property": _cursor_property(properties),
+            "accepts": (),
+            "returns": "",
         }
-        self._direct_method = self._make_action_method(direct_operation, direct_doc, direct_signature)
-        self._direct_signature = direct_signature
+        self._direct_method = self._make_method(direct_operation, direct_doc, direct_signature, is_action=False)
+        self.__signature__ = direct_signature
+        self.__doc__ = direct_doc
 
-    def _make_action_method(self, operation, doc, signature):
+    def _make_method(self, operation, doc, signature, *, is_action):
         owner = self._owner
+        call = object.__getattribute__(owner, "_Phone__call")
 
         def method(*args, **kwargs):
             bound = signature.bind(*args, **kwargs)
             arguments = dict(bound.arguments)
-            if operation["action"] is not None:
+            if is_action:
                 arguments["action"] = operation["action"]
-            return owner._call_operation(operation, arguments)
+            return _call_operation(call, owner, operation, arguments)
 
         method.__name__ = operation["action"] or self._name
         method.__qualname__ = (
-            f"Phone.{self._name}.{operation['action']}"
-            if operation["action"] is not None
-            else f"Phone.{self._name}"
+            f"Phone.{self._name}.{operation['action']}" if is_action else f"Phone.{self._name}"
         )
         method.__doc__ = doc
         method.__signature__ = signature
         return method
 
-    @property
-    def __signature__(self):
-        return self._direct_signature
-
     def __getattr__(self, name):
         if name.startswith("_"):
             raise AttributeError(f"Phone.{self._name} 没有属性 {name!r}")
-        if name in self._methods:
-            return self._methods[name]
-        if name == "iter" and "list" in self._operations and "iter" not in self._operations:
+        methods = self.__dict__.get("_methods", {})
+        if name in methods:
+            return methods[name]
+        operations = self.__dict__.get("_operations", {})
+        if name == "iter" and "list" in operations and "iter" not in operations:
             return self._make_iter()
         raise AttributeError(f"Phone.{self._name} 没有操作 {name!r}")
 
@@ -1008,33 +684,33 @@ class _Group:
         return self._direct_method(*args, **kwargs)
 
     def __dir__(self):
-        names = set(object.__dir__(self))
-        names = {item for item in names if not item.startswith("_")}
-        names.update(self._methods)
-        if "list" in self._operations and "iter" not in self._operations:
+        names = {item for item in object.__dir__(self) if not item.startswith("_")}
+        names.update(self.__dict__.get("_methods", {}))
+        operations = self.__dict__.get("_operations", {})
+        if "list" in operations and "iter" not in operations:
             names.add("iter")
         return sorted(names)
 
     def __repr__(self):
-        actions = tuple(self._operations)
-        return f"PhoneGroup({self._name!r}, actions={actions!r})"
+        return f"PhoneGroup({self._name!r}, actions={tuple(self._operations)!r})"
 
     def _make_iter(self):
         operation = self._operations["list"]
         signature = operation["signature"]
         owner = self._owner
+        call = object.__getattribute__(owner, "_Phone__call")
 
         def iterate(*args, **kwargs):
             bound = signature.bind(*args, **kwargs)
-            base_arguments = dict(bound.arguments)
-            base_arguments["action"] = "list"
+            base = dict(bound.arguments)
+            base["action"] = "list"
 
             def generator():
-                arguments = dict(base_arguments)
+                arguments = dict(base)
                 seen = set()
                 previous = None
                 while True:
-                    page = owner._call_operation(operation, arguments)
+                    page = _call_operation(call, owner, operation, arguments)
                     if isinstance(page, list):
                         for item in page:
                             yield item
@@ -1044,25 +720,14 @@ class _Group:
                         return
                     following = page.next_cursor
                     if following and previous is not None and (
-                        following == previous or following in seen
-                    ):
-                        raise PhoneError(
-                            "INVALID_CURSOR",
-                            "分页游标未前进",
-                            "none",
-                            {"cursor": following},
-                        )
+                            following == previous or following in seen):
+                        raise PhoneError("INVALID_CURSOR", "分页游标未前进", "none", {"cursor": following})
                     for item in page.items:
                         yield item
                     if not following:
                         return
                     if following in seen:
-                        raise PhoneError(
-                            "INVALID_CURSOR",
-                            "分页游标未前进",
-                            "none",
-                            {"cursor": following},
-                        )
+                        raise PhoneError("INVALID_CURSOR", "分页游标未前进", "none", {"cursor": following})
                     seen.add(following)
                     previous = following
                     arguments = dict(arguments)
@@ -1077,28 +742,71 @@ class _Group:
         return iterate
 
 
-class Phone:
-    """手机工具代理；工具短名称与分组操作以只读属性形式动态提供。"""
+def _action_enum(schema):
+    parameters = schema.get("parameters")
+    if not isinstance(parameters, dict):
+        return None
+    properties = parameters.get("properties")
+    if not isinstance(properties, dict):
+        return None
+    action = properties.get("action")
+    if not isinstance(action, dict):
+        return None
+    values = action.get("enum")
+    if not isinstance(values, list):
+        return None
+    result = []
+    for value in values:
+        if isinstance(value, str) and _valid_name(value) and value not in result:
+            result.append(value)
+    return result or None
 
-    __slots__ = (
-        "__entries",
-        "__names",
-        "__groups",
-        "__aliases",
-        "__call",
-    )
+
+def _cursor_property(properties):
+    for name in _CURSOR_NAMES:
+        if name in properties:
+            return name
+    for name in properties:
+        if isinstance(name, str) and name.endswith("cursor"):
+            return name
+    return "cursor"
+
+
+def _positional_keys(group, action, properties):
+    candidates = None
+    if group == "search":
+        candidates = ("query",)
+    elif action == "similarity":
+        candidates = ("left", "right")
+    elif group == "embedding" and action == "text":
+        candidates = ("text",)
+    elif group == "vectors" and action == "search":
+        candidates = ("vector",)
+    elif group == "embedding" and action == "batch":
+        candidates = ("inputs",)
+    elif action in ("resolve_batch", "validate_batch") and "resources" in properties:
+        candidates = ("resources",)
+    else:
+        candidates = ("resource",)
+    return tuple(key for key in candidates if key in properties)
+
+
+class Phone:
+    """授权手机工具与分组操作的只读代理。"""
+
+    __slots__ = ("__entries", "__names", "__groups", "__aliases", "__call")
 
     def __init__(self, schemas, call):
         if not isinstance(schemas, (list, tuple)):
             raise TypeError("schemas 必须是列表")
         if not callable(call):
             raise TypeError("call 必须是可调用对象")
-
+        object.__setattr__(self, "_Phone__call", call)
         entries = {}
         names = []
         groups = {}
         aliases = {}
-        object.__setattr__(self, "_Phone__call", call)
+        namespace_aliases = []
 
         for item in schemas:
             if not isinstance(item, dict):
@@ -1106,197 +814,166 @@ class Phone:
             full_name = item.get("name")
             if not isinstance(full_name, str) or not full_name.startswith("phone_"):
                 continue
-            short_name = full_name[6:]
-            if not short_name or short_name.casefold() == "diagnostics":
+            short = full_name[6:]
+            if (not short or short.casefold() == "diagnostics"
+                    or short in _RESERVED_LABELS or short.startswith("_")
+                    or not _valid_name(short) or short in entries):
                 continue
-            if short_name in _RESERVED_NAMES:
-                continue
-            if short_name.startswith("_"):
-                continue
-            if not _valid_parameter_name(short_name):
-                continue
-            if short_name in entries:
-                continue
-
-            stored_schema = _copy_value(item)
-            actions = _action_enum(stored_schema)
-            if short_name in _GROUP_NAMES and actions:
-                group = _Group(self, short_name, full_name, stored_schema, actions)
-                groups[short_name] = group
-                entries[short_name] = (full_name, stored_schema, group)
-                names.append(short_name)
-                continue
-
-            parameters = stored_schema.get("parameters")
+            schema = _copy_value(item)
+            parameters = schema.get("parameters")
             if not isinstance(parameters, dict):
                 parameters = {"type": "object", "properties": {}}
             properties = parameters.get("properties")
             if not isinstance(properties, dict):
                 properties = {}
             required_raw = parameters.get("required")
-            required = []
-            if isinstance(required_raw, list):
-                for name in required_raw:
-                    if isinstance(name, str) and name not in required:
-                        required.append(name)
-            required_set = set(required)
-
-            if short_name in _DIRECT_OPERATIONS:
-                positional_keys = _positional_keys(short_name, None, properties)
-                names_in_order = _properties_names(properties, required, list(properties))
-                signature = _build_positional_signature(
-                    properties,
-                    required_set,
-                    positional_keys,
-                    names_in_order,
-                )
-                description = stored_schema.get("description")
-                if not isinstance(description, str):
-                    description = ""
-                doc = _build_action_doc(
-                    short_name,
-                    short_name,
-                    full_name,
-                    description,
-                    properties,
-                    required_set,
-                    names_in_order,
-                )
-                operation = {
-                    "full_name": full_name,
-                    "group": short_name,
-                    "action": None,
-                    "properties": properties,
-                    "required": required_set,
-                    "positional": positional_keys,
-                    "signature": signature,
-                    "cursor_property": _cursor_property(properties),
-                }
-                action_enum = actions
-
-                def make_direct(
-                    operation=operation,
-                    signature=signature,
-                    doc=doc,
-                    action_enum=action_enum,
-                    short=short_name,
-                    direct_properties=properties,
-                    parameter_names=names_in_order,
-                    owner=self,
-                ):
-                    def direct(*args, **kwargs):
-                        bound = signature.bind(*args, **kwargs)
-                        arguments = dict(bound.arguments)
-                        if (
-                            action_enum
-                            and "action" not in arguments
-                            and "action" in direct_properties
-                            and "action" not in parameter_names
-                        ):
-                            arguments["action"] = action_enum[0]
-                        return owner._call_operation(operation, arguments)
-
-                    direct.__name__ = short
-                    direct.__qualname__ = f"Phone.{short}"
-                    direct.__doc__ = doc
-                    direct.__signature__ = signature
-                    return direct
-
-                tool = make_direct()
-                entries[short_name] = (full_name, stored_schema, tool)
-                names.append(short_name)
+            required = [
+                name for name in (required_raw if isinstance(required_raw, list) else [])
+                if isinstance(name, str)
+            ]
+            sdk = schema.get("sdk")
+            sdk = sdk if isinstance(sdk, dict) else {}
+            if short in _GROUP_LABELS and (_action_enum(schema) or isinstance(sdk.get("actions"), dict)):
+                group = _Group(self, short, full_name, schema)
+                groups[short] = group
+                entries[short] = (full_name, schema, group)
+                names.append(short)
+                namespace = sdk.get("namespace")
+                if isinstance(namespace, str) and namespace != short and _valid_name(namespace):
+                    namespace_aliases.append((namespace, group))
                 continue
 
-            names_in_order = _properties_names(properties, required, list(properties))
-            description = stored_schema.get("description")
-            if not isinstance(description, str):
-                description = ""
-            signature = _build_signature(properties, required_set, names_in_order)
-            doc = _build_doc(
-                short_name,
-                full_name,
-                description,
-                properties,
-                required_set,
-                names_in_order,
-            )
-            entries[short_name] = (
-                full_name,
-                stored_schema,
-                _build_tool(call, full_name, signature, doc, self),
-            )
-            names.append(short_name)
+            if short == "search":
+                meta_actions = sdk.get("actions") if isinstance(sdk.get("actions"), dict) else {}
+                meta = meta_actions.get("search")
+                meta = meta if isinstance(meta, dict) else None
+                if meta is not None:
+                    raw_names = meta.get("parameters")
+                    if not isinstance(raw_names, (list, tuple)):
+                        raw_names = list(properties)
+                    param_names = [name for name in raw_names if _valid_name(name)]
+                    for name in meta.get("required") or ():
+                        if _valid_name(name) and name not in param_names:
+                            param_names.append(name)
+                    required_set = {
+                        name for name in (meta.get("required") or ()) if _valid_name(name)
+                    }
+                    accepts = meta.get("accepts")
+                    returns = meta.get("returns")
+                else:
+                    param_names = [name for name in properties if _valid_name(name)]
+                    for name in required:
+                        if _valid_name(name) and name not in param_names:
+                            param_names.append(name)
+                    required_set = {name for name in required if _valid_name(name)}
+                    accepts = None
+                    returns = None
+                display_signature = _build_signature(properties, required_set, param_names)
+                bind_positional = ("query",) if "query" in param_names else ()
+                bind_signature = _build_signature(properties, required_set, param_names, bind_positional)
+                description = schema.get("description") if isinstance(schema.get("description"), str) else ""
+                doc = _build_doc(
+                    "search", full_name, description, properties, required_set, param_names,
+                    accepts=accepts, returns=returns, positional=bind_positional,
+                )
+                operation = {
+                    "full_name": full_name, "group": "search", "action": None,
+                    "properties": properties, "required": required_set,
+                    "positional": bind_positional, "signature": bind_signature,
+                    "cursor_property": _cursor_property(properties),
+                    "accepts": tuple(accepts) if isinstance(accepts, (list, tuple)) else (),
+                    "returns": returns if isinstance(returns, str) else "",
+                }
 
+                def make_search(operation=operation, bind_signature=bind_signature,
+                                display_signature=display_signature, doc=doc,
+                                owner=self, call=call):
+                    def search(*args, **kwargs):
+                        bound = bind_signature.bind(*args, **kwargs)
+                        return _call_operation(call, owner, operation, dict(bound.arguments))
+
+                    search.__name__ = "search"
+                    search.__qualname__ = "Phone.search"
+                    search.__doc__ = doc
+                    search.__signature__ = display_signature
+                    return search
+
+                entries[short] = (full_name, schema, make_search())
+                names.append(short)
+                continue
+
+            names_in_order = [name for name in properties if _valid_name(name)]
+            for name in required:
+                if _valid_name(name) and name not in names_in_order:
+                    names_in_order.append(name)
+            signature = _build_signature(properties, set(required), names_in_order)
+            description = schema.get("description") if isinstance(schema.get("description"), str) else ""
+            doc = _build_doc(short, full_name, description, properties, set(required), names_in_order)
+
+            def make_legacy(full_name=full_name, signature=signature, doc=doc):
+                def tool(*args, **kwargs):
+                    bound = signature.bind(*args, **kwargs)
+                    arguments = {
+                        name: _serialize_arg(value)
+                        for name, value in bound.arguments.items()
+                    }
+                    return _invoke(call, full_name, arguments)
+
+                tool.__name__ = full_name[6:]
+                tool.__qualname__ = f"Phone.{tool.__name__}"
+                tool.__doc__ = doc
+                tool.__signature__ = signature
+                return tool
+
+            entries[short] = (full_name, schema, make_legacy())
+            names.append(short)
+
+        for namespace, group in namespace_aliases:
+            if namespace not in entries and namespace not in aliases:
+                aliases[namespace] = group
         for group_name, alias in (("calendar_list", "calendar"), ("calendar", "calendar_list")):
             if group_name in groups and alias not in entries and alias not in aliases:
                 aliases[alias] = groups[group_name]
-
         embedding = groups.get("embedding")
         if embedding is not None and "embed" not in entries and "embed" not in aliases:
-            embed_method = embedding._methods.get("embed")
-            if embed_method is not None:
-                aliases["embed"] = embed_method
+            aliases["embed"] = _make_embed(self, embedding)
 
         object.__setattr__(self, "_Phone__entries", entries)
         object.__setattr__(self, "_Phone__names", tuple(names))
         object.__setattr__(self, "_Phone__groups", groups)
         object.__setattr__(self, "_Phone__aliases", aliases)
 
-    def _call_operation(self, operation, arguments):
-        call = object.__getattribute__(self, "_Phone__call")
-        result = _call_raw(call, self, operation["full_name"], arguments)
-        if isinstance(result, _Page):
-            cursor_property = operation.get("cursor_property") or "cursor"
-            owner = self
-
-            def continuation(cursor):
-                next_arguments = dict(arguments)
-                next_arguments[cursor_property] = cursor
-                return owner._call_operation(operation, next_arguments)
-
-            result._continuation = continuation
-        return result
-
     def _resource_method(self, resource, name):
         if not isinstance(name, str) or name.startswith("_"):
             return None
         groups = object.__getattribute__(self, "_Phone__groups")
         kind = dict.get(resource, "kind") if isinstance(resource, dict) else None
-        candidates = _KIND_GROUPS.get(kind, ())
 
         if name == "similarity":
-            for group_name in ("embedding", "vectors"):
-                group = groups.get(group_name)
+            for label in ("embedding", "vectors"):
+                group = groups.get(label)
                 if group is not None and "similarity" in group._operations:
-                    return self._bind_resource_operation(group, "similarity", resource)
+                    return self._bind_resource(group, "similarity", resource)
             for group in groups.values():
                 if "similarity" in group._operations:
-                    return self._bind_resource_operation(group, "similarity", resource)
+                    return self._bind_resource(group, "similarity", resource)
             return None
 
-        for group_name in candidates:
+        for group_name in _KIND_GROUPS.get(kind, ()):
             group = groups.get(group_name)
             if group is None:
                 continue
-            if name in group._methods:
-                operation = group._operations[name]
-                if self._accepts_resource(operation):
-                    return self._bind_resource_operation(group, name, resource)
-            if kind == "video" and name == "audio":
-                audio_group = groups.get("audio")
-                if audio_group is not None:
-                    for action in ("audio", "extract", "segment"):
-                        if action in audio_group._operations:
-                            operation = audio_group._operations[action]
-                            if self._accepts_resource(operation):
-                                return self._bind_resource_operation(audio_group, action, resource)
-            if kind == "video" and name == "tracks":
-                audio_group = groups.get("audio")
-                if audio_group is not None and "tracks" in audio_group._operations:
-                    operation = audio_group._operations["tracks"]
-                    if self._accepts_resource(operation):
-                        return self._bind_resource_operation(audio_group, "tracks", resource)
-
+            operation = group._operations.get(name)
+            if operation is not None and self._accepts_resource(operation):
+                return self._bind_resource(group, name, resource)
+            if kind == "video" and name in ("audio", "tracks"):
+                audio = groups.get("audio")
+                if audio is not None:
+                    wanted = ("audio", "extract", "segment") if name == "audio" else ("tracks",)
+                    for action in wanted:
+                        operation = audio._operations.get(action)
+                        if operation is not None and self._accepts_resource(operation):
+                            return self._bind_resource(audio, action, resource)
         matches = []
         for group in groups.values():
             operation = group._operations.get(name)
@@ -1304,7 +981,7 @@ class Phone:
                 matches.append((group, name))
         if len(matches) == 1:
             group, action = matches[0]
-            return self._bind_resource_operation(group, action, resource)
+            return self._bind_resource(group, action, resource)
         return None
 
     @staticmethod
@@ -1314,7 +991,7 @@ class Phone:
             or (operation["positional"] and operation["positional"][0] == "resource")
         )
 
-    def _bind_resource_operation(self, group, action, resource):
+    def _bind_resource(self, group, action, resource):
         def bound(*args, **kwargs):
             operation = group._operations[action]
             method = group._methods[action]
@@ -1322,13 +999,9 @@ class Phone:
                 return method(resource, *args, **kwargs)
             if "resource" in operation["properties"]:
                 if args:
-                    raise TypeError(
-                        f"Phone.{group._name}.{action} 不接受额外位置参数"
-                    )
+                    raise TypeError(f"Phone.{group._name}.{action} 不接受额外位置参数")
                 return method(resource=resource, **kwargs)
-            raise AttributeError(
-                f"Phone.{group._name}.{action} 不接收资源对象"
-            )
+            raise AttributeError(f"Phone.{group._name}.{action} 不接收资源对象")
 
         bound.__name__ = action
         bound.__qualname__ = f"Phone.{group._name}.{action}"
@@ -1339,7 +1012,7 @@ class Phone:
         return list(object.__getattribute__(self, "_Phone__names"))
 
     def describe(self, name):
-        """返回指定短名称工具或分组/操作的 schema 副本。"""
+        """返回指定短名称、分组或分组.操作的 schema 副本。"""
         if not isinstance(name, str):
             raise TypeError("工具名必须是字符串")
         entries = object.__getattribute__(self, "_Phone__entries")
@@ -1348,14 +1021,12 @@ class Phone:
             return _copy_value(entry[1])
         aliases = object.__getattribute__(self, "_Phone__aliases")
         group = aliases.get(name)
-        if group is not None:
+        if group is not None and hasattr(group, "_schema"):
             return _copy_value(group._schema)
         if "." in name:
-            group_name, _, action = name.partition(".")
-            group = object.__getattribute__(self, "_Phone__groups").get(group_name)
-            if group is None:
-                group = aliases.get(group_name)
-            if group is not None and action in group._operations:
+            label, _, action = name.partition(".")
+            group = object.__getattribute__(self, "_Phone__groups").get(label) or aliases.get(label)
+            if group is not None and hasattr(group, "_operations") and action in group._operations:
                 schema = _copy_value(group._schema)
                 parameters = schema.get("parameters")
                 if isinstance(parameters, dict):
@@ -1384,11 +1055,43 @@ class Phone:
         raise AttributeError("Phone 属性只读")
 
     def __dir__(self):
-        names = set(object.__dir__(self))
-        names = {item for item in names if not item.startswith("_Phone__")}
+        names = {item for item in object.__dir__(self) if not item.startswith("_Phone__")}
         names.update(object.__getattribute__(self, "_Phone__names"))
         names.update(object.__getattribute__(self, "_Phone__aliases"))
         return sorted(names)
 
     def __repr__(self):
         return f"Phone(tools={self.tools()!r})"
+
+
+def _make_embed(owner, group):
+    call = object.__getattribute__(owner, "_Phone__call")
+
+    def embed(value):
+        if isinstance(value, str):
+            action, arguments = "text", {"action": "text", "text": value}
+        elif isinstance(value, dict):
+            kind = dict.get(value, "kind")
+            if kind in _EMBED_IMAGE_KINDS:
+                action, arguments = "image", {"action": "image", "resource": value}
+            elif kind in _EMBED_AUDIO_KINDS:
+                action, arguments = "audio", {"action": "audio", "resource": value}
+            else:
+                raise PhoneError("INVALID_ARGUMENT", f"无法按资源类型编码：{kind!r}", "none", None)
+        else:
+            raise PhoneError("INVALID_ARGUMENT", "embed 需要文本或资源对象", "none", None)
+        operation = group._operations.get(action)
+        if operation is None:
+            raise PhoneError("INVALID_ARGUMENT", f"embedding 不支持操作：{action}", "none", None)
+        return _call_operation(call, owner, operation, arguments)
+
+    embed.__name__ = "embed"
+    embed.__qualname__ = "Phone.embed"
+    embed.__doc__ = (
+        "按输入类型编码：字符串转 embedding.text，图片/帧转 embedding.image，"
+        "音频片段转 embedding.audio。资源对象只传 kind/ref/version。"
+    )
+    embed.__signature__ = inspect.Signature(parameters=[
+        inspect.Parameter("value", inspect.Parameter.POSITIONAL_OR_KEYWORD),
+    ])
+    return embed
