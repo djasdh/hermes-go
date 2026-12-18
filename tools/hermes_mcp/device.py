@@ -524,10 +524,12 @@ class Device:
         code = "NATIVE_ERROR"
         message = text or "原生手机工具失败"
         if parsed is not None:
-            raw_code = parsed.get("code") or parsed.get("errorCode")
+            nested = parsed.get("error") if isinstance(parsed.get("error"), dict) else None
+            source = nested if nested is not None else parsed
+            raw_code = source.get("code") or source.get("errorCode")
             if isinstance(raw_code, str) and raw_code.strip():
                 code = raw_code.strip().upper()
-            parsed_message = parsed.get("message")
+            parsed_message = source.get("message")
             if isinstance(parsed_message, str) and parsed_message.strip():
                 message = parsed_message.strip()
         effect = "none"
@@ -627,12 +629,79 @@ class Device:
                 data = {"text": text, **parsed}
         elif tool_name == "apps":
             self._parse_apps(text, data, normalized)
+        elif tool_name in phone.GROUP_TOOLS:
+            data = self._group_receipt(tool_name, text, normalized, uncertain)
         if tool_name in _SCREEN_TOOLS:
             observation = _extract_observation(text)
             if observation is not None:
                 data["observation"] = observation
                 self._last_observation["background" if observation.startswith("b") else "main"] = observation
         return data, image
+
+    @staticmethod
+    def _group_receipt(
+        tool_name: str,
+        text: str,
+        normalized: dict[str, Any],
+        uncertain: bool,
+    ) -> dict[str, Any]:
+        """解析对象分组工具的 JSON 回执并原样透传 data。"""
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            if tool_name == "calendar_list" and "action" not in normalized:
+                # 旧原生 calendar_list 仍可能返回普通文本，保留原回执形状。
+                return {"text": text}
+            raise _error(
+                "BRIDGE_ERROR",
+                f"手机桥接返回的 {tool_name} 回执不是有效 JSON",
+                "possible" if uncertain else "none",
+                {"tool": tool_name},
+            ) from None
+        if not isinstance(parsed, dict):
+            raise _error(
+                "BRIDGE_ERROR",
+                f"手机桥接返回的 {tool_name} 回执不是对象",
+                "possible" if uncertain else "none",
+                {"tool": tool_name},
+            )
+        if "success" in parsed:
+            if parsed.get("success") is True:
+                data = parsed.get("data")
+                if not isinstance(data, dict):
+                    raise _error(
+                        "BRIDGE_ERROR",
+                        f"手机桥接返回的 {tool_name} 回执缺少 data 对象",
+                        "possible" if uncertain else "none",
+                        {"tool": tool_name},
+                    )
+                return data
+            error = parsed.get("error")
+            if isinstance(error, dict):
+                code = error.get("code")
+                message = error.get("message")
+                effect = error.get("effect", "none")
+                if (
+                    isinstance(code, str) and code.strip()
+                    and isinstance(message, str) and message.strip()
+                    and effect in ("none", "possible", "applied")
+                ):
+                    if uncertain and effect == "none":
+                        effect = "possible"
+                    raise ToolError(
+                        code.strip(),
+                        message.strip(),
+                        effect=effect,
+                        details=error.get("details") if isinstance(error.get("details"), dict) else None,
+                    )
+            raise _error(
+                "BRIDGE_ERROR",
+                f"手机桥接返回的 {tool_name} 失败回执无效",
+                "possible" if uncertain else "none",
+                {"tool": tool_name},
+            )
+        # 原生直接返回数据对象时原样透传，不补写 text 或其他字段。
+        return parsed
 
     def _do(
         self,
@@ -671,6 +740,20 @@ class Device:
 
     def _execute(self, name: str, args: Any) -> tuple[dict[str, Any], dict[str, Any] | None]:
         normalized = phone.validate(name, args)
+        if name in phone.GROUP_TOOLS:
+            if name == "calendar_list" and "action" not in normalized:
+                native_args = {
+                    "start_date": normalized["start_date"],
+                    "end_date": normalized["end_date"],
+                }
+                return self._do(name, name, native_args, normalized, uncertain=False)
+            return self._do(
+                name,
+                name,
+                dict(normalized),
+                normalized,
+                uncertain=phone.is_write_action(name, normalized),
+            )
         if name == "apps":
             native_args = {"query": normalized["query"]} if "query" in normalized else {}
             return self._do("apps", "apps", native_args, normalized, uncertain=False)
@@ -680,9 +763,6 @@ class Device:
             return self._do("open", "open", native_args, normalized, uncertain=True)
         if name == "intent":
             return self._do("intent", "intent", dict(normalized), normalized, uncertain=True)
-        if name == "calendar_list":
-            native_args = {"start_date": normalized["start_date"], "end_date": normalized["end_date"]}
-            return self._do("calendar_list", "calendar_list", native_args, normalized, uncertain=False)
         if name == "notify":
             return self._do("notify", "notify", {"title": normalized["title"], "text": normalized["text"]}, normalized, uncertain=True)
         if name == "clipboard":
