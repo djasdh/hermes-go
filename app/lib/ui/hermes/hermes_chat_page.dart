@@ -1722,6 +1722,9 @@ class _LivePage extends StatefulWidget {
 
 class _LivePageState extends State<_LivePage> {
   late final PetController _livePet;
+  PetMood? _contentMood;
+  Timer? _contentMoodTimer;
+  String _lastCaption = '';
 
   @override
   void initState() {
@@ -1734,6 +1737,7 @@ class _LivePageState extends State<_LivePage> {
 
   @override
   void dispose() {
+    _contentMoodTimer?.cancel();
     widget.live.removeListener(_syncLivePet);
     widget.live.detach();
     _livePet.dispose();
@@ -1741,13 +1745,42 @@ class _LivePageState extends State<_LivePage> {
   }
 
   void _syncLivePet() {
-    final mood = switch (widget.live.state.status) {
-      AssistantLiveStatus.speaking => PetMood.happy,
+    final state = widget.live.state;
+    if (state.status != AssistantLiveStatus.speaking) {
+      _contentMoodTimer?.cancel();
+      _contentMoodTimer = null;
+      _contentMood = null;
+    }
+    final statusMood = switch (state.status) {
+      AssistantLiveStatus.speaking => null,
       AssistantLiveStatus.thinking || AssistantLiveStatus.connecting => PetMood.thinking,
       AssistantLiveStatus.listening => PetMood.curious,
-      AssistantLiveStatus.idle => PetMood.idle,
+      AssistantLiveStatus.idle => null,
     };
-    _livePet.setAmbient(mood == PetMood.idle ? null : mood);
+    final captionChanged = state.caption != _lastCaption;
+    _lastCaption = state.caption;
+    if (captionChanged && state.status == AssistantLiveStatus.speaking) {
+      final next = livePetMood(state);
+      if (next != null) {
+        _contentMoodTimer?.cancel();
+        _contentMood = next;
+        _livePet.setAmbient(next);
+        // 给用户一个清晰但短暂的表情反馈，然后回到语音状态本身。
+        _contentMoodTimer = Timer(const Duration(milliseconds: 1800), () {
+          if (!mounted) return;
+          _contentMood = null;
+          _applyLiveMood(statusMood);
+        });
+        return;
+      }
+    }
+    if (_contentMood == null || state.status != AssistantLiveStatus.speaking) {
+      _applyLiveMood(statusMood);
+    }
+  }
+
+  void _applyLiveMood(PetMood? mood) {
+    _livePet.setAmbient(mood);
   }
 
   @override
