@@ -82,7 +82,15 @@ class _HermesModelPanelState extends State<HermesModelPanel> {
     super.initState();
     widget.controller.addListener(_onControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(widget.controller.loadModels());
+      if (!mounted) return;
+      if (widget.controller.modelsLoaded || widget.controller.modelsLoading) return;
+      // Wait for the sheet transition to settle before starting the network
+      // load so opening the picker does not drop frames while animating.
+      Future<void>.delayed(const Duration(milliseconds: 220), () {
+        if (!mounted) return;
+        if (widget.controller.modelsLoaded || widget.controller.modelsLoading) return;
+        unawaited(widget.controller.loadModels());
+      });
     });
   }
 
@@ -421,19 +429,11 @@ class _HermesModelPanelState extends State<HermesModelPanel> {
                           ),
                         )
                       else
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 6,
-                          children: [
-                            for (final model in provider.models)
-                              ChoiceChip(
-                                label: Text(model, style: const TextStyle(fontSize: 12)),
-                                selected: _isCurrentModel(provider, model),
-                                onSelected: controller.modelBusy
-                                    ? null
-                                    : (_) => unawaited(_selectModel(provider, model)),
-                              ),
-                          ],
+                        _ProviderModelChips(
+                          provider: provider,
+                          controller: controller,
+                          isCurrent: (model) => _isCurrentModel(provider, model),
+                          onSelect: (model) => unawaited(_selectModel(provider, model)),
                         ),
                       if (provider.authenticated && !controller.modelBusy) ...[
                         const SizedBox(height: 6),
@@ -549,6 +549,36 @@ class _HermesModelPanelState extends State<HermesModelPanel> {
           ],
         );
       },
+    );
+  }
+}
+
+class _ProviderModelChips extends StatelessWidget {
+  const _ProviderModelChips({
+    required this.provider,
+    required this.controller,
+    required this.isCurrent,
+    required this.onSelect,
+  });
+
+  final HermesModelProvider provider;
+  final HermesChatController controller;
+  final bool Function(String model) isCurrent;
+  final void Function(String model) onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      children: [
+        for (final model in provider.models)
+          ChoiceChip(
+            label: Text(model, style: const TextStyle(fontSize: 12)),
+            selected: isCurrent(model),
+            onSelected: controller.modelBusy ? null : (_) => onSelect(model),
+          ),
+      ],
     );
   }
 }

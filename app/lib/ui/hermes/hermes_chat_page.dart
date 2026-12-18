@@ -72,6 +72,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
   DateTime? _turnStartedAt;
   Duration _turnElapsed = Duration.zero;
   final Map<int, _ReplyMeta> _replyMeta = <int, _ReplyMeta>{};
+  bool _modelsPreloadRequested = false;
 
   final Map<String, bool> _expandedOverrides = <String, bool>{};
   ResourceRepository? _resources;
@@ -168,6 +169,13 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     }
     _trackPendingUploads();
     _scheduleResourceSync();
+    if (!_modelsPreloadRequested &&
+        _controller.status.connection == 'connected' &&
+        !_controller.modelsLoaded &&
+        !_controller.modelsLoading) {
+      _modelsPreloadRequested = true;
+      unawaited(_controller.loadModels());
+    }
     final prefill = _controller.prefillText;
     if (prefill == null) return;
     final text = _controller.consumePrefill();
@@ -1121,7 +1129,10 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                 Flexible(
                   child: InkWell(
                     borderRadius: BorderRadius.circular(10),
-                    onTap: () => unawaited(showHermesModelSheet(context, _controller)),
+                    onTap: () {
+                      FocusManager.instance.primaryFocus?.unfocus();
+                      unawaited(showHermesModelSheet(context, _controller));
+                    },
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
                       child: Row(
