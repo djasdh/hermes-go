@@ -34,7 +34,8 @@ import org.junit.Test
 
 class MediaActionsTest {
     private inner class FakeBackend : MediaActionsBackend {
-        override val deviceToken: ByteArray = ByteArray(32) { (it + 7).toByte() }
+        var token: ByteArray = ByteArray(32) { (it + 7).toByte() }
+        override val deviceToken: ByteArray get() = token
         val items = linkedMapOf<String, MediaItem>()
         val itemData = linkedMapOf<String, ByteArray>()
         val albums = mutableListOf<Album>()
@@ -262,8 +263,9 @@ class MediaActionsTest {
     private fun backendWithMedia(): FakeBackend = FakeBackend().apply {
         putImage("image:external_primary:1", bytes = jpeg(1))
         putImage("image:external_primary:2", bytes = jpeg(2))
+        putImage("image:external_primary:3", bytes = jpeg(3))
         putVideo("video:external_primary:1", durationMs = 5_000)
-        albums += Album("external_primary:100", "Camera", 2, 1, "content://media/external_primary/images/media/2")
+        albums += Album("external_primary:100", "Camera", 3, 1, "content://media/external_primary/images/media/2")
     }
 
     @Test
@@ -349,7 +351,7 @@ class MediaActionsTest {
         val album = (albums["items"] as List<*>).single() as Map<*, *>
         assertEquals("external_primary:100", album["id"])
         assertEquals("Camera", album["name"])
-        assertEquals(2L, album["image_count"])
+        assertEquals(3L, album["image_count"])
         assertEquals(1L, album["video_count"])
         assertEquals("image:external_primary:2", album["cover_ref"])
         assertNull(albums["next_cursor"])
@@ -600,7 +602,7 @@ class MediaActionsTest {
         assertEquals(0L, backend.extractCalls.last().startMs)
         assertEquals(1_200L, backend.extractCalls.last().endMs)
         assertEquals(500L, backend.extractCalls.last().chunkDurationMs)
-        assertEquals(500L * 16 * 2, audioInput1.data.size)
+        assertEquals(500 * 16 * 2, audioInput1.data.size)
 
         val page2 = actions.call(
             "audio.segments",
@@ -678,6 +680,40 @@ class MediaActionsTest {
         }
         assertThrows(IllegalArgumentException::class.java) {
             actions2.call("media.thumbnail", mapOf("resource" to frame))
+        }
+    }
+
+    @Test
+    fun derivedReferencesAreDeviceBoundAndAudioReferenceChecksVersion() {
+        val backend = backendWithMedia()
+        val actions = MediaActions(backend)
+        val videoRef = "video:external_primary:1"
+        val segment = actions.call(
+            "video.segment",
+            mapOf("resource" to videoRef, "start_ms" to 0, "end_ms" to 2_000),
+        )
+        val frame = actions.call("video.frame", mapOf("resource" to segment, "position_ms" to 500))
+        val audio = actions.call("audio.extract", mapOf("resource" to videoRef, "start_ms" to 0, "end_ms" to 1_000))
+
+        val otherBackend = backendWithMedia()
+        otherBackend.token = ByteArray(32) { 1 }
+        val otherActions = MediaActions(otherBackend)
+        assertThrows(IllegalArgumentException::class.java) {
+            otherActions.image(frame)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            otherActions.audio(audio)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            otherActions.call("video.info", mapOf("resource" to segment))
+        }
+
+        backend.items[videoRef] = backend.items.getValue(videoRef).copy(version = "v2")
+        assertThrows(IllegalArgumentException::class.java) {
+            actions.audio(audio)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            actions.call("video.info", mapOf("resource" to segment))
         }
     }
 
