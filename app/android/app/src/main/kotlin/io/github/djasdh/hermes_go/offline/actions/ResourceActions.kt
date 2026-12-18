@@ -17,7 +17,10 @@ internal fun Exception.asPhoneError(): PhoneActionException {
         is PhoneActionException -> return this
         is MediaPermissionDeniedException, is VectorPermissionException,
         is NotificationPermissionException, is SecurityException -> "PERMISSION_DENIED"
-        is MediaNotFoundException, is FileNotFoundException, is NoSuchElementException -> "NOT_FOUND"
+        is MediaNotFoundException, is FileNotFoundException, is NoSuchElementException,
+        is NotificationNotFoundException -> "NOT_FOUND"
+        is NotificationStaleReferenceException -> "CHANGED"
+        is NotificationVectorCleanupException -> "CLEANUP_INCOMPLETE"
         is MediaDecodeException, is VectorDecodingException -> "DECODE_FAILED"
         is AudioExtractionException -> this.code.name
         is FrameException -> this.code.name

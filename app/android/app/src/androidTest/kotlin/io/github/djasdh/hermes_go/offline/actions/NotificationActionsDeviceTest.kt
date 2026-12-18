@@ -16,20 +16,27 @@ import io.github.djasdh.hermes_go.offline.vectors.VectorStore
 class NotificationActionsDeviceTest : AndroidTestCase() {
     private lateinit var actions: NotificationActions
     private lateinit var vectorFile: java.io.File
+    private lateinit var app: Context
 
     override fun setUp() {
         super.setUp()
-        val app = context.applicationContext
-        app.deleteDatabase(NotificationActionContract.DATABASE_NAME)
-        app.deleteDatabase(NotificationActionContract.VECTOR_DATABASE_NAME)
+        // 为每个用例分配独立文件，绝不清空已安装应用的业务库。
+        val prefix = "test-${java.util.UUID.randomUUID()}-"
+        app = object : android.content.ContextWrapper(context) {
+            override fun getApplicationContext(): Context = this
+            override fun getDatabasePath(name: String) = super.getDatabasePath(prefix + name)
+            override fun openOrCreateDatabase(name: String, mode: Int, factory: android.database.sqlite.SQLiteDatabase.CursorFactory?) =
+                super.openOrCreateDatabase(prefix + name, mode, factory)
+            override fun deleteDatabase(name: String) = super.deleteDatabase(prefix + name)
+        }
         vectorFile = app.getDatabasePath(NotificationActionContract.VECTOR_DATABASE_NAME)
         vectorFile.parentFile?.mkdirs()
         actions = NotificationActions(app)
     }
 
     override fun tearDown() {
-        context.deleteDatabase(NotificationActionContract.DATABASE_NAME)
-        context.deleteDatabase(NotificationActionContract.VECTOR_DATABASE_NAME)
+        app.deleteDatabase(NotificationActionContract.DATABASE_NAME)
+        app.deleteDatabase(NotificationActionContract.VECTOR_DATABASE_NAME)
         super.tearDown()
     }
 
@@ -45,7 +52,7 @@ class NotificationActionsDeviceTest : AndroidTestCase() {
         )
 
     private fun seed(notification: NotificationData, at: Long): NotificationRecord {
-        val database = context.openOrCreateDatabase(
+        val database = app.openOrCreateDatabase(
             NotificationActionContract.DATABASE_NAME,
             Context.MODE_PRIVATE,
             null,
@@ -83,7 +90,7 @@ class NotificationActionsDeviceTest : AndroidTestCase() {
         assertEquals("猫粮已发货", item["text"])
         val version = item["version"] as String
 
-        val lookup = notificationResourceLookup(context)
+        val lookup = notificationResourceLookup(app)
         val input = ResourceInput(
             sourceType = ResourceSourceTypes.NOTIFICATION,
             sourceId = record.recordId,
