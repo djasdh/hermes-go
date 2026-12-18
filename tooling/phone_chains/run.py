@@ -350,7 +350,7 @@ def _missing_case(case_id: str, *, reason: str, fixture_sha: str | None, cases_s
     )
 
 
-def _device_details(serial: str | None) -> tuple[dict[str, Any], str | None, str]:
+def _device_details(serial: str | None) -> tuple[dict[str, Any], str | None, str | None]:
     """返回设备信息、设备版本串和阻塞原因（None 表示可继续）。"""
     info: dict[str, Any] = {"target": "device", "serial": serial}
     if not serial:
@@ -401,11 +401,7 @@ def _device_details(serial: str | None) -> tuple[dict[str, Any], str | None, str
     version = "device:" + serial
     if props.get("ro.product.model"):
         version += ":" + props["ro.product.model"]
-    reason = (
-        "设备已连接，但设备端手机链验收执行器未准备："
-        "尚未安装/接入支持新对象 SDK 的隔离设备执行入口，不能用合成目标替代设备模式"
-    )
-    return info, version, reason
+    return info, version, None
 
 
 def _write_report(path: Path | None, report: dict[str, Any]) -> None:
@@ -533,8 +529,21 @@ def run(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             )
 
     if target == "device":
-        if existing_ids:
-            add_blocked(existing_ids, blocked_reason or "设备目标未准备")
+        if blocked_reason:
+            add_blocked(existing_ids, blocked_reason)
+        elif existing_ids:
+            from phone_chains.device import run_device
+            for case_id in existing_ids:
+                start = time.monotonic()
+                result = run_device(args.serial, [case_id])[case_id]
+                entries.append(_case_fields(
+                    case_id=case_id, source_code="", fixture_sha=None, cases_sha=cases_sha,
+                    commit_sha=commit_sha, target=target, device_version=device_version,
+                    model_version=model_version, trace=[], expected={"instrumentation_tests": 1},
+                    actual=_sanitize(result["actual"], all_secrets),
+                    duration_ms=(time.monotonic() - start) * 1000,
+                    status=result["status"], failure_reason=result["reason"],
+                ))
     elif fixture_error is not None:
         if existing_ids:
             add_blocked(existing_ids, f"夹具未准备：{fixture_error}")

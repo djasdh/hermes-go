@@ -37,6 +37,7 @@ class VectorStoreDeviceTest : AndroidTestCase() {
         }
         val query = VectorQuery(floatArrayOf(1f, 0f), "space", 2)
         assertEquals("legacy", store.search(query).single().id)
+        assertEquals("v1", store.search(query).single().sourceVersion)
         val records = listOf(
             item("legacy"), item("b"), item("a'"), item("hidden").copy(sourceTime = null),
             item("end").copy(sourceTime = 20), item("wrong").copy(modality = "audio"),

@@ -8,7 +8,7 @@ import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.Email
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.ContactsContract.CommonDataKinds.StructuredName
-import android.test.AndroidTestCase
+import android.test.InstrumentationTestCase
 import java.util.UUID
 
 /**
@@ -17,18 +17,19 @@ import java.util.UUID
  * 写权限只放在测试 APK 的 AndroidManifest.xml，不修改主 Manifest。
  */
 @Suppress("DEPRECATION")
-class PeopleActionsDeviceTest : AndroidTestCase() {
+class PeopleActionsDeviceTest : InstrumentationTestCase() {
+    private val context get() = instrumentation.targetContext
     fun testFindByEmailReturnsPhoneAndCleansIsolatedContact() {
         val read = context.checkSelfPermission(Manifest.permission.READ_CONTACTS)
-        val write = context.checkSelfPermission(Manifest.permission.WRITE_CONTACTS)
         assertTrue(
             "设备测试需要 READ_CONTACTS 运行时权限（当前 ${permissionLabel(read)}）",
             read == PackageManager.PERMISSION_GRANTED,
         )
-        assertTrue(
-            "设备测试需要测试 APK 的 WRITE_CONTACTS 运行时权限（当前 ${permissionLabel(write)}）",
-            write == PackageManager.PERMISSION_GRANTED,
-        )
+        val automation = instrumentation.uiAutomation
+        fun <T> fixtureWrite(block: () -> T): T {
+            automation.adoptShellPermissionIdentity(Manifest.permission.WRITE_CONTACTS)
+            return try { block() } finally { automation.dropShellPermissionIdentity() }
+        }
 
         val token = UUID.randomUUID().toString().replace("-", "").take(10)
         val email = "po-people-$token@example.invalid"
@@ -38,13 +39,13 @@ class PeopleActionsDeviceTest : AndroidTestCase() {
         var deleted = false
 
         try {
-            val rawUri = resolver.insert(
+            val rawUri = fixtureWrite { resolver.insert(
                 ContactsContract.RawContacts.CONTENT_URI,
                 ContentValues().apply {
                     put(ContactsContract.RawContacts.ACCOUNT_NAME, null as String?)
                     put(ContactsContract.RawContacts.ACCOUNT_TYPE, null as String?)
                 },
-            )
+            ) }
             assertNotNull("无法创建隔离测试 RawContact", rawUri)
             val rawId = ContentUris.parseId(rawUri!!)
             assertTrue("RawContact ID 无效：$rawId", rawId > 0L)
@@ -55,7 +56,7 @@ class PeopleActionsDeviceTest : AndroidTestCase() {
                     put(ContactsContract.Data.RAW_CONTACT_ID, rawId)
                     block()
                 }
-                val uri = resolver.insert(ContactsContract.Data.CONTENT_URI, values)
+                val uri = fixtureWrite { resolver.insert(ContactsContract.Data.CONTENT_URI, values) }
                 assertNotNull("写入测试联系人明细失败", uri)
                 assertTrue("测试联系人明细 URI 无效：$uri", ContentUris.parseId(uri!!) > 0L)
             }
@@ -116,11 +117,11 @@ class PeopleActionsDeviceTest : AndroidTestCase() {
             if (rawContactId != null && !deleted) {
                 val id = rawContactId
                 try {
-                    val removed = resolver.delete(
+                    val removed = fixtureWrite { resolver.delete(
                         ContentUris.withAppendedId(ContactsContract.RawContacts.CONTENT_URI, id),
                         null,
                         null,
-                    )
+                    ) }
                     deleted = removed > 0
                 } catch (_: Exception) {
                     // finally 中继续尝试按邮箱清理，避免遗留测试联系人。
