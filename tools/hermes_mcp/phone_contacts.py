@@ -38,12 +38,9 @@ PARAMETERS = object_schema(
         "organization": string(description="单位名称", max_length=256),
         "cursor": string(description="分页游标", max_length=2048),
         "limit": integer(minimum=1, maximum=200, description="页大小"),
-        "offset": integer(description="偏移量"),
         "has_phone": boolean(description="只返回有电话的联系人"),
         "starred_only": boolean(description="只返回星标联系人"),
         "modified_after": integer(description="修改时间下限（Unix 毫秒）"),
-        "include_details": boolean(description="包含电话、邮箱等详情"),
-        "max_edge": integer(minimum=1, maximum=4096, description="头像最大边长"),
     },
     description="联系人分组操作参数",
 )
@@ -52,28 +49,28 @@ PARAMETERS["required"] = ["action"]
 _ACTION_SPECS = {
     "list": action_spec(
         name="list", tool=TOOL_NAME, native=NATIVE_NAME,
-        parameters=("action", "query", "keyword", "organization", "cursor", "limit", "offset",
+        parameters=("action", "query", "keyword", "organization", "cursor", "limit",
                     "has_phone", "starred_only", "modified_after"),
         returns="Page[Contact]", accepts=(), side_effect="read",
     ),
     "get": action_spec(
         name="get", tool=TOOL_NAME, native=NATIVE_NAME,
-        parameters=("action", "resource", "include_details"), returns="ContactDetail",
+        parameters=("action", "resource"), returns="ContactDetail",
         accepts=("Contact",), side_effect="read", required=("resource",),
     ),
     "find_by_email": action_spec(
         name="find_by_email", tool=TOOL_NAME, native=NATIVE_NAME,
-        parameters=("action", "email"), returns="Contact[]",
+        parameters=("action", "email", "limit", "cursor"), returns="Page[ContactDetail]",
         accepts=(), side_effect="read", required=("email",),
     ),
     "find_by_phone": action_spec(
         name="find_by_phone", tool=TOOL_NAME, native=NATIVE_NAME,
-        parameters=("action", "phone"), returns="Contact[]",
+        parameters=("action", "phone", "limit", "cursor"), returns="Page[ContactDetail]",
         accepts=(), side_effect="read", required=("phone",),
     ),
     "photo": action_spec(
         name="photo", tool=TOOL_NAME, native=NATIVE_NAME,
-        parameters=("action", "resource", "max_edge"), returns="Image",
+        parameters=("action", "resource"), returns="Image",
         accepts=("Contact",), side_effect="read", required=("resource",),
     ),
 }

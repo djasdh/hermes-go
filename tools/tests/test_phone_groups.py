@@ -21,16 +21,16 @@ from tests.test_phone import bridge_env, text_result
 TOOLS_DIR = Path(__file__).resolve().parents[1]
 
 GROUPS = {
-    "media": ["access", "albums", "list", "get", "thumbnail", "read"],
-    "video": ["info", "frame", "frames", "segment"],
+    "media": ["access", "albums", "list", "get", "thumbnail", "read", "images", "videos"],
+    "video": ["info", "frame", "frames", "segment", "audio"],
     "audio": ["tracks", "extract", "segments"],
     "contacts": ["list", "get", "find_by_email", "find_by_phone", "photo"],
     "calendar_list": ["events", "get", "attendees", "reminders"],
     "notifications": ["status", "active", "list", "get", "delete", "prune", "stats"],
     "embedding": ["info", "text", "image", "audio", "similarity", "batch"],
-    "vectors": ["get", "search", "count", "stats", "sync"],
+    "vectors": ["get", "search", "count", "stats", "upsert", "upsert_batch", "delete", "delete_batch", "sync"],
     "vision": ["describe", "extract_text", "recognize_meme", "analyze"],
-    "annotation": ["get", "update", "delete", "reset"],
+    "annotation": ["get", "update", "delete", "reset", "rebuild"],
     "resources": ["validate", "exists", "can_read", "resolve", "validate_batch", "resolve_batch"],
 }
 

@@ -62,7 +62,7 @@ PARAMETERS = object_schema(
         "include_all_day": boolean(description="包含全天事件"),
         "include_canceled": boolean(description="包含已取消事件"),
         "visible_only": boolean(description="只查询可见日历"),
-        "limit": integer(minimum=1, maximum=500, description="返回上限"),
+        "limit": integer(minimum=1, maximum=200, description="返回上限"),
         "cursor": string(description="分页游标", max_length=2048),
     },
     description="日历分组操作参数",
@@ -83,12 +83,12 @@ _ACTION_SPECS = {
     ),
     "attendees": action_spec(
         name="attendees", tool=TOOL_NAME, native=NATIVE_NAME,
-        parameters=("action", "resource"), returns="Attendee[]",
+        parameters=("action", "resource", "limit", "cursor"), returns="Page[Attendee]",
         accepts=("Event",), side_effect="read", required=("resource",),
     ),
     "reminders": action_spec(
         name="reminders", tool=TOOL_NAME, native=NATIVE_NAME,
-        parameters=("action", "resource"), returns="Reminder[]",
+        parameters=("action", "resource", "limit", "cursor"), returns="Page[Reminder]",
         accepts=("Event",), side_effect="read", required=("resource",),
     ),
 }

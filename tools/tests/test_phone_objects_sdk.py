@@ -788,9 +788,22 @@ class PhoneObjectSdkTests(unittest.TestCase):
         self.assertEqual(call.calls[-1][0], "phone_search")
 
         metadata_phone = self.Phone(registry_schemas(True), call)
+        replies = iter([ok({"kind": "video", "ref": "video:1", "version": "v1"}),
+                         ok({"kind": "audio", "ref": "aseg:1", "version": "v1"}),
+                         ok({"id": "a", "record_id": "row:1", "collection": "mine"}),
+                         ok({"value": 1})])
+        calls = FakeCall(lambda *_: next(replies))
+        registered = self.Phone(registry_schemas(True), calls)
+        video = registered.media.get("video:1")
+        audio = video.audio(start_ms=0, end_ms=1000)
+        self.assertEqual(calls.calls[-1][0], "phone_audio")
+        receipt = registered.vectors.upsert(audio, collection="mine")
+        self.assertEqual(calls.calls[-1][1]["input"], dict(audio))
+        self.assertEqual(registered.vectors.delete(receipt), 1)
+        self.assertEqual(calls.calls[-1][1], {"action": "delete", "collection": "mine", "record_id": "row:1"})
         list_sig = inspect.signature(metadata_phone.media.list)
         self.assertEqual(list(list_sig.parameters), [
-            "types", "mime_types", "album_id", "cursor", "from_time", "to_time",
+            "types", "images", "videos", "mime_types", "album_id", "cursor", "from_time", "to_time",
             "modified_after", "limit", "sort",
         ])
         self.assertNotIn("resource", list_sig.parameters)

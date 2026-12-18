@@ -54,7 +54,8 @@ class VectorSchemaTests(unittest.TestCase):
         self.assertIn("items", actions["delete_batch"]["parameters"])
         self.assertEqual(
             actions["sync"]["parameters"],
-            ("action", "sources", "limit", "cursor", "from_time", "to_time", "modalities"),
+            ("action", "sources", "limit", "cursor", "from_time", "to_time", "modalities",
+             "batch_size", "start_date", "end_date", "interval_ms", "frames_limit", "duration_ms", "segments_limit"),
         )
 
 

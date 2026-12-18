@@ -1,5 +1,5 @@
 name: hermes-phone
-version: 1.1.0
+version: 1.2.0
 description: 本机 Android 手机操控原生工具，通过 Hermes 原生插件接口注册 phone_ 工具与生命周期钩子。
 author: Hermes Go
 provides_middleware:

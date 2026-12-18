@@ -44,7 +44,8 @@ _PARAMETERS = object_schema(
         "from_time": integer(description="起始时间（含，Unix 毫秒）"),
         "to_time": integer(description="结束时间（不含，Unix 毫秒）"),
         "before_time": integer(description="清理截止时间（Unix 毫秒）"),
-        "older_than_ms": integer(description="清理早于该毫秒数的记录"),
+        "older_than_ms": integer(description="清理早于此 Unix 毫秒时间戳的记录，等同 before_time"),
+        "all": boolean(description="明确指定清空全部通知历史，与筛选条件互斥"),
         "keyword": string(description="关键词", max_length=500),
         "include_ongoing": boolean(description="包含进行中通知"),
         "include_group_summary": boolean(description="包含分组摘要"),
@@ -62,12 +63,12 @@ _ACTION_SPECS = {
     ),
     "active": action_spec(
         name="active", tool=TOOL_NAME, native=NATIVE_NAME,
-        parameters=("action", "include_content", "package_names"), returns="Notification[]",
+        parameters=("action", "include_content", "package_name", "package_names", "limit"), returns="Page[Notification]",
         accepts=(), side_effect="read",
     ),
     "list": action_spec(
         name="list", tool=TOOL_NAME, native=NATIVE_NAME,
-        parameters=("action", "limit", "cursor", "sort", "package_names", "channel_ids",
+        parameters=("action", "limit", "cursor", "sort", "package_name", "package_names", "channel_ids",
                     "categories", "states", "from_time", "to_time", "keyword",
                     "include_ongoing", "include_group_summary", "include_content"),
         returns="Page[Notification]", accepts=(), side_effect="read",
@@ -85,7 +86,7 @@ _ACTION_SPECS = {
     "prune": action_spec(
         name="prune", tool=TOOL_NAME, native=NATIVE_NAME,
         parameters=("action", "from_time", "to_time", "before_time", "older_than_ms",
-                    "package_names", "channel_ids", "categories", "states"),
+                    "package_name", "package_names", "channel_ids", "categories", "states", "keyword", "all"),
         returns="PruneReceipt", accepts=(), side_effect="write",
     ),
     "stats": action_spec(

@@ -43,7 +43,7 @@ PARAMETERS = object_schema(
         "sources": string_array(description="来源范围，例如 image/video/audio/annotation", max_items=32,
                                 item_max_length=64),
         "modalities": string_array(description="模态筛选", max_items=16, item_max_length=32),
-        "limit": integer(minimum=1, maximum=200, description="返回条数"),
+        "limit": integer(minimum=1, maximum=100, description="返回条数"),
         "exclude_ids": string_array(description="排除已有结果 ID", max_items=200, item_max_length=512),
         "cursor": string(description="分页/断点游标", max_length=2048),
         "space_id": string(description="向量空间 ID", max_length=256),

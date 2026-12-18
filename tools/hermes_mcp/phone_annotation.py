@@ -18,10 +18,10 @@ GROUP = "annotation"
 TOOL_NAME = "annotation"
 NAMESPACE = "annotation"
 NATIVE_NAME = "annotation"
-ACTIONS = ("get", "update", "delete", "reset")
+ACTIONS = ("get", "update", "delete", "reset", "rebuild")
 DESCRIPTION = (
     "读取与修改显式标注/识别修正：get 读取当前标注与版本，update 按 expected_revision 提交补丁 "
-    "changes，delete 删除标注，reset 按版本恢复/重置；版本冲突拒绝写入并刷新向量索引。"
+    "changes，delete 删除标注，reset 按版本恢复，rebuild 在模型可用后重建单条索引。版本冲突拒绝写入。"
 )
 
 PARAMETERS = object_schema(
@@ -39,6 +39,11 @@ PARAMETERS = object_schema(
 PARAMETERS["required"] = ["action"]
 
 _ACTION_SPECS = {
+    "rebuild": action_spec(
+        name="rebuild", tool=TOOL_NAME, native=NATIVE_NAME,
+        parameters=("action", "resource", "expected_revision"), returns="Annotation",
+        accepts=("Image", "VideoFrame"), side_effect="write", required=("resource",),
+    ),
     "get": action_spec(
         name="get", tool=TOOL_NAME, native=NATIVE_NAME,
         parameters=("action", "resource"), returns="Annotation",

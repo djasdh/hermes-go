@@ -142,7 +142,14 @@ PARAMETERS = object_schema(
         "start_ms": _int64("片段起点（含，毫秒）"),
         "end_ms": _int64("片段终点（不含，毫秒）"),
         "source_time": _int64("来源时间（Unix 毫秒）"),
-        "cursor": string(description="同步/分页游标", max_length=2048),
+        "cursor": string(description="同步/分页游标", max_length=8192),
+        "batch_size": integer(minimum=1, maximum=200, description="本次最多扫描的来源条数"),
+        "start_date": string(description="日历开始日期 YYYY-MM-DD", max_length=10),
+        "end_date": string(description="日历结束日期（不含）YYYY-MM-DD", max_length=10),
+        "interval_ms": integer(minimum=1, description="视频帧采样间隔"),
+        "frames_limit": integer(minimum=1, maximum=50, description="每个视频的最大采样帧数"),
+        "duration_ms": integer(minimum=100, maximum=120000, description="音轨分片长度"),
+        "segments_limit": integer(minimum=1, maximum=200, description="每个视频的最大音轨采样片段数"),
     },
     description="向量存储分组操作参数",
 )
@@ -162,7 +169,8 @@ _ALLOWED_ARGS = {
     "upsert_batch": {"collection", "items"},
     "delete": {"collection", "id", "record_id"},
     "delete_batch": {"collection", "items"},
-    "sync": {"sources", "limit", "cursor", "from_time", "to_time", "modalities"},
+    "sync": {"sources", "limit", "cursor", "from_time", "to_time", "modalities", "batch_size",
+             "start_date", "end_date", "interval_ms", "frames_limit", "duration_ms", "segments_limit"},
 }
 
 _ACTION_SPECS = {
@@ -217,7 +225,8 @@ _ACTION_SPECS = {
     "sync": action_spec(
         name="sync", tool=TOOL_NAME, native=NATIVE_NAME,
         parameters=("action", "sources", "limit", "cursor", "from_time", "to_time",
-                    "modalities"),
+                    "modalities", "batch_size", "start_date", "end_date", "interval_ms", "frames_limit",
+                    "duration_ms", "segments_limit"),
         returns="SyncReceipt", accepts=(), side_effect="write",
     ),
 }
@@ -473,7 +482,10 @@ def validate_group(args: Any) -> dict[str, Any]:
     if action == "search":
         if "vector" not in result or result["vector"] is None:
             raise _invalid("缺少参数 vector")
-        _validate_vector_arg(result["vector"], "vector")
+        if isinstance(result["vector"], str) and result["vector"].startswith("embedding:"):
+            _validate_reference(result["vector"], "vector")
+        else:
+            _validate_vector_arg(result["vector"], "vector")
         _validate_collection_optional(result)
         if "space_id" in result and result["space_id"] is not None:
             _validate_space_id(result["space_id"])
@@ -556,6 +568,8 @@ def validate_group(args: Any) -> dict[str, Any]:
         return result
 
     if action == "sync":
+        if result.get("limit", 1) > 200:
+            raise _invalid("同步批次不能超过 200 条")
         _validate_string_list(result, ("sources", "modalities"))
         if "sources" in result and result["sources"] is not None:
             if len(result["sources"]) > 32 or any(len(item) > 64 for item in result["sources"]):

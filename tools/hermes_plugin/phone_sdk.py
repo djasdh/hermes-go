@@ -53,7 +53,7 @@ _MAPPING_METHODS = frozenset({
     "setdefault", "fromkeys",
 })
 _CURSOR_NAMES = ("cursor", "page_cursor", "next_cursor", "after", "page_token")
-_EMBED_IMAGE_KINDS = frozenset({"image", "frame", "thumbnail", "video"})
+_EMBED_IMAGE_KINDS = frozenset({"image", "frame", "thumbnail"})
 _EMBED_AUDIO_KINDS = frozenset({
     "audio", "audio_segment", "audio_clip", "segment", "clip", "track",
 })
@@ -655,6 +655,13 @@ class _Group:
         call = object.__getattribute__(owner, "_Phone__call")
 
         def method(*args, **kwargs):
+            if self._name == "vectors" and operation["action"] == "delete" and len(args) == 1:
+                receipt = args[0]
+                if isinstance(receipt, dict) and "record_id" in receipt and "collection" in receipt:
+                    if "collection" in kwargs or "record_id" in kwargs or "id" in kwargs:
+                        raise TypeError("删除回执不能与其它目标混用")
+                    kwargs.update(collection=receipt["collection"], record_id=receipt["record_id"])
+                    args = ()
             bound = signature.bind(*args, **kwargs)
             arguments = dict(bound.arguments)
             if is_action:
@@ -782,6 +789,10 @@ def _positional_keys(group, action, properties):
         candidates = ("text",)
     elif group == "vectors" and action == "search":
         candidates = ("vector",)
+    elif group == "vectors" and action == "upsert":
+        candidates = ("input",)
+    elif group == "vectors" and action in ("upsert_batch", "delete_batch"):
+        candidates = ("items",)
     elif group == "embedding" and action == "batch":
         candidates = ("inputs",)
     elif action in ("resolve_batch", "validate_batch") and "resources" in properties:
@@ -963,9 +974,6 @@ class Phone:
             group = groups.get(group_name)
             if group is None:
                 continue
-            operation = group._operations.get(name)
-            if operation is not None and self._accepts_resource(operation):
-                return self._bind_resource(group, name, resource)
             if kind == "video" and name in ("audio", "tracks"):
                 audio = groups.get("audio")
                 if audio is not None:
@@ -974,6 +982,9 @@ class Phone:
                         operation = audio._operations.get(action)
                         if operation is not None and self._accepts_resource(operation):
                             return self._bind_resource(audio, action, resource)
+            operation = group._operations.get(name)
+            if operation is not None and self._accepts_resource(operation):
+                return self._bind_resource(group, name, resource)
         matches = []
         for group in groups.values():
             operation = group._operations.get(name)
