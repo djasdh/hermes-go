@@ -2,13 +2,30 @@
 
 `tooling/test_remote_blackbox.py` 用仓库内真实的 Node Bridge（JSON Lines 公开协议）连接远端 Hermes Webapp，按 Hermes Go 本机行为检查远端适配。测试**默认跳过**，不进入 CI、常规单元测试、Flutter/Gradle 构建或编译；只有显式设置环境变量才会真正联网执行。
 
-当前官方远端 Webapp 尚未适配手机工具注入，所以手机工具相关用例会真实 RED（断言失败），不是 `xfail`、`expectedFailure` 或伪造失败；Live/重连等已有链路仍会按真实结果通过或失败。
+## 注入方式和部署
+
+选用 [Hermes 原生插件接口](https://hermesagent.com/docs/developer-guide/plugins/)：服务器用 `ctx.register_tool` 注册同一套手机 schema，模型、工具目录和开关因此共享 `phone` 工具集。仅修改 Bridge 返回的目录或提示词无法给模型提供可执行的 handler。`ctx.request_client` 通过已认证的会话 WebSocket 发送 `plugin.request`，普通对话和 Live 共用这条路径。手机无需开放入站端口，也无需把 `bridge.json` 交给服务器。服务器会收到工具结果，包括可能的屏幕内容；只连接可信服务器。同一会话有多个查看端时由 Hermes 按连接顺序选择一个，不能指定物理设备。
+
+1. 在仓库根目录运行 `python3 -B tooling/package_remote_phone.py dist/remote`，生成 `dist/remote/hermes-phone/`。打包器拒绝覆盖已有目录。将整个目录复制到远端目标 profile 的 `plugins/hermes-phone/`，不要与本机版同名插件混装。
+2. 在该 profile 的 `config.yaml` 中将 `hermes-phone` 加入 `plugins.enabled`，保留已有条目，确认 `plugins.disabled` 未禁用它，然后重启 Gateway，新建对话。旧静态插件需先替换为 2.0 版。以后更新手机工具只需更新 App 并重连，远端无需重新部署或重启。
+3. Hermes 1.0.4 的 `tools.configure` 可能只识别 TUI 会话。仅默认 profile 的已持有远端会话单独切换 `phone` 且返回 `session not found` 时，Bridge 才改用 profile 级配置；它影响该 profile 的 CLI/GUI。插件在列出和执行时复核显式开关，阻止已缓存的旧 handler 继续执行。已有会话若创建时就不含该工具集，启用后请新建会话。
+
+客户端仅处理已持有会话上的实时 `hermes-phone/phone.call`，复用本机参数校验、手机操控权限及回执转换。重放请求被拒绝，断链后不自动重试可能已执行的操作。
+
+### 注册表和 shared 插入点
+
+手机工具定义以 `tools/hermes_mcp/phone.py` 的 `TOOLS` 为来源。本机安装时生成 `provides_tools`，远端连接时由同一注册表导出模型可见的 Schema。远端包只有插件入口和元数据，不携带 `tools.json`。新增手机业务时实现其执行逻辑、加入手机表并补测试即可。
+
+`@hermes/shared` 的 Node `GatewayClient` 用事件通知监听器，多个监听器之间不会按返回值短路。因此在 Bridge 的单个 `request` 入口先交给扩展分发器，未接管的请求再进入原来的审批、澄清等流程。工具发现是另一个方向：每次直连建立后，Bridge 经同一客户端发送 `plugin.hermes-phone.catalog`，在会话创建和恢复前等待同步。远端只接受 `phone_` 命名空间，校验完整清单后按差异注册、替换或注销。同步失败发出 `phone.catalog.unavailable` 通知，普通聊天可继续。
+
+工具目录按 Hermes profile 共享，以最后一次成功同步为准，断线不删除目录；执行仍需当前会话有可用客户端。不同版本手机如需独立目录，请使用不同 profile。已有会话可能缓存模型工具定义，变更后用新会话验证。
 
 ## 覆盖范围
 
 | 用例 | 检查内容 | 本机行为依据 |
 | --- | --- | --- |
-| `test_01_phone_tool_definitions_injected_on_remote` | `tools.list` / `tools.show` 注入 `phone` 工具集，包含与运行时仓库 `tools/hermes_plugin/plugin.yaml` 声明一致的全部 `phone_*` 工具（以该清单为单一基准，不硬编码名称或数量）且不含 `phone_diagnostics`；清单解析为空或遗漏 `phone_apps` 时测试直接失败。 | `runtime/hermes/guest/phone_bootstrap.py`、`tools/hermes_plugin/`、`docs/design/phone-control.md`。 |
+| `test_01_phone_tool_definitions_injected_on_remote` | `tools.list` / `tools.show` 与本机安装阶段生成的手机工具清单一致，包含 `phone_apps`，排除 `phone_diagnostics`。 | `runtime/hermes/guest/phone_bootstrap.py`、`tools/hermes_plugin/`、`docs/design/phone-control.md`。 |
+| `test_08_catalog_refresh_without_redeploy` | 在隔离 Gateway 替换工具目录，拒绝越界名称，验证重连恢复手机清单。 | 仅离线临时环境运行。 |
 | `test_02_phone_tool_call_returns_real_device_receipt` | 让远端会话模型调用 `phone_apps`，检查 `tool-call` 结果里的成功回执、设备原文和解析后的真实应用包名；真机模式拒绝离线夹具包名。 | 本机 `phone_apps` 返回 `success/data` 信封和 Android 应用列表；不能只验证模型说了什么。 |
 | `test_03_phone_tool_switch_configuration` | 用 `tools.configure` 禁用/启用当前会话的 `phone` 工具集，检查 `changed/unknown`、`tools.list.enabled` 与 `tools.show` 同步变化。 | `runtime/hermes/README.md` 中 `tools.configure` 用法与 `docs/design/phone-control.md` 的本机开关行为。 |
 | `test_04_live_settings_persist_and_redact_secret` | `desktop.live.settings.get/set` 默认值、保存、`hasApiKey` 脱敏、私有文件 `0600`、重启 Bridge 后保留且不回显密钥。 | `docs/design/live.md`、`bridge/src/live-settings.ts`、`bridge/test/live-settings.test.ts`。 |
@@ -61,7 +78,7 @@
 | `HERMES_REMOTE_PROMPT` | 可选，替换 `test_02` 中让模型调用 `phone_apps` 的提示。 |
 | `HERMES_REMOTE_RPC_TIMEOUT`、`HERMES_REMOTE_PROMPT_TIMEOUT` | 可选，RPC/等待模型回合的秒数（默认 45/180）。 |
 | `HERMES_BRIDGE_ENTRY`、`HERMES_NODE` | 可选，覆盖 Bridge 产物路径或 Node 可执行文件。 |
-| `HERMES_REMOTE_PHONE_FIXTURE=1` | 离线夹具标记：测试会在本地 Node Bridge 进程设置 `HERMES_PHONE_BRIDGE_CONFIG` 与 `HERMES_DEVICE_COMMAND`，但手机工具在远端 Hermes Python 插件中读取这两个变量，测试进程无法代设；必须由远端进程自行指向本文件提供的假手机对端才生效。**不能**证明真实手机回执。 |
+| `HERMES_REMOTE_PHONE_FIXTURE=1` | 只在客户端启动假手机桥，断言请求次数、会话身份和夹具包名。**不能**证明真实手机回执。 |
 
 ## 真机手动验收步骤
 
@@ -76,9 +93,9 @@
 
 ## 可复现离线验证
 
-### 1. 验证“未适配远端”的真实 RED
+### 1. 运行全部八项，再用 `--baseline` 对照
 
-仓库提供 `tooling/remote_blackbox_offline.py`：在临时目录启动一份**未适配的官方 Hermes 1.0.4 Gateway/Webapp**，配置本地合成 OpenAI 兼容模型，再运行本测试文件。它不写真实 HOME、不访问外网，结束后清理临时目录和令牌。
+先构建 Bridge。离线脚本在临时 HOME 启动官方 Hermes 1.0.4 Gateway/Webapp、安装上述插件、配置本地合成模型和客户端假桥，自动打开黑盒开关，结束后清理临时目录和令牌。默认使用官方工具延迟加载，`--eager` 验证直接调用。
 
 ```sh
 python3 -B tooling/remote_blackbox_offline.py \
@@ -86,7 +103,7 @@ python3 -B tooling/remote_blackbox_offline.py \
   --hermes-source /path/to/hermes-agent
 ```
 
-在未适配远端上的可复现预期：
+默认应为 8 项通过。追加 `--baseline` 跳过插件部署，预期 `test_08` 因缺少工具集失败，其他用例如下：
 
 - `test_01`、`test_02`、`test_03`、`test_06`、`test_07` 失败，失败点为 `TODO(远端适配)`：`test_01/02/03/06` 停在“远端 `tools.list` 未注入 `phone` 工具集”的断言（`test_06` 会先验证断链重连和会话恢复确实通过）；`test_07` 先走完 Live 委托，再在没有 `phone_apps` 工具调用回执处真实 RED。
 - `test_04`、`test_05` 通过，证明 Bridge 的 Live 配置/脱敏/持久化、SDP 协商、远端 Live 委托和挂断链路本身可用。
@@ -100,7 +117,7 @@ python3 -B -m unittest discover -s tooling -p 'test_remote_blackbox.py' -v
 
 ### 2. 离线夹具（手机协议对端）
 
-在远端已具备手机工具注入能力的环境，且远端 Hermes 进程以 `HERMES_DEVICE_COMMAND`（指向本文件的 `--fake-phone-host`）或 `HERMES_PHONE_BRIDGE_CONFIG`（指向可达的假桥）启动时，可设置 `HERMES_REMOTE_PHONE_FIXTURE=1` 运行全部用例，验证工具定义、调用转发、回执解析、开关配置、Live 和重连的完整测试逻辑。注意测试为本地 Node Bridge 设置的同名环境变量**不会**传给远端 Hermes，不能替代远端进程自己的配置；`--fake-phone-host` 与 `FakePhoneBridgeServer` 只提供协议对端，是否可达取决于远端环境。夹具回执固定含 `com.example.fixture`，真机模式会拒绝它，避免把离线夹具误报为真机验收。
+夹具模式由客户端 `FakePhoneBridgeServer` 接收实际 `tools/call`。重连测试在恢复后再次发起模型调用。回执固定含 `com.example.fixture`，真机模式拒绝该包名。`--fake-phone-host` 仅用于独立检查旧命令行夹具。
 
 也可单独检查夹具宿主输出：
 

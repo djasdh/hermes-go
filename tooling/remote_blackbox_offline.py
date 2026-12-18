@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """手动远端黑盒测试的离线复现入口（不替代真机验收）。
 
-在临时 HOME 中启动一份**未适配的**官方 Hermes 1.0.4 Gateway/Webapp，
-配置本地合成 OpenAI 兼容模型，再运行 ``tooling/test_remote_blackbox.py``。
-它用于可复现地确认：
-
-* 手机工具相关用例（01/02/03/06/07）会在真实断言处 RED（缺少远端 phone 工具注入）；
-* Live 设置/委托等已有能力（04/05）在真实远端协议下仍能正常通过链路验证。
+在临时 HOME 中启动官方 Hermes 1.0.4 Gateway/Webapp，安装远端插件，
+配置本地合成模型和客户端假手机桥，再运行 ``tooling/test_remote_blackbox.py``。
+用 --baseline 跳过插件部署，复现缺少注入时的真实失败。
 
 不会伪造失败、不会写 xfail；退出码直接来自 unittest。需要设备真机回执时
 请按 docs/design/remote-blackbox-test.md 在 Android 手机上手动执行。
@@ -67,13 +64,18 @@ class SyntheticProvider(http.server.BaseHTTPRequestHandler):
                 break
         if has_tool_result:
             answer: dict[str, object] = {"role": "assistant", "content": "手机应用列表已收到。"}
-        elif "phone_apps" in tools:
+        elif "phone_apps" in last_user and ("phone_apps" in tools or (
+            "tool_call" in tools and "phone_apps" in json.dumps(request.get("tools"))
+        )):
+            direct = "phone_apps" in tools
             answer = {
                 "role": "assistant",
                 "tool_calls": [{
                     "id": "call_phone_apps",
                     "type": "function",
-                    "function": {"name": "phone_apps", "arguments": "{}"},
+                    "function": {"name": "phone_apps" if direct else "tool_call",
+                                 "arguments": "{}" if direct else json.dumps({
+                                     "calls": [{"name": "phone_apps", "arguments": {}}]})},
                 }],
             }
         elif "远端委托已收到" in last_user:
@@ -134,13 +136,15 @@ def _wait_ready(port: int, token: str, child: subprocess.Popen[bytes], timeout: 
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="离线启动未适配 Hermes Webapp 并运行远端黑盒测试")
+    parser = argparse.ArgumentParser(description="离线启动 Hermes Webapp 并运行远端黑盒测试")
     parser.add_argument("--python", default=os.environ.get("HERMES_OFFLINE_PYTHON", ""),
                         help="能运行 Hermes Agent 源码的 Python 解释器")
     parser.add_argument("--hermes-source", default=os.environ.get("HERMES_OFFLINE_SOURCE", ""),
                         help="包含 hermes 与 hermes_cli 的 Hermes Agent 源码目录")
     parser.add_argument("--test", action="append", default=[], dest="tests",
                         help="只运行指定测试方法名，可重复；默认运行全部")
+    parser.add_argument("--baseline", action="store_true", help="不安装插件，复现原始失败")
+    parser.add_argument('--eager', action='store_true', help='关闭工具延迟加载，验证直接调用')
     args = parser.parse_args(argv)
     python = Path(args.python).expanduser()
     source = Path(args.hermes_source).expanduser()
@@ -170,6 +174,9 @@ def main(argv: list[str] | None = None) -> int:
     provider_thread = threading.Thread(target=provider.serve_forever, daemon=True)
     provider_thread.start()
     config = f"""_config_version: 59
+tools:
+  tool_search:
+    enabled: '{"off" if args.eager else "auto"}'
 model:
   provider: custom
   default: synthetic
@@ -187,6 +194,10 @@ webapp:
   host: 127.0.0.1
   port: {port}
 """
+    if not args.baseline:
+        from package_remote_phone import package
+        package(profile / "plugins" / "hermes-phone")
+        config += "plugins:\n  enabled: [hermes-phone]\n"
     (profile / "config.yaml").write_text(config, encoding="utf-8")
     env = dict(os.environ)
     env.update({
@@ -224,6 +235,8 @@ webapp:
         test_env = dict(os.environ)
         test_env.update({
             "HERMES_REMOTE_BLACKBOX": "1",
+            "HERMES_REMOTE_PHONE_FIXTURE": "1",
+            "HERMES_ISOLATED_CATALOG_TEST": "1",
             "HERMES_REMOTE_URL": f"http://127.0.0.1:{port}",
             "HERMES_REMOTE_TOKEN": token,
             "HERMES_REMOTE_RPC_TIMEOUT": "20",
@@ -240,6 +253,7 @@ webapp:
             "test_05_live_delegation_reaches_remote_session",
             "test_06_reconnect_restores_remote_session_and_configuration",
             "test_07_live_delegation_phone_apps_receipt",
+            "test_08_catalog_refresh_without_redeploy",
         ]
         command = [sys.executable, "-B", "-m", "unittest", "-v"]
         command.extend(

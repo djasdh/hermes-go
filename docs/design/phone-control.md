@@ -17,6 +17,8 @@ Flutter 的 `PhonePanel` 通过 `PhoneChannel` 查询和更新本机配置。And
 
 ## 本机 Hermes 工具调用
 
+模型可见的手机工具统一从 `hermes_mcp.phone.TOOLS` 生成。插件安装阶段由 `render_manifest` 写入 `provides_tools`，无需另改 YAML。远端通过同一注册表获取定义并按名称分发，见[远端工具注入与黑盒测试](remote-blackbox-test.md)。
+
 系统通知中的手机控制状态、授权和反问回执见 [Hermes Android 实时活动与 Desktop 联调](hermes-live-updates.md)。
 
 ARM64 构建将 `tools/hermes_plugin`、`tools/hermes_mcp` 的生产分发代码及 `runtime/hermes/guest/phone_bootstrap.py` 打成独立的 `assets/hermes-phone.zip`。已有完整运行时的手机覆盖安装后，重启运行时即可更新插件，无需重新解压 Ubuntu。首次部署将 `hermes-phone` 加入当前配置的 `plugins.enabled`，保留用户已有的禁用项与同名自建插件。

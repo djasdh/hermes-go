@@ -92,10 +92,18 @@ def _build_ws_url(base: str, token: str) -> str:
 
 
 def _read_manifest_tools(manifest: Path | None = None) -> set[str]:
-    """以运行时仓库 plugin.yaml 为单一声明基准；空清单或缺 phone_apps 直接失败。"""
+    """与 APK 安装时生成的实际清单比对；空清单或缺 phone_apps 直接失败。"""
     path = manifest or PLUGIN_MANIFEST
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        text = path.read_text(encoding="utf-8")
+        if manifest is None:
+            sys.path.insert(0, str(ROOT / 'tools'))
+            try:
+                from hermes_plugin import render_manifest
+                text = render_manifest(text)
+            finally:
+                sys.path.pop(0)
+        lines = text.splitlines()
     except OSError as error:
         raise AssertionError(f"无法读取工具清单 {path}：{error}") from None
     start = next((index for index, line in enumerate(lines) if line.strip() == "provides_tools:"), None)
@@ -627,13 +635,9 @@ class RemoteBlackboxTests(unittest.TestCase):
         self.home = Path(tempfile.mkdtemp(prefix="hermes-remote-blackbox-"))
         self.addCleanup(shutil.rmtree, self.home, True)
 
-        extra_env: dict[str, str] = {}
+        extra_env = {"PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT / 'tools'), os.getenv('PYTHONPATH')]))}
         if _flag("HERMES_REMOTE_PHONE_FIXTURE"):
-            # TODO(远端适配): 这两个变量由 Hermes Python 插件（tools/hermes_mcp）读取，
-            # 而远端 Hermes 是独立进程；下面的 extra_env 只进入本测试进程内的 Node
-            # Bridge，它承载的是 JSON Lines 协议、不加载手机插件，因此这里设置的值
-            # 不会让远端手机工具连到假桥。夹具只有在远端进程自行配置同名变量且能
-            # 访问下面的假桥时才生效，不能用本开关代替远端配置。
+            # 只有客户端可以读到假桥的令牌；必须经过真实的反向 RPC。
             self._fake_phone_bridge = FakePhoneBridgeServer()
             self.addCleanup(self._fake_phone_bridge.close)
             config = self.home / "phone-bridge.json"
@@ -649,10 +653,7 @@ class RemoteBlackboxTests(unittest.TestCase):
                 encoding="utf-8",
             )
             extra_env["HERMES_PHONE_BRIDGE_CONFIG"] = str(config)
-            extra_env["HERMES_DEVICE_COMMAND"] = json.dumps(
-                [sys.executable, "-B", str(Path(__file__).resolve()), "--fake-phone-host"],
-                ensure_ascii=False,
-            )
+            extra_env["HERMES_DEVICE_COMMAND"] = ""
             self.redactor.add(self._fake_phone_bridge.token)
 
         self.bridge = BridgeProcess(self.home, extra_env, self.redactor)
@@ -833,7 +834,13 @@ class RemoteBlackboxTests(unittest.TestCase):
             self.assertTrue(str(item.get("name") or "").strip())
             package = str(item.get("package") or "").strip()
             self.assertIn(".", package, "应用包名不像真实 Android 包名")
-        if not _flag("HERMES_REMOTE_PHONE_FIXTURE"):
+        if _flag("HERMES_REMOTE_PHONE_FIXTURE"):
+            self.assertIn("com.example.fixture", {item["package"] for item in apps})
+            calls = [r for r in self._fake_phone_bridge.requests if r.get("method") == "tools/call"]
+            self.assertEqual([r["params"]["name"] for r in calls], ["apps"])
+            self.assertEqual(calls[0]["params"]["_meta"]["dsh-go/phone-caller"]["sessionId"], self.session_id)
+            self.bridge.assert_no_secret(self._fake_phone_bridge.token)
+        else:
             self.assertNotIn(
                 "com.example.fixture",
                 {str(item.get("package")) for item in apps if isinstance(item, dict)},
@@ -973,7 +980,43 @@ class RemoteBlackboxTests(unittest.TestCase):
         self.assertEqual(shown, expected)
         self.assertNotIn("phone_diagnostics", shown)
 
+    @unittest.skipUnless(_flag('HERMES_ISOLATED_CATALOG_TEST'), '仅临时 Gateway 可替换工具清单')
+    def test_08_catalog_refresh_without_redeploy(self) -> None:
+        original = self._require_phone_tools()
+        expected = set(original['tools'])
+        probe = {'name': 'phone_catalog_probe', 'description': '测试新增工具',
+                 'parameters': {'type': 'object', 'properties': {}}}
+        def sync(tools):
+            return self.desktop_request('plugin.hermes-phone.catalog', {'tools': tools})
+
+        self.assertNotIn(probe['name'], expected)
+        self.assertEqual(sync([probe])['count'], 1)
+        self.assertEqual(self._require_phone_tools()['tools'], [probe['name']])
+        # 新会话取得当前工具集，随后同一个会话应能读到描述更新。
+        self.session_id = self.desktop_request('session.create', {'source': 'gui'})['session_id']
+        initial = next(group for group in self.tools_show()['sections'] if group['name'] == 'phone')
+        self.assertEqual(initial['tools'][0]['description'], probe['description'])
+        updated = {**probe, 'description': '测试更新工具描述'}
+        self.assertEqual(sync([updated])['count'], 1)
+        group = next(group for group in self.tools_show()['sections'] if group['name'] == 'phone')
+        self.assertEqual(group['tools'][0]['description'], updated['description'])
+        with self.assertRaises(BridgeCallError):
+            sync([{**probe, 'name': 'terminal'}])
+        with self.assertRaises(BridgeCallError):
+            sync([probe, probe])
+        self.assertEqual(self._require_phone_tools()['tools'], [probe['name']])
+        self.assertEqual(sync([])['count'], 0)
+        self.assertFalse((self.toolset('phone') or {}).get('tools'))
+        self.bridge.call('disconnect', {})
+        # 下一次连接必须从客户端注册表恢复真实清单。
+        self._connect()
+        self.session_id = self.desktop_request('session.create', {'source': 'gui'})['session_id']
+        self.assertEqual(set(self._require_phone_tools()['tools']), expected)
+
     def test_02_phone_tool_call_returns_real_device_receipt(self) -> None:
+        self._check_phone_prompt()
+
+    def _check_phone_prompt(self) -> None:
         expected = _read_manifest_tools()
         self.assertIn("phone_apps", expected)
         phone = self._require_phone_tools()
@@ -1085,6 +1128,9 @@ class RemoteBlackboxTests(unittest.TestCase):
         assert after_enable is not None
         self.assertTrue(after_enable.get("enabled"))
         self.assertEqual(set(after_enable.get("tools") or []), expected)
+        restored = self.tools_show()
+        self.assertEqual({tool['name'] for group in restored['sections'] if group['name'] == 'phone'
+                          for tool in group['tools']}, expected)
 
     def test_04_live_settings_persist_and_redact_secret(self) -> None:
         initial = self.bridge.call("desktop.live.settings.get", {})
@@ -1387,6 +1433,8 @@ class RemoteBlackboxTests(unittest.TestCase):
         self.assertFalse(secret in json.dumps(loaded, ensure_ascii=False), "重连后 Live 设置泄露了密钥")
         phone = self._require_phone_tools()
         self.assertEqual(set(phone.get("tools") or []), _read_manifest_tools())
+        if _flag('HERMES_REMOTE_PHONE_FIXTURE'):
+            self._check_phone_prompt()
         self.bridge.assert_no_secret(secret)
 
 
