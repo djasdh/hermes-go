@@ -7,6 +7,7 @@ import android.database.Cursor
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Size
 import java.io.ByteArrayOutputStream
@@ -135,13 +136,14 @@ class MediaLibrary(context: Context) {
         for (type in typesToQuery) {
             for (volume in volumes) {
                 val selection = buildSelection(normalized, volume)
-                val sortOrder = buildSortOrder(normalized.sort, type) + " LIMIT $fetchLimit"
+                val sortOrder = buildSortOrder(normalized.sort, type)
                 val items = queryWithCursor(
                     uri = collectionUri(type, volume),
                     projection = mediaProjection(type, Build.VERSION.SDK_INT),
                     selection = selection.sql,
                     selectionArgs = selection.args,
                     sortOrder = sortOrder,
+                    limit = fetchLimit,
                 ) { cursor -> readMediaItems(cursor, type, volume) }
                 lists += items
             }
@@ -476,10 +478,34 @@ class MediaLibrary(context: Context) {
         selection: String?,
         selectionArgs: Array<String>?,
         sortOrder: String?,
+        limit: Int? = null,
         block: (Cursor) -> T,
     ): T {
         val cursor: Cursor? = try {
-            appContext.contentResolver.query(uri, projection, selection, selectionArgs, sortOrder)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                // Android 30+ MediaProvider 不再从 ORDER BY 中的 LIMIT 兜底，使用标准查询参数。
+                val extras = Bundle()
+                if (selection != null) {
+                    extras.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+                }
+                if (selectionArgs != null) {
+                    extras.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs)
+                }
+                if (sortOrder != null) {
+                    extras.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, sortOrder)
+                }
+                if (limit != null) {
+                    extras.putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
+                }
+                appContext.contentResolver.query(uri, projection, extras, null)
+            } else {
+                val legacySortOrder = when {
+                    limit == null -> sortOrder
+                    sortOrder == null -> "LIMIT $limit"
+                    else -> "$sortOrder LIMIT $limit"
+                }
+                appContext.contentResolver.query(uri, projection, selection, selectionArgs, legacySortOrder)
+            }
         } catch (e: SecurityException) {
             throw MediaPermissionDeniedException("没有权限查询媒体")
         } catch (e: IllegalArgumentException) {

@@ -49,6 +49,7 @@ class MediaActionsTest {
 
         fun putImage(id: String, version: String = "v1", bytes: ByteArray = jpeg(1)): MediaItem {
             val item = mediaItem(id, "image", "image/jpeg", version, 1000, null)
+                .copy(sizeBytes = bytes.size.toLong())
             items[id] = item
             itemData[id] = bytes
             return item
@@ -681,6 +682,233 @@ class MediaActionsTest {
         assertThrows(IllegalArgumentException::class.java) {
             actions2.call("media.thumbnail", mapOf("resource" to frame))
         }
+    }
+
+
+    @Test
+    fun mediaGetResolvesDerivedReferencesLightlyAndTheyRemainConsumable() {
+        val backend = backendWithMedia()
+        val actions = MediaActions(backend)
+        val videoRef = mapOf(
+            "kind" to "video",
+            "ref" to "video:external_primary:1",
+            "version" to "v1",
+        )
+        val segment = actions.call(
+            "video.segment",
+            mapOf("resource" to videoRef, "start_ms" to 1_000, "end_ms" to 4_000),
+        )
+        val frame = actions.call(
+            "video.frame",
+            mapOf("resource" to segment, "position_ms" to 500),
+        )
+        val thumbnail = actions.call(
+            "media.thumbnail",
+            mapOf("resource" to videoRef, "width" to 120, "height" to 80),
+        )
+        val audio = actions.call(
+            "audio.extract",
+            mapOf("resource" to videoRef, "start_ms" to 1_000, "end_ms" to 2_000),
+        )
+        val frames = actions.call(
+            "video.frames",
+            mapOf(
+                "resource" to videoRef,
+                "start_ms" to 0,
+                "end_ms" to 1_000,
+                "interval_ms" to 500,
+                "max_frames" to 2,
+            ),
+        )
+        val extractedFrame = (frames["items"] as List<*>)[1] as Map<*, *>
+
+        val frameGet = actions.call("media.get", mapOf("resource" to frame))
+        assertEquals("image", frameGet["kind"])
+        assertEquals(frame["ref"], frameGet["ref"])
+        assertEquals("v1", frameGet["version"])
+        assertEquals("video:external_primary:1", frameGet["source_ref"])
+        assertEquals(1_400L, frameGet["timestamp_ms"])
+        assertEquals(500L, frameGet["position_ms"])
+        assertEquals(1_500L, frameGet["requested_ms"])
+        assertEquals(400L, frameGet["relative_timestamp_ms"])
+        assertEquals(1_000L, frameGet["segment_start_ms"])
+        assertEquals(4_000L, frameGet["segment_end_ms"])
+        assertEquals("image/jpeg", frameGet["mime_type"])
+        assertEquals(64, frameGet["width"])
+        assertFalse(frameGet.containsKey("data_base64"))
+        assertFalse(frameGet.containsKey("uri"))
+        assertArrayEquals(jpeg(64 + 1_400), actions.image(frameGet).data)
+
+        val frameGetByString = actions.call("media.get", mapOf("resource" to frame["ref"] as String))
+        assertEquals("image", frameGetByString["kind"])
+        assertEquals(1_400L, frameGetByString["timestamp_ms"])
+
+        val extractedGet = actions.call("media.get", mapOf("resource" to extractedFrame))
+        assertEquals("image", extractedGet["kind"])
+        assertEquals(515L, extractedGet["timestamp_ms"])
+        assertFalse(extractedGet.containsKey("data_base64"))
+        assertEquals("image/jpeg", actions.image(extractedGet).mimeType)
+
+        val thumbGet = actions.call("media.get", mapOf("resource" to thumbnail))
+        assertEquals("image", thumbGet["kind"])
+        assertEquals(thumbnail["ref"], thumbGet["ref"])
+        assertEquals("v1", thumbGet["version"])
+        assertEquals("video:external_primary:1", thumbGet["source_ref"])
+        assertEquals("image/jpeg", thumbGet["mime_type"])
+        assertEquals(120, thumbGet["width"])
+        assertEquals(80, thumbGet["height"])
+        assertFalse(thumbGet.containsKey("size_bytes"))
+        assertFalse(thumbGet.containsKey("data_base64"))
+        val thumbInput = actions.image(thumbGet)
+        assertEquals("image/jpeg", thumbInput.mimeType)
+        assertTrue(thumbInput.data.size > 2)
+
+        val segmentGet = actions.call("media.get", mapOf("resource" to segment))
+        assertEquals("video", segmentGet["kind"])
+        assertEquals(segment["ref"], segmentGet["ref"])
+        assertEquals("v1", segmentGet["version"])
+        assertEquals("video:external_primary:1", segmentGet["source_ref"])
+        assertEquals(1_000L, segmentGet["start_ms"])
+        assertEquals(4_000L, segmentGet["end_ms"])
+        assertEquals(3_000L, segmentGet["duration_ms"])
+        assertFalse(segmentGet.containsKey("data_base64"))
+        val segmentFrame = actions.call(
+            "video.frame",
+            mapOf("resource" to segmentGet, "position_ms" to 500),
+        )
+        assertEquals(1_400L, segmentFrame["timestamp_ms"])
+        assertArrayEquals(jpeg(64 + 1_400), actions.image(segmentFrame).data)
+
+        val audioGet = actions.call("media.get", mapOf("resource" to audio))
+        assertEquals("audio", audioGet["kind"])
+        assertEquals(audio["ref"], audioGet["ref"])
+        assertEquals("v1", audioGet["version"])
+        assertEquals("video:external_primary:1", audioGet["source_ref"])
+        assertEquals(0, audioGet["track_index"])
+        assertEquals(1_000L, audioGet["start_ms"])
+        assertEquals(2_000L, audioGet["end_ms"])
+        assertEquals(1_000L, audioGet["duration_ms"])
+        assertEquals(16_000, audioGet["sample_rate"])
+        assertEquals(1, audioGet["channels"])
+        assertEquals(PCM_S16LE, audioGet["encoding"])
+        assertEquals(16_000L, audioGet["sample_count"])
+        assertEquals(32_000L, audioGet["byte_length"])
+        assertEquals(true, audioGet["is_last"])
+        assertFalse(audioGet.containsKey("data_base64"))
+        assertEquals(32_000, actions.audio(audioGet).data.size)
+
+        assertThrows(IllegalArgumentException::class.java) {
+            actions.call(
+                "media.get",
+                mapOf("resource" to mapOf("kind" to "video", "ref" to frame["ref"] as String, "version" to "v1")),
+            )
+        }
+        val tampered = (frame["ref"] as String).dropLast(1) + if ((frame["ref"] as String).endsWith("x")) "y" else "x"
+        assertThrows(IllegalArgumentException::class.java) {
+            actions.call(
+                "media.get",
+                mapOf("resource" to mapOf("kind" to "image", "ref" to tampered, "version" to "v1")),
+            )
+        }
+    }
+
+    @Test
+    fun derivedReferencesMapVersionMismatchToMediaStaleException() {
+        val backend = backendWithMedia()
+        val actions = MediaActions(backend)
+        val videoRef = mapOf(
+            "kind" to "video",
+            "ref" to "video:external_primary:1",
+            "version" to "v1",
+        )
+        val segment = actions.call(
+            "video.segment",
+            mapOf("resource" to videoRef, "start_ms" to 0, "end_ms" to 2_000),
+        )
+        val frame = actions.call("video.frame", mapOf("resource" to segment, "position_ms" to 500))
+        val thumbnail = actions.call(
+            "media.thumbnail",
+            mapOf("resource" to videoRef, "width" to 64, "height" to 64),
+        )
+        val audio = actions.call(
+            "audio.extract",
+            mapOf("resource" to videoRef, "start_ms" to 0, "end_ms" to 1_000),
+        )
+
+        backend.items["video:external_primary:1"] =
+            backend.items.getValue("video:external_primary:1").copy(version = "v2")
+
+        for (derived in listOf(frame, thumbnail, segment, audio)) {
+            assertThrows(MediaStaleException::class.java) {
+                actions.call("media.get", mapOf("resource" to derived))
+            }
+        }
+        assertThrows(MediaStaleException::class.java) {
+            actions.call(
+                "media.get",
+                mapOf(
+                    "resource" to mapOf(
+                        "kind" to "image",
+                        "ref" to frame["ref"] as String,
+                        "version" to "v1",
+                    ),
+                ),
+            )
+        }
+        assertThrows(MediaStaleException::class.java) { actions.image(frame) }
+        assertThrows(MediaStaleException::class.java) { actions.image(thumbnail) }
+        assertThrows(MediaStaleException::class.java) { actions.audio(audio) }
+        assertThrows(MediaStaleException::class.java) {
+            actions.call("video.info", mapOf("resource" to segment))
+        }
+
+        backend.items["image:external_primary:1"] =
+            backend.items.getValue("image:external_primary:1").copy(version = "v2")
+        assertThrows(MediaStaleException::class.java) {
+            actions.call(
+                "media.get",
+                mapOf(
+                    "resource" to mapOf(
+                        "kind" to "image",
+                        "ref" to "image:external_primary:1",
+                        "version" to "v1",
+                    ),
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun mediaReadCapsAtTwoMiBWhileModelImageReadKeepsThirtyTwoMiB() {
+        val backend = backendWithMedia()
+        val largeBytes = jpeg(9) + ByteArray(2 * 1024 * 1024 + 16) { (it and 0xFF).toByte() }
+        val item = backend.putImage("image:external_primary:9", bytes = largeBytes)
+        val actions = MediaActions(backend)
+        val resource = mapOf("kind" to "image", "ref" to item.id, "version" to "v1")
+
+        assertThrows(IllegalArgumentException::class.java) {
+            actions.call("media.read", mapOf("resource" to resource))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            actions.call(
+                "media.read",
+                mapOf("resource" to resource, "max_bytes" to 2 * 1024 * 1024 + 1),
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            actions.call(
+                "media.read",
+                mapOf("resource" to resource, "max_bytes" to 2 * 1024 * 1024),
+            )
+        }
+
+        val small = actions.call("media.read", mapOf("resource" to mapOf("kind" to "image", "ref" to "image:external_primary:1", "version" to "v1")))
+        assertArrayEquals(jpeg(1), Base64.getDecoder().decode(small["data_base64"] as String))
+
+        val input = actions.image(resource)
+        assertEquals(largeBytes.size, input.data.size)
+        assertArrayEquals(largeBytes, input.data)
+        assertEquals("image/jpeg", input.mimeType)
     }
 
     @Test

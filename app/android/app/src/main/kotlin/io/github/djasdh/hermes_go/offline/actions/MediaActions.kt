@@ -31,6 +31,9 @@ import java.util.Base64
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
+/** 资源版本或派生引用已失效；公共分发层可映射为 CHANGED。 */
+class MediaStaleException(message: String) : IllegalArgumentException(message)
+
 /**
  * 媒体 / 视频 / 声音三个工具组的原子组合实现。
  *
@@ -92,6 +95,7 @@ class MediaActions private constructor(
                 val thumbRef = decodeThumbnailRef(ref)
                 val item = resolveOriginalMedia(thumbRef.sourceRef, setOf(MediaItemType.IMAGE, MediaItemType.VIDEO))
                 requireTokenVersion(arg, thumbRef.sourceVersion)
+                requireCurrentVersion(item, thumbRef.sourceVersion)
                 checkVersionAgainst(arg, versionOf(item))
                 val thumb = backend.thumbnail(item.id, thumbRef.width, thumbRef.height, thumbRef.mimeType)
                 require(thumb.data.isNotEmpty()) { "缩略图内容为空" }
@@ -104,10 +108,10 @@ class MediaActions private constructor(
                     "image 输入需要图片引用，收到 ${parsed.type}"
                 }
                 val item = resolveFullMedia(parsed, arg)
-                require((item.sizeBytes ?: 0L) <= MAX_READ_BYTES.toLong()) {
-                    "图片超过读取上限 $MAX_READ_BYTES 字节"
+                require((item.sizeBytes ?: 0L) <= MAX_MODEL_READ_BYTES.toLong()) {
+                    "图片超过读取上限 $MAX_MODEL_READ_BYTES 字节"
                 }
-                val data = backend.readMedia(item, MAX_READ_BYTES)
+                val data = backend.readMedia(item, MAX_MODEL_READ_BYTES)
                 val normalized = backend.normalizeImage(data, item.mimeType)
                 ImageInput(
                     normalized.data,
@@ -127,6 +131,7 @@ class MediaActions private constructor(
         val audioRef = decodeAudioRef(arg.ref)
         val item = resolveOriginalMedia(audioRef.sourceRef, setOf(MediaItemType.VIDEO))
         requireTokenVersion(arg, audioRef.sourceVersion)
+        requireCurrentVersion(item, audioRef.sourceVersion)
         checkVersionAgainst(arg, versionOf(item))
         val request = VideoAudioRequest(
             uri = item.uri,
@@ -208,13 +213,123 @@ class MediaActions private constructor(
 
     private fun handleMediaGet(args: Map<String, Any?>): Map<String, Any?> {
         val arg = args.resourceArg()
-        val parsed = parseMediaRef(arg.ref)
-        require(parsed.type == MediaItemType.IMAGE || parsed.type == MediaItemType.VIDEO) {
-            "media.get 只接受图片或视频引用"
+        val ref = arg.ref
+        return when {
+            refs.isPrefix(PREFIX_FRAME, ref) -> derivedFrameGet(arg)
+            refs.isPrefix(PREFIX_THUMBNAIL, ref) -> derivedThumbnailGet(arg)
+            refs.isPrefix(PREFIX_VIDEO_SEGMENT, ref) -> derivedVideoSegmentGet(arg)
+            refs.isPrefix(PREFIX_AUDIO_SEGMENT, ref) -> derivedAudioSegmentGet(arg)
+            else -> {
+                val parsed = parseMediaRef(ref)
+                require(parsed.type == MediaItemType.IMAGE || parsed.type == MediaItemType.VIDEO) {
+                    "media.get 只接受图片或视频引用"
+                }
+                arg.kind?.let { require(it == parsed.type) { "资源类型应为 ${parsed.type}，收到 $it" } }
+                val item = resolveFullMedia(parsed, arg)
+                mediaItemToMap(item)
+            }
         }
-        arg.kind?.let { require(it == parsed.type) { "资源类型应为 ${parsed.type}，收到 $it" } }
-        val item = resolveFullMedia(parsed, arg)
-        return mediaItemToMap(item)
+    }
+
+    private fun derivedFrameGet(arg: ResourceArg): Map<String, Any?> {
+        val frameRef = decodeFrameRef(arg.ref)
+        require(arg.kind == null || arg.kind == "image") {
+            "资源类型应为 image，收到 ${arg.kind}"
+        }
+        val item = resolveOriginalMedia(frameRef.sourceRef, setOf(MediaItemType.VIDEO))
+        requireTokenVersion(arg, frameRef.sourceVersion)
+        requireCurrentVersion(item, frameRef.sourceVersion)
+        checkVersionAgainst(arg, versionOf(item))
+        return linkedMapOf(
+            "kind" to "image",
+            "ref" to arg.ref,
+            "version" to frameRef.sourceVersion,
+            "source_ref" to item.id,
+            "source_version" to frameRef.sourceVersion,
+            "mime_type" to frameRef.mimeType,
+            "width" to frameRef.width,
+            "height" to frameRef.height,
+            "timestamp_ms" to frameRef.timestampMs,
+            "position_ms" to frameRef.positionMs,
+            "requested_ms" to frameRef.requestedAbsMs,
+            "relative_timestamp_ms" to (frameRef.timestampMs - frameRef.segmentStartMs),
+            "segment_start_ms" to frameRef.segmentStartMs,
+            "segment_end_ms" to frameRef.segmentEndMs,
+            "is_key_frame" to frameRef.isKeyFrame,
+            "rotation_degrees" to frameRef.rotationDegrees,
+        )
+    }
+
+    private fun derivedThumbnailGet(arg: ResourceArg): Map<String, Any?> {
+        val thumbRef = decodeThumbnailRef(arg.ref)
+        require(arg.kind == null || arg.kind == "image") {
+            "资源类型应为 image，收到 ${arg.kind}"
+        }
+        val item = resolveOriginalMedia(thumbRef.sourceRef, setOf(MediaItemType.IMAGE, MediaItemType.VIDEO))
+        requireTokenVersion(arg, thumbRef.sourceVersion)
+        requireCurrentVersion(item, thumbRef.sourceVersion)
+        checkVersionAgainst(arg, versionOf(item))
+        return linkedMapOf(
+            "kind" to "image",
+            "ref" to arg.ref,
+            "version" to thumbRef.sourceVersion,
+            "source_ref" to item.id,
+            "source_version" to thumbRef.sourceVersion,
+            "mime_type" to thumbRef.mimeType,
+            "width" to thumbRef.width,
+            "height" to thumbRef.height,
+        )
+    }
+
+    private fun derivedVideoSegmentGet(arg: ResourceArg): Map<String, Any?> {
+        val segment = decodeVideoSegmentRef(arg.ref)
+        require(arg.kind == null || arg.kind == "video") {
+            "资源类型应为 video，收到 ${arg.kind}"
+        }
+        val item = resolveOriginalMedia(segment.sourceRef, setOf(MediaItemType.VIDEO))
+        requireTokenVersion(arg, segment.sourceVersion)
+        requireCurrentVersion(item, segment.sourceVersion)
+        checkVersionAgainst(arg, versionOf(item))
+        return linkedMapOf(
+            "kind" to "video",
+            "ref" to arg.ref,
+            "version" to segment.sourceVersion,
+            "source_ref" to item.id,
+            "source_version" to segment.sourceVersion,
+            "start_ms" to segment.startMs,
+            "end_ms" to segment.endMs,
+            "duration_ms" to (segment.endMs - segment.startMs),
+            "mime_type" to item.mimeType,
+        )
+    }
+
+    private fun derivedAudioSegmentGet(arg: ResourceArg): Map<String, Any?> {
+        val audioRef = decodeAudioRef(arg.ref)
+        require(arg.kind == null || arg.kind == "audio") {
+            "资源类型应为 audio，收到 ${arg.kind}"
+        }
+        val item = resolveOriginalMedia(audioRef.sourceRef, setOf(MediaItemType.VIDEO))
+        requireTokenVersion(arg, audioRef.sourceVersion)
+        requireCurrentVersion(item, audioRef.sourceVersion)
+        checkVersionAgainst(arg, versionOf(item))
+        return linkedMapOf(
+            "kind" to "audio",
+            "ref" to arg.ref,
+            "version" to audioRef.sourceVersion,
+            "source_ref" to item.id,
+            "source_version" to audioRef.sourceVersion,
+            "track_index" to audioRef.trackIndex,
+            "start_ms" to audioRef.actualStartMs,
+            "end_ms" to audioRef.actualEndMs,
+            "duration_ms" to (audioRef.actualEndMs - audioRef.actualStartMs),
+            "sample_rate" to audioRef.sampleRate,
+            "channels" to audioRef.channels,
+            "encoding" to audioRef.encoding,
+            "sample_count" to audioRef.sampleCount,
+            "byte_length" to (audioRef.sampleCount * audioRef.channels * 2L),
+            "is_last" to audioRef.isLast,
+            "mime_type" to item.mimeType,
+        )
     }
 
     private fun handleMediaThumbnail(args: Map<String, Any?>): Map<String, Any?> {
@@ -275,8 +390,10 @@ class MediaActions private constructor(
         arg.kind?.let { require(it == parsed.type) { "资源类型应为 ${parsed.type}，收到 $it" } }
         val item = resolveFullMedia(parsed, arg)
         val maxBytes = args.intArg("max_bytes")?.also {
-            require(it in 1..MAX_READ_BYTES) { "max_bytes 必须在 1..$MAX_READ_BYTES 之间" }
-        } ?: MAX_READ_BYTES
+            require(it in 1..MAX_ACTION_READ_BYTES) {
+                "max_bytes 必须在 1..$MAX_ACTION_READ_BYTES 之间"
+            }
+        } ?: MAX_ACTION_READ_BYTES
         val declared = item.sizeBytes
         require(declared == null || declared <= maxBytes.toLong()) {
             "媒体大小超过读取上限 $maxBytes 字节"
@@ -636,19 +753,11 @@ class MediaActions private constructor(
         }
         val ref = arg.ref
         if (refs.isPrefix(PREFIX_VIDEO_SEGMENT, ref)) {
-            val fields = refs.decode(PREFIX_VIDEO_SEGMENT, ref)
-            require(fields.size == 4) { "无效或已过期的视频片段引用" }
-            val sourceRef = fields[0]
-            val sourceVersion = fields[1]
-            val start = fields.reqLong(2)
-            val end = fields.reqLong(3)
-            require(start >= 0 && end > start && end - start <= MAX_SEGMENT_MS) {
-                "无效或已过期的视频片段引用"
-            }
-            val item = resolveOriginalMedia(sourceRef, setOf(MediaItemType.VIDEO))
-            require(versionOf(item) == sourceVersion) { "视频片段引用已过期：源媒体版本已变化" }
+            val segment = decodeVideoSegmentRef(ref)
+            val item = resolveOriginalMedia(segment.sourceRef, setOf(MediaItemType.VIDEO))
+            requireCurrentVersion(item, segment.sourceVersion)
             checkVersionAgainst(arg, versionOf(item))
-            return VideoSource(item, ref, start, end, sourceVersion)
+            return VideoSource(item, ref, segment.startMs, segment.endMs, segment.sourceVersion)
         }
         val parsed = parseMediaRef(ref)
         require(parsed.type == MediaItemType.VIDEO) {
@@ -658,12 +767,45 @@ class MediaActions private constructor(
         return VideoSource(item, item.id, 0L, null, versionOf(item))
     }
 
+    private fun decodeVideoSegmentRef(ref: String): VideoSegmentRef {
+        val fields = refs.decode(PREFIX_VIDEO_SEGMENT, ref)
+        require(fields.size == 4) { "无效或已过期的视频片段引用" }
+        val sourceRef = fields[0]
+        val sourceVersion = fields[1]
+        val start = fields.reqLong(2)
+        val end = fields.reqLong(3)
+        require(start >= 0 && end > start && end - start <= MAX_SEGMENT_MS) {
+            "无效或已过期的视频片段引用"
+        }
+        return VideoSegmentRef(sourceRef, sourceVersion, start, end)
+    }
+
     private fun decodeFrameRef(ref: String): FrameRef {
         val fields = refs.decode(PREFIX_FRAME, ref)
         require(fields.size == 19) { "无效或已过期的视频帧引用" }
         val segmentEnd = fields.optLong(5)
         val mode = fields[17]
         require(mode == FRAME_MODE_SINGLE || mode == FRAME_MODE_EXTRACT) {
+            "无效或已过期的视频帧引用"
+        }
+        val requestedAbs = fields.reqLong(2)
+        val positionMs = fields.reqLong(3)
+        val segmentStart = fields.reqLong(4)
+        val timestampMs = fields.reqLong(6)
+        val mimeType = fields[7]
+        val width = fields.reqInt(13)
+        val height = fields.reqInt(14)
+        val rotationDegrees = fields.reqInt(16)
+        require(requestedAbs >= 0 && positionMs >= 0 && segmentStart >= 0 && timestampMs >= 0) {
+            "无效或已过期的视频帧引用"
+        }
+        require(segmentEnd == null || (segmentEnd > segmentStart && segmentEnd - segmentStart <= MAX_SEGMENT_MS)) {
+            "无效或已过期的视频帧引用"
+        }
+        require(mimeType in SUPPORTED_FRAME_MIME_TYPES && width > 0 && height > 0) {
+            "无效或已过期的视频帧引用"
+        }
+        require(rotationDegrees == 0 || rotationDegrees == 90 || rotationDegrees == 180 || rotationDegrees == 270) {
             "无效或已过期的视频帧引用"
         }
         return FrameRef(
@@ -752,10 +894,8 @@ class MediaActions private constructor(
 
     private fun resolveFrame(frameRef: FrameRef, arg: ResourceArg): VideoFrame {
         val item = resolveOriginalMedia(frameRef.sourceRef, setOf(MediaItemType.VIDEO))
-        require(versionOf(item) == frameRef.sourceVersion) {
-            "视频帧引用已过期：源视频版本已变化"
-        }
         requireTokenVersion(arg, frameRef.sourceVersion)
+        requireCurrentVersion(item, frameRef.sourceVersion)
         checkVersionAgainst(arg, versionOf(item))
         val options = FrameOptions(
             maxWidth = frameRef.maxWidth,
@@ -1045,19 +1185,25 @@ class MediaActions private constructor(
 
     private fun versionOf(item: MediaItem): String = item.version ?: ""
 
+    private fun requireCurrentVersion(item: MediaItem, tokenVersion: String) {
+        if (versionOf(item) != tokenVersion) {
+            throw MediaStaleException("资源引用已过期：源资源版本已变化")
+        }
+    }
+
     private fun checkVersionAgainst(arg: ResourceArg, currentVersion: String) {
-        if (arg.version != null) {
-            require(arg.version == currentVersion) {
-                "资源引用已过期：版本应为 $currentVersion，收到 ${arg.version}"
-            }
+        if (arg.version != null && arg.version != currentVersion) {
+            throw MediaStaleException(
+                "资源引用已过期：版本应为 $currentVersion，收到 ${arg.version}",
+            )
         }
     }
 
     private fun requireTokenVersion(arg: ResourceArg, tokenVersion: String) {
-        if (arg.version != null) {
-            require(arg.version == tokenVersion) {
-                "资源引用已过期：版本应为 $tokenVersion，收到 ${arg.version}"
-            }
+        if (arg.version != null && arg.version != tokenVersion) {
+            throw MediaStaleException(
+                "资源引用已过期：版本应为 $tokenVersion，收到 ${arg.version}",
+            )
         }
     }
 
@@ -1092,6 +1238,13 @@ class MediaActions private constructor(
         val startMs: Long,
         val endMs: Long?,
         val sourceVersion: String,
+    )
+
+    private data class VideoSegmentRef(
+        val sourceRef: String,
+        val sourceVersion: String,
+        val startMs: Long,
+        val endMs: Long,
     )
 
     private data class ThumbnailRef(
@@ -1148,7 +1301,8 @@ class MediaActions private constructor(
     private companion object {
         const val MAX_PAGE_LIMIT = 200
         const val DEFAULT_PAGE_LIMIT = 50
-        const val MAX_READ_BYTES = 32 * 1024 * 1024
+        const val MAX_ACTION_READ_BYTES = 2 * 1024 * 1024
+        const val MAX_MODEL_READ_BYTES = 32 * 1024 * 1024
         const val DEFAULT_THUMBNAIL_DIMENSION = 256
         const val MAX_SEGMENT_MS = 120_000L
         const val MAX_AUDIO_RANGE_MS = 120_000L
