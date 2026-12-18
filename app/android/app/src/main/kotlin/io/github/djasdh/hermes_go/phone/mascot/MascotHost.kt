@@ -19,11 +19,8 @@ internal interface MascotHost {
     /** 隐藏吉祥物；有待处理授权/反问时保持该卡片并返回 false。 */
     fun hide(): Boolean
 
-    /**
-     * 说话 / Live 文本：设置气泡内容（新内容覆盖旧内容），并确保吉祥物可见。
-     * 最后更新 5 秒后气泡消失，吉祥物保留，点击可回看。
-     */
-    fun say(text: String, kind: MascotNoticeKind, mood: MascotMood?): Boolean
+    /** Live 文本：设置气泡内容（新内容覆盖旧内容），并确保吉祥物可见。最后更新 5 秒后气泡消失。 */
+    fun updateLive(text: String, kind: MascotNoticeKind, mood: MascotMood?): Boolean
 
     /** 收起气泡但保留吉祥物；有待处理授权/反问时不收起并返回 false。 */
     fun collapse(): Boolean
@@ -59,6 +56,9 @@ internal interface MascotHost {
 
     /** 当前手机操控的暂停/继续/停止/回到应用按钮；未操控时传 null。 */
     fun setControlHooks(hooks: MascotControlHooks?)
+
+    /** Hermes Go 当前主题同步后按新调色板重建普通气泡。 */
+    fun refreshTheme() {}
 
     /** 派发输入手势期间让全部吉祥物窗口不可触摸，避免拦截真实操作。 */
     fun setPassThrough(on: Boolean)

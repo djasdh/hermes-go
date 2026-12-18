@@ -113,8 +113,9 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         private set
 
     /** The person is typing into 插话: actions wait so the keyboard isn't fought over. */
-    @Volatile var editing = false
-        private set
+    @Volatile private var capsuleEditing = false
+    @Volatile private var mascotEditing = false
+    val editing get() = capsuleEditing || mascotEditing
 
     /** Debug probe only: draw in the dark (true) or light (false) palette whatever the system says. */
     @Volatile var debugDark: Boolean? = null
@@ -239,7 +240,25 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
             context = service,
             wm = wm,
             area = ::safeArea,
-            palette = { islandColors() },
+            palette = {
+                if (debugDark != null) colors()
+                else io.github.djasdh.hermes_go.theme.DynamicColorPlugin.currentOverlay(service) ?: colors()
+            },
+            onEditing = { mascotEditing = it },
+            composer = {
+                if (capsuleEditing) endEditing()
+                val controls = statusOwnership.controls?.takeIf { mascotHooks.isActive() && it.isCurrentDisplay() }
+                if (controls != null) {
+                    { text, done ->
+                        if (controls.isCurrentDisplay()) done(controls.interject(text))
+                        else {
+                            // 主屏操控任务在输入期间结束：退回到当前 Hermes 会话。
+                            val fallback = HermesNotifications.active?.mascotComposer()
+                            if (fallback != null) fallback(text, done) else done(false)
+                        }
+                    }
+                } else HermesNotifications.active?.mascotComposer()
+            },
             onPromptReleased = { HermesNotifications.active?.republishMascot() },
         )
     }
@@ -255,8 +274,8 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
 
         override fun hide(): Boolean = onMain(1_500) { !destroying && mascotUi.hide() } ?: false
 
-        override fun say(text: String, kind: MascotNoticeKind, mood: MascotMood?): Boolean =
-            onMain(1_500) { !destroying && mascotUi.say(text, kind, mood) } ?: false
+        override fun updateLive(text: String, kind: MascotNoticeKind, mood: MascotMood?): Boolean =
+            onMain(1_500) { !destroying && mascotUi.updateLive(text, kind, mood) } ?: false
 
         override fun collapse(): Boolean = onMain(1_500) { !destroying && mascotUi.collapse() } ?: false
 
@@ -288,6 +307,10 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
 
         override fun setControlHooks(hooks: MascotControlHooks?) {
             onMain(1_000) { if (!destroying) mascotUi.setControlHooks(hooks) }
+        }
+
+        override fun refreshTheme() {
+            onMain(1_000) { if (!destroying) mascotUi.relayout() }
         }
 
         override fun setPassThrough(on: Boolean) {
@@ -337,7 +360,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
             // over WindowManager work or enqueue a second, unguarded status runnable.
             // The pill's 暂停 / 停止 / 插话 are bound to this status's own task, captured inside its guard.
             if (!statusOwnership.publish(ifCurrent) { PhoneRegistry.controlListener?.shownControls() }) return@post
-            if (editing && statusOwnership.editingControls == null) endEditing()
+            if (capsuleEditing && statusOwnership.editingControls == null) endEditing()
             statusText = text
             paused = statusOwnership.controls?.isPaused() == true
             setStopped(false)
@@ -1328,12 +1351,12 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
     private fun startSteer() {
         val p = pill ?: return
         if (stoppedNote || !fold.expanded || editing || !statusOwnership.beginEditing()) return
-        editing = true
+        capsuleEditing = true
         holdFold(FoldClock.Hold.EDITING)
         p.params.flags = p.params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
         update(p.root, p.params)
         p.startEditing()
-        p.input.post { if (editing) ime.showSoftInput(p.input, InputMethodManager.SHOW_IMPLICIT) }
+        p.input.post { if (capsuleEditing) ime.showSoftInput(p.input, InputMethodManager.SHOW_IMPLICIT) }
     }
 
     private fun endEditing() {
@@ -1341,7 +1364,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         val p = pill
         p?.input?.setText("")
         p?.input?.error = null
-        if (p != null && (editing || p.editing)) {
+        if (p != null && (capsuleEditing || p.editing)) {
             ime.hideSoftInputFromWindow(p.input.windowToken, 0)
             p.stopEditing()
             if (p.params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE == 0) {
@@ -1349,7 +1372,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
                 update(p.root, p.params)
             }
         }
-        editing = false
+        capsuleEditing = false
         releaseFold(FoldClock.Hold.EDITING)
     }
 

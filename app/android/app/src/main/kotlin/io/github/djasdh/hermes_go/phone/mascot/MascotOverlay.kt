@@ -56,8 +56,9 @@ import kotlin.math.roundToInt
  *
  * - 头像窗口：现有 Hermes 品牌形象（[MascotAvatarView]），TYPE_ACCESSIBILITY_OVERLAY，
  *   可拖动并吸附到左右边缘（[EdgeSnap]），持久化位置；小窗口、不抢焦点、避开系统返回手势。
- * - 气泡/卡片窗口：普通气泡（说话/Live/会话回复/工具进度，最后更新 5 秒后消失，头像保留，
- *   点头像回看）或授权/反问卡片（优先保持到处理/失效，支持按钮、选项、自由输入和多选）。
+ * - 气泡/卡片窗口：普通气泡（Live/会话回复/工具进度，最后更新 5 秒后消失，头像保留）或
+ *   授权/反问卡片（优先保持到处理/失效，支持按钮、选项、自由输入和多选），以及点击头像打开的
+ *   消息输入框（预览最近正文；发送到主屏操控插话或当前 Hermes 会话，可收起或隐藏吉祥物）。
  *   「收起」只收起气泡，不收起待处理授权/反问。
  * - 所有授权/反问按钮沿用 [PromptInputPolicy]：刚出现、正在注入手势或被其他窗口遮挡时拒绝点击；
  *   输入态才临时获得焦点并弹出键盘，结束立即恢复不可聚焦。
@@ -70,6 +71,8 @@ internal class MascotOverlay(
     private val wm: WindowManager,
     private val area: () -> SafeArea,
     private val palette: () -> OverlayPalette,
+    private val composer: () -> ((String, (Boolean) -> Unit) -> Unit)?,
+    private val onEditing: (Boolean) -> Unit,
     private val clock: () -> Long = { SystemClock.uptimeMillis() },
     private val onPromptReleased: () -> Unit = {},
 ) {
@@ -152,11 +155,14 @@ internal class MascotOverlay(
     }
 
     init {
-        avatar.palette = palette()
         avatar.contentDescription = AppStrings.get(context, R.string.mascot_avatar_description)
         avatar.setOnClickListener {
-            if (!destroyed && activePrompt == null) recall()
+            if (!destroyed && activePrompt == null && !injectGuard.active()) {
+                if (panelContent is ComposerCard) collapse() else openComposer()
+            }
         }
+        // 长按直接隐藏；有待处理授权/反问时 hide() 保留卡片并返回 false。
+        avatar.setOnLongClickListener { !injectGuard.active() && hide() }
         avatar.setOnTouchListener { _, event -> onAvatarTouch(event) }
         excludeSystemGestures(avatar)
         panelRoot.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
@@ -174,6 +180,7 @@ internal class MascotOverlay(
         val was = autoVisible
         if (on && !was) hiddenByTool = false
         autoVisible = on
+        if (!avatarVisible()) clearPanelContent()
         if (on && !was && activePrompt == null && feed.shown != null) refreshBubble()
         syncVisibility()
     }
@@ -186,7 +193,7 @@ internal class MascotOverlay(
         if (text != null) {
             val cleaned = MascotText.clean(text)
             if (cleaned != null) {
-                feed.update(cleaned, MascotNoticeKind.SAY, clock())
+                feed.update(cleaned, MascotNoticeKind.REPLY, clock())
                 scheduleExpiry()
             }
         }
@@ -210,7 +217,11 @@ internal class MascotOverlay(
         return true
     }
 
-    fun say(text: String, kind: MascotNoticeKind, mood: MascotMood?): Boolean {
+    /**
+     * Live 文本：设置气泡内容（新内容覆盖旧内容），并确保吉祥物可见。
+     * 最后更新 5 秒后气泡消失，吉祥物保留，点击头像打开输入框。
+     */
+    fun updateLive(text: String, kind: MascotNoticeKind, mood: MascotMood?): Boolean {
         if (destroyed) return false
         val cleaned = MascotText.clean(text) ?: return false
         manualVisible = true
@@ -240,14 +251,19 @@ internal class MascotOverlay(
         if (active != null && (sessionId == null || active.request.sessionId == sessionId)) {
             finishPrompt(active, MascotPromptResponse.Cancelled("session-ended"))
         }
-        feed.clearShown()
+        feed.reset()
         if (activePrompt == null) clearPanelContent()
         syncVisibility()
     }
 
     fun clearFeed(sessionId: String?) {
         if (destroyed) return
-        feed.clearShown()
+        feed.reset()
+        if (panelContent is ComposerCard) {
+            refreshBubble()
+            syncVisibility()
+            return
+        }
         if (activePrompt == null) {
             clearPanelContent()
             syncVisibility()
@@ -291,19 +307,25 @@ internal class MascotOverlay(
 
     fun relayout() {
         if (destroyed) return
-        avatar.palette = palette()
+        // 调色板变化时重建普通气泡；授权卡片与输入框保留当前输入与状态。
+        if (activePrompt == null && panelContent is BubbleCardView) {
+            panelRoot.removeAllViews()
+            panelContent = null
+        }
         syncVisibility()
         if (avatarAttached) positionAvatar()
         if (panelAttached) positionPanel()
-        // 调色板变化时重建普通气泡；授权卡片继续保留当前输入与状态。
-        if (activePrompt == null) refreshBubble()
+        if (activePrompt == null) {
+            refreshBubble()
+            syncVisibility()
+        }
     }
 
     fun snapshot(): MascotStatusSnapshot {
         val shown = feed.shown
         return MascotStatusSnapshot(
             visible = avatarVisible(),
-            collapsed = !avatarVisible() || (activePrompt == null && shown == null),
+            collapsed = !avatarVisible() || panelContent == null,
             autoVisible = autoVisible,
             manualVisible = manualVisible,
             bubbleVisible = activePrompt == null && panelContent is BubbleCardView && panelVisible(),
@@ -355,7 +377,7 @@ internal class MascotOverlay(
         panelRoot.takeIf { panelAttached },
     )
 
-    /** 调试/设备探针：按标签查找当前气泡或卡片中的可见按钮。 */
+    /** 调试/设备探针：按标签查找当前气泡/卡片/输入框中可见的按钮或输入框。 */
     fun findTextCenter(label: String): Pair<Int, Int>? {
         if (!panelAttached || panelRoot.visibility != View.VISIBLE) return null
         fun find(v: View): View? {
@@ -428,6 +450,10 @@ internal class MascotOverlay(
 
     private fun refreshBubble() {
         if (activePrompt != null) return
+        (panelContent as? ComposerCard)?.let {
+            it.syncPreview()
+            return
+        }
         val shown = feed.shown
         if (shown == null || !avatarVisible()) {
             clearPanelContent()
@@ -587,6 +613,7 @@ internal class MascotOverlay(
 
     private fun onAvatarTouch(e: MotionEvent): Boolean {
         if (destroyed) return false
+        if (e.actionMasked != MotionEvent.ACTION_DOWN && !touching) return true
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (injectGuard.active()) return true
@@ -626,6 +653,8 @@ internal class MascotOverlay(
                     dock = EdgeSnap.dockFor(avatarParams.x, avatarParams.y, size, size, area(), margin, vx)
                     saveDock(dock)
                     glideToDock()
+                } else if (e.eventTime - e.downTime >= ViewConfiguration.getLongPressTimeout()) {
+                    avatar.performLongClick()
                 } else {
                     avatar.performClick()
                 }
@@ -707,8 +736,10 @@ internal class MascotOverlay(
     private fun openIme(input: EditText) {
         if (destroyed) return
         editing = true
+        onEditing(true)
         panelParams.flags = panelParams.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
         update(panelRoot, panelParams)
+        if (panelAttached) positionPanel()
         input.requestFocus()
         input.post {
             if (editing && input.isFocused && !destroyed) {
@@ -730,6 +761,7 @@ internal class MascotOverlay(
 
     private fun closeIme() {
         editing = false
+        onEditing(false)
         if (panelAttached && panelContent != null) {
             val focused = panelRoot.findFocus()
             if (focused != null) {
@@ -997,6 +1029,101 @@ internal class MascotOverlay(
 
     // ---- cards / buttons ----------------------------------------------------------------------
 
+    private fun openComposer() {
+        val card = ComposerCard(composer())
+        setPanelContent(card)
+        syncVisibility()
+        if (panelAttached) openIme(card.input) else clearPanelContent()
+    }
+
+    private inner class ComposerCard(val submit: ((String, (Boolean) -> Unit) -> Unit)?) : LinearLayout(context) {
+        private val colors = palette()
+        val preview = TextView(context).apply {
+            setTextColor(colors.ink)
+            textSize = 14f
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 0, 0, context.dp(10))
+        }
+        val input = object : EditText(context) {
+            override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+                super.onWindowFocusChanged(hasWindowFocus)
+                if (hasWindowFocus && editing && isFocused) ime.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }.apply {
+            filterTouchesWhenObscured = true
+            hint = AppStrings.get(context, R.string.mascot_message_hint)
+            setTextColor(colors.ink)
+            setHintTextColor(colors.muted)
+            textSize = 15f
+            setSingleLine(true)
+            imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            filters = arrayOf(InputFilter.LengthFilter(MascotTiming.ANSWER_MAX_CHARS))
+            background = fieldBackground()
+            setPadding(context.dp(12), 0, context.dp(12), 0)
+            setOnEditorActionListener { _, action, _ ->
+                if (action == EditorInfo.IME_ACTION_SEND) { sendText(); true } else false
+            }
+        }
+        private var pending = false
+        private fun live() = !destroyed && panelContent === this && activePrompt == null && !injectGuard.active()
+
+        fun syncPreview() {
+            preview.text = feed.last?.text
+            preview.visibility = if (feed.last == null) View.GONE else View.VISIBLE
+        }
+
+        init {
+            orientation = VERTICAL
+            filterTouchesWhenObscured = true
+            background = cardBackground()
+            minimumWidth = context.dp(296)
+            val inset = context.dp(12)
+            setPadding(inset, inset, inset, inset)
+            syncPreview()
+            addView(preview)
+            addView(input, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(46)))
+            val row = LinearLayout(context)
+            row.setPadding(0, context.dp(10), 0, 0)
+            fun button(label: Int, primary: Boolean = false, action: () -> Unit) {
+                val view = actionButton(AppStrings.get(context, label), primary, ::live, 0, action)
+                row.addView(view, LayoutParams(0, context.dp(40), 1f).apply {
+                    if (row.childCount > 0) marginStart = context.dp(6)
+                })
+            }
+            button(R.string.mascot_hide) { hide() }
+            button(R.string.mascot_collapse) { collapse() }
+            button(R.string.mascot_submit, true) { sendText() }
+            addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+
+        private fun sendText() {
+            val text = input.text.toString().trim()
+            if (!live() || pending || text.isEmpty()) return
+            if (submit == null) {
+                input.error = AppStrings.get(context, R.string.mascot_send_failed)
+                return
+            }
+            input.error = null
+            pending = true
+            input.isEnabled = false
+            submit(text) { ok ->
+                if (panelContent === this && !destroyed) {
+                    pending = false
+                    if (ok) {
+                        clearPanelContent()
+                        refreshBubble()
+                        syncVisibility()
+                    } else {
+                        input.isEnabled = true
+                        input.error = AppStrings.get(context, R.string.mascot_send_failed)
+                        openIme(input)
+                    }
+                }
+            }
+        }
+    }
+
     private inner class BubbleCardView(notice: MascotNotice) : LinearLayout(context) {
         private val c = palette()
         private val textView = TextView(context).apply {
@@ -1162,7 +1289,7 @@ internal class MascotOverlay(
         private const val K_SIDE = "side"
         private const val K_Y = "y"
         private const val DEFAULT_Y = 0.55f
-        const val AVATAR_WINDOW_DP = 68
+        const val AVATAR_WINDOW_DP = 52
         private const val EDGE_DP = 8
         private const val GAP_DP = 4
         private const val SHADOW_PAD_DP = 6

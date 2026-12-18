@@ -42,7 +42,7 @@ _INTENT_KINDS = (
     "navigate",
     "settings",
 )
-_MASCOT_ACTIONS = ("show", "hide", "say", "live", "ask", "status", "collapse")
+_MASCOT_ACTIONS = ("show", "hide", "live", "ask", "status", "collapse")
 _MASCOT_MOODS = ("idle", "working", "thinking", "waiting", "happy")
 _MASCOT_MAX_CHOICES = 12
 _MASCOT_CHOICE_MAX = 120
@@ -290,12 +290,12 @@ TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
         ["start_date", "end_date"],
     ),
     "mascot": _tool(
-        "本机 Hermes 吉祥物：show 显示/召唤，hide 隐藏，say 说话，live 更新实时文本与进度，"
+        "本机 Hermes 吉祥物：show 显示/召唤，hide 隐藏，正文自动同步，live 更新实时文本与进度，"
         "ask 反问用户并等待选项/输入/多选回答，status 查询，collapse 收起气泡。"
         "无手机操控任务时也可主动召唤；授权与反问优先保持。只能展示本机固定文案与结构，不执行任意命令。",
         {
             "action": {"type": "string", "enum": list(_MASCOT_ACTIONS)},
-            "text": {"type": "string", "maxLength": 2000, "description": "show/say/live 的正文"},
+            "text": {"type": "string", "maxLength": 2000, "description": "show/live 的正文"},
             "mood": {"type": "string", "enum": list(_MASCOT_MOODS)},
             "percent": {"type": "integer", "minimum": 0, "maximum": 100},
             "question": {"type": "string", "maxLength": 500},
@@ -667,7 +667,6 @@ def _mascot(args: dict[str, Any]) -> dict[str, Any]:
     allowed = {
         "show": {"action", "text", "mood"},
         "hide": {"action"},
-        "say": {"action", "text", "mood"},
         "live": {"action", "text", "mood", "percent"},
         "ask": {"action", "question", "choices", "free_form", "multi_select", "timeout_ms"},
         "status": {"action"},
@@ -697,7 +696,7 @@ def _mascot(args: dict[str, Any]) -> dict[str, Any]:
         if args["mood"] not in _MASCOT_MOODS:
             raise _invalid("mood 只能是 idle/working/thinking/waiting/happy")
         result["mood"] = args["mood"]
-    if action in ("show", "say", "live"):
+    if action in ("show", "live"):
         if action != "show" and "text" not in args:
             raise _invalid(f"mascot {action} 需要 text")
         if "text" in args:
@@ -707,10 +706,7 @@ def _mascot(args: dict[str, Any]) -> dict[str, Any]:
             if isinstance(percent, bool) or not isinstance(percent, int) or not 0 <= percent <= 100:
                 raise _invalid("percent 必须是 0–100 的整数")
             result["percent"] = percent
-        if action == "show":
-            return result
-        if action in ("say", "live"):
-            return result
+        return result
     if action == "ask":
         question = bounded_text("question", 500, allow_newline=True)
         result["question"] = question

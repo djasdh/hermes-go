@@ -367,13 +367,9 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
                     "reason" to if (hidden) null else "prompt_active",
                 ) + host.status())
             }
-            is MascotToolRequest.Say -> {
-                val ok = host.say(request.text, MascotNoticeKind.SAY, request.mood)
-                result(mapOf("ok" to ok) + host.status())
-            }
             is MascotToolRequest.Live -> {
                 val text = if (request.percent != null) "${request.text} · ${request.percent}%" else request.text
-                val ok = host.say(text, MascotNoticeKind.LIVE, request.mood)
+                val ok = host.updateLive(text, MascotNoticeKind.LIVE, request.mood)
                 result(mapOf("ok" to ok, "percent" to request.percent) + host.status())
             }
             is MascotToolRequest.Status -> result(status())

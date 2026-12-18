@@ -2,14 +2,18 @@
 <!-- Hermes mascot overlay strings (phone/mascot). English here; Chinese in values-zh/. -->
 <resources>
     <string name="mascot_window_title">Hermes Mascot</string>
-    <string name="mascot_avatar_description">Hermes mascot. Tap to review the last message, drag to move it to an edge</string>
+    <string name="mascot_avatar_description">Hermes mascot. Tap to type a message, long press to hide, drag to move it to an edge</string>
     <string name="mascot_pause">Pause</string>
     <string name="mascot_resume">Resume</string>
     <string name="mascot_stop">Stop</string>
     <string name="mascot_back">Open Hermes</string>
     <string name="mascot_prompt_remaining">%1$d s left</string>
     <string name="mascot_input_hint">Type an answer</string>
+    <string name="mascot_message_hint">Type a message</string>
     <string name="mascot_submit">Send</string>
+    <string name="mascot_send_failed">Not sent. Try again</string>
+    <string name="mascot_hide">Hide</string>
+    <string name="mascot_collapse">Collapse</string>
     <string name="mascot_skip">Later</string>
     <string name="mascot_answer_required">Please choose an option or enter an answer</string>
     <string name="mascot_title_ask">Hermes has a question</string>

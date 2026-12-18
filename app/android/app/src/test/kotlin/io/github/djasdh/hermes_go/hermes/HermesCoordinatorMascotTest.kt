@@ -1,5 +1,6 @@
 package io.github.djasdh.hermes_go.hermes
 
+import io.github.djasdh.hermes_go.phone.mascot.MascotTiming
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -104,6 +105,84 @@ class HermesCoordinatorMascotTest {
         assertEquals("已经完成", reply.text)
         assertEquals("reply", reply.kind)
         assertFalse(streaming.signature == reply.signature)
+    }
+
+    @Test fun composerBindsShownSessionRejectsStaleDraftsAndQueuesWhileActive() {
+        val active = coordinator(mapOf(
+            "busy" to true, "executionGeneration" to 7L,
+            "messages" to listOf(assistant("正在写", pending = true)),
+        ))
+        val activeComposer = active.mascotComposer()!!
+        val queued = activeComposer("  继续  ")!!
+        assertEquals("desktop.request", queued.first)
+        assertEquals(
+            mapOf(
+                "epoch" to epoch,
+                "method" to "prompt.submit",
+                "params" to mapOf(
+                    "session_id" to "sess-1",
+                    "profile" to "default",
+                    "text" to "继续",
+                    "queued" to true,
+                ),
+            ),
+            queued.second,
+        )
+        assertNull(activeComposer("   "))
+        assertNull(activeComposer("x".repeat(MascotTiming.ANSWER_MAX_CHARS + 1)))
+        assertNull(activeComposer("bad\u0000text"))
+
+        // 完成后同一会话仍显示：发送普通 prompt.submit，不带 queued。
+        val idle = coordinator(mapOf(
+            "busy" to true, "executionGeneration" to 7L,
+            "messages" to listOf(assistant("写完了")),
+        ))
+        update(idle, 2L, mapOf(
+            "busy" to false, "executionGeneration" to 7L,
+            "messages" to listOf(assistant("写完了")),
+        ))
+        val idleCall = idle.mascotComposer()!!("新问题")!!
+        assertEquals(
+            mapOf("session_id" to "sess-1", "profile" to "default", "text" to "新问题"),
+            idleCall.second["params"],
+        )
+
+        // 回合切换后旧草稿失效。
+        val staleTurn = active.mascotComposer()!!
+        update(active, 2L, mapOf(
+            "busy" to true, "executionGeneration" to 8L,
+            "messages" to listOf(assistant("下一轮", pending = true)),
+        ))
+        assertNull(staleTurn("旧草稿"))
+        assertNotNull(active.mascotComposer()!!("下一轮"))
+
+        // 会话切换后旧草稿失效。
+        val staleSession = active.mascotComposer()!!
+        update(active, 1L, mapOf(
+            "busy" to true, "executionGeneration" to 1L,
+            "messages" to listOf(assistant("另一个会话", pending = true)),
+        ), session = "sess-2")
+        assertNull(staleSession("旧会话"))
+
+        // 连接切换后旧草稿失效。
+        val staleConnection = active.mascotComposer()!!
+        assertTrue(active.bindConnectionEpoch("44444444-4444-4444-8444-444444444444"))
+        assertNull(staleConnection("旧连接"))
+
+        // 待处理授权/反问时拒绝发送。
+        val prompted = coordinator(mapOf(
+            "busy" to true, "executionGeneration" to 7L,
+            "prompts" to listOf(mapOf(
+                "kind" to "approval", "approvalKind" to "command", "prompt_id" to "p-approval",
+                "execution_generation" to 7L, "session_id" to "sess-1",
+                "choices" to listOf("once", "deny"), "needsReview" to false,
+                "freeForm" to false, "multiSelect" to false, "questions" to emptyList<Any?>(),
+            )),
+        ))
+        assertNull(prompted.mascotComposer()!!("待回答时不能发送"))
+
+        // 没有显示会话时没有可发送目标。
+        assertNull(coordinator(emptyMap()).mascotComposer())
     }
 
     @Test fun approvalPromptOnlyExposesActionsFromExistingValidationAndRejectsStaleAnswers() {

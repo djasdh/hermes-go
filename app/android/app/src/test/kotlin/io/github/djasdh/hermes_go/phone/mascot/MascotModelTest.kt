@@ -48,9 +48,9 @@ class MascotModelTest {
 
     @Test fun blankTextNeverReplacesCurrentNoticeAndCollapseKeepsLast() {
         val feed = MascotFeedState()
-        assertFalse(feed.update("  \u0000\n ", MascotNoticeKind.SAY, now = 0))
+        assertFalse(feed.update("  \u0000\n ", MascotNoticeKind.REPLY, now = 0))
         assertNull(feed.shown)
-        assertTrue(feed.update("保留", MascotNoticeKind.SAY, now = 10))
+        assertTrue(feed.update("保留", MascotNoticeKind.REPLY, now = 10))
         assertFalse(feed.update("", MascotNoticeKind.TOOL, now = 20))
         assertEquals("保留", feed.shown?.text)
         assertTrue(feed.clearShown())
@@ -70,14 +70,16 @@ class MascotModelTest {
     }
 
     @Test fun toolRequestsAreStrictPerAction() {
+        assertFalse("say" in MascotToolAction.entries.map { it.wire })
+        assertFalse("say" in MascotNoticeKind.entries.map { it.wire })
         assertEquals(MascotToolRequest.Show(null, null), MascotToolCodec.parse(mapOf("action" to "show")))
         assertEquals(
             MascotToolRequest.Show(MascotMood.HAPPY, "你好"),
             MascotToolCodec.parse(mapOf("action" to "show", "mood" to "happy", "text" to " 你好 ")),
         )
         assertEquals(
-            MascotToolRequest.Say(MascotMood.WORKING, "正在处理"),
-            MascotToolCodec.parse(mapOf("action" to "say", "mood" to "working", "text" to "正在处理")),
+            MascotToolRequest.Show(MascotMood.WORKING, "正在处理"),
+            MascotToolCodec.parse(mapOf("action" to "show", "mood" to "working", "text" to "正在处理")),
         )
         assertEquals(
             MascotToolRequest.Live(MascotMood.WORKING, "执行工具", 42),

@@ -203,14 +203,15 @@ class PhoneValidationTests(unittest.TestCase):
             phone.validate("diagnostics", {"section": "appErrors"})
 
     def test_mascot_schema_and_semantics(self) -> None:
+        self.assertNotIn("say", phone.TOOLS["mascot"][1]["properties"]["action"]["enum"])
         self.assertEqual(phone.validate("mascot", {"action": "show"}), {"action": "show"})
         self.assertEqual(
             phone.validate("mascot", {"action": "show", "mood": "happy", "text": " 你好 "}),
             {"action": "show", "mood": "happy", "text": "你好"},
         )
         self.assertEqual(
-            phone.validate("mascot", {"action": "say", "text": "第一行\n第二行", "mood": "working"}),
-            {"action": "say", "text": "第一行\n第二行", "mood": "working"},
+            phone.validate("mascot", {"action": "show", "text": "第一行\n第二行", "mood": "working"}),
+            {"action": "show", "text": "第一行\n第二行", "mood": "working"},
         )
         self.assertEqual(
             phone.validate("mascot", {"action": "live", "text": "执行工具", "percent": 42}),

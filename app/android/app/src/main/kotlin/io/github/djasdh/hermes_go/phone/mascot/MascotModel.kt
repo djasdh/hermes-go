@@ -6,7 +6,7 @@ import io.github.djasdh.hermes_go.phone.Json
  * 吉祥物的纯 Kotlin 模型：气泡生命周期、工具参数校验、授权/反问的结构与答案规范化。
  *
  * 不依赖 Android，便于在 JVM 单测里验证「新内容覆盖旧内容、最后更新 5 秒后消失、
- * 点击回看、授权/反问保持到处理或失效、选项/输入/多选校验」这些规则。
+ * 输入框预览最近内容、授权/反问保持到处理或失效、选项/输入/多选校验」这些规则。
  * 真实的窗口、触摸、键盘与回执仍由 [MascotOverlay] 与各宿主负责。
  */
 internal object MascotTiming {
@@ -25,7 +25,6 @@ internal object MascotTiming {
 }
 
 internal enum class MascotNoticeKind(val wire: String) {
-    SAY("say"),
     LIVE("live"),
     REPLY("reply"),
     TOOL("tool"),
@@ -86,14 +85,14 @@ internal data class MascotNotice(
 }
 
 /**
- * 气泡状态机。新内容总是覆盖当前内容并重新计时；到期只隐藏气泡，保留 [last] 供点击回看；
+ * 气泡状态机。新内容总是覆盖当前内容并重新计时；到期只隐藏气泡，保留 [last] 供输入框预览；
  * [recall] 重新展示最后一条内容，同样在 5 秒后消失。授权/反问是否覆盖气泡由宿主决定。
  */
 internal class MascotFeedState(private val ttlMs: Long = MascotTiming.BUBBLE_TTL_MS) {
     var revision = 0L
         private set
 
-    /** 最近一条内容；气泡隐藏后仍保留，供点吉祥物回看。 */
+    /** 最近一条内容；气泡隐藏后仍保留，供输入框预览或回看。 */
     var last: MascotNotice? = null
         private set
 
@@ -126,7 +125,7 @@ internal class MascotFeedState(private val ttlMs: Long = MascotTiming.BUBBLE_TTL
         return true
     }
 
-    /** 点击吉祥物回看最近一条内容；重新计时 5 秒。 */
+    /** 重新展示最近一条内容并重新计时 5 秒；供宿主按需回看。 */
     fun recall(now: Long): Boolean {
         val notice = last ?: return false
         shown = notice
@@ -199,7 +198,6 @@ internal class MascotArgumentException(message: String) : IllegalArgumentExcepti
 internal enum class MascotToolAction(val wire: String) {
     SHOW("show"),
     HIDE("hide"),
-    SAY("say"),
     LIVE("live"),
     ASK("ask"),
     STATUS("status"),
@@ -280,7 +278,6 @@ internal data class MascotAskSpec(
 internal sealed interface MascotToolRequest {
     data class Show(val mood: MascotMood?, val text: String?) : MascotToolRequest
     data object Hide : MascotToolRequest
-    data class Say(val mood: MascotMood?, val text: String) : MascotToolRequest
     data class Live(val mood: MascotMood?, val text: String, val percent: Int?) : MascotToolRequest
     data class Ask(val spec: MascotAskSpec) : MascotToolRequest
     data object Status : MascotToolRequest
@@ -295,7 +292,6 @@ internal object MascotToolCodec {
     private val allowed = mapOf(
         MascotToolAction.SHOW to setOf("action", "mood", "text"),
         MascotToolAction.HIDE to setOf("action"),
-        MascotToolAction.SAY to setOf("action", "mood", "text"),
         MascotToolAction.LIVE to setOf("action", "mood", "text", "percent"),
         MascotToolAction.ASK to setOf("action", "question", "choices", "free_form", "multi_select", "timeout_ms"),
         MascotToolAction.STATUS to setOf("action"),
@@ -304,7 +300,7 @@ internal object MascotToolCodec {
 
     fun parse(args: Map<String, Any?>): MascotToolRequest {
         val action = MascotToolAction.of(args["action"])
-            ?: throw MascotArgumentException("mascot 需要 action：show / hide / say / live / ask / status / collapse")
+            ?: throw MascotArgumentException("mascot 需要 action：show / hide / live / ask / status / collapse")
         val extra = args.keys.filter { it !in allowed.getValue(action) }
         if (extra.isNotEmpty()) {
             throw MascotArgumentException("${action.wire} 不接受字段：${extra.sorted().joinToString("、")}")
@@ -326,7 +322,6 @@ internal object MascotToolCodec {
                 MascotToolRequest.Show(mood(), showText)
             }
             MascotToolAction.HIDE -> MascotToolRequest.Hide
-            MascotToolAction.SAY -> MascotToolRequest.Say(mood(), requiredText())
             MascotToolAction.LIVE -> {
                 val rawPercent = args["percent"]
                 val percent = if (rawPercent == null) null else {

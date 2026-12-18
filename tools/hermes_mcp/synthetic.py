@@ -1695,12 +1695,11 @@ class Synthetic:
     def _tool_mascot(self, args: dict[str, Any]) -> ToolResult:
         """合成吉祥物：只验证动作与字段，不触及真实悬浮层。"""
         action = args.get("action")
-        if action not in ("show", "hide", "say", "live", "ask", "status", "collapse"):
+        if action not in ("show", "hide", "live", "ask", "status", "collapse"):
             _invalid("mascot 需要有效 action")
         fields = {
             "show": {"action", "mood", "text"},
             "hide": {"action"},
-            "say": {"action", "mood", "text"},
             "live": {"action", "mood", "text", "percent"},
             "ask": {"action", "question", "choices", "free_form", "multi_select", "timeout_ms"},
             "status": {"action"},
@@ -1709,7 +1708,7 @@ class Synthetic:
         _fields(args, fields, ("action",) if action != "ask" else ("action", "question"))
         if action == "ask":
             return {"ok": True, "answered": False, "reason": "unavailable"}, None
-        if action in ("say", "live") and not isinstance(args.get("text"), str):
+        if action == "live" and not isinstance(args.get("text"), str):
             _invalid("mascot 需要 text")
         ok = action not in ("hide",)
         return {"ok": True, "visible": ok, "action": action}, None

@@ -46,7 +46,7 @@ ARM64 打包首次下载 [Release 依赖缓存](runtime/hermes/dependencies.lock
 
 - `app/lib/phone/` 定义任务状态和原生通道契约，`app/lib/ui/phone/` 负责设置和权限入口。`hermes/phone` 发送请求，`hermes/phone/events` 推送状态。状态版本号避免旧查询覆盖新任务，停止操作绑定具体任务 ID。
 - `app/android/app/src/main/` 实现 Android 宿主、无障碍服务、本地文字识别、后台操控与用户授权。详见[手机操控基础设施](docs/design/phone-control.md)。
-- `app/android/app/src/main/.../phone/mascot/` 提供 Hermes 品牌吉祥物悬浮组件（`phone_mascot` 工具：显示/隐藏、说话/Live、反问、状态、收起）；仅主屏操控自动出现，接入当前会话回复/流式/工具进度与授权/反问，详见[吉祥物悬浮组件](docs/design/mascot-overlay.md)。
+- `app/android/app/src/main/.../phone/mascot/` 提供 Hermes 品牌吉祥物悬浮组件（`phone_mascot` 工具：显示/隐藏、正文自动同步/Live、反问、状态、收起；点按输入、长按隐藏、跟随当前应用主题）；仅主屏操控自动出现，接入当前会话回复/流式/工具进度与授权/反问，详见[吉祥物悬浮组件](docs/design/mascot-overlay.md)。
 - `app/test/phone/` 用原生通道替身测试授权、错误降级和状态时序。`app/android/app/src/test/` 覆盖原生逻辑。真实服务连接、读屏以及后台显示需在设备上验证。
 - `tooling/` 管理环境、版本号、打包、调试和手机测量数据。`app/tool/` 管理 Flutter 工程内的生成和测试工具。
 

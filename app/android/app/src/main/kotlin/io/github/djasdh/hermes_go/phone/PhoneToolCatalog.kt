@@ -91,11 +91,11 @@ object PhoneToolCatalog {
         Tool(
             MASCOT,
             // l10n:keep agent tool catalog
-            "本机 Hermes 吉祥物：show 显示/召唤，hide 隐藏，say 说话，live 更新实时文本与进度，ask 反问用户并等待选项/输入/多选回答，status 查询，collapse 收起气泡。无手机操控任务时也可主动召唤；授权与反问优先保持。不执行任意命令。",
+            "本机 Hermes 吉祥物：show 显示/召唤，hide 隐藏，正文自动同步，live 更新实时文本与进度，ask 反问用户并等待选项/输入/多选回答，status 查询，collapse 收起气泡。无手机操控任务时也可主动召唤；授权与反问优先保持。不执行任意命令。",
             linkedMapOf(
                 // l10n:keep agent tool catalog
-                "action" to enum(listOf("show", "hide", "say", "live", "ask", "status", "collapse"), "动作"),
-                "text" to str("show/say/live 的正文，最多 2000 字"),
+                "action" to enum(listOf("show", "hide", "live", "ask", "status", "collapse"), "动作"),
+                "text" to str("show/live 的正文，最多 2000 字"),
                 "mood" to enum(listOf("idle", "working", "thinking", "waiting", "happy"), "可选表情状态"),
                 "percent" to int("live 的工具进度，0–100"),
                 "question" to str("ask 的问题，最多 500 字"),

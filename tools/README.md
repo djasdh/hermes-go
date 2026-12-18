@@ -48,7 +48,7 @@ mcp_servers:
 | --- | --- |
 | 应用和系统 | `apps`、`open`、`intent`、`calendar_list`、`notify`、`clipboard`、`android_shell`、`diagnostics` |
 | 屏幕与操作 | `screen`、`tap`、`tap_xy`、`type`、`scroll`、`key`、`collect`、`run`、`handoff` |
-| 吉祥物 | `mascot`（显示/隐藏、说话/Live、反问、状态、收起；无手机操控任务时也可主动召唤） |
+| 吉祥物 | `mascot`（显示/隐藏、正文自动同步/Live、反问、状态、收起；无手机操控任务时也可主动召唤） |
 | 手机助理 | `photos_recent`、`photo_view`、`notify_user`、`recent_notices`、`map_open`、`reminder`、`public_lookup` |
 | 媒体任务 | `get_media_result`、`resume_media` |
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -34,6 +35,36 @@ class _HermesAppState extends ConsumerState<HermesApp> with WidgetsBindingObserv
   ThemeData? _dark;
   Locale? _shown;
   final _layers = GlobalKey(debugLabel: 'app layers');
+  ColorScheme? _overlayScheme;
+
+  Future<void> _syncOverlay(ColorScheme c) async {
+    if (_overlayScheme == c) return;
+    _overlayScheme = c;
+    final dark = c.brightness == Brightness.dark;
+    try {
+      await const OptionalMethodChannel('hermes/dynamic_color').invokeMethod<void>('overlay', {
+        'dark': dark,
+        'surface': (dark ? c.surfaceContainerHigh : c.surfaceContainerLowest).toARGB32(),
+        'surfaceAlt': (dark ? c.surfaceContainer : c.surfaceContainerLow).toARGB32(),
+        'field': c.surfaceContainerHighest.toARGB32(),
+        'tonal': c.surfaceContainerHigh.toARGB32(),
+        'ink': c.onSurface.toARGB32(),
+        'muted': c.onSurfaceVariant.toARGB32(),
+        'faint': c.onSurfaceVariant.toARGB32(),
+        'line': c.outlineVariant.toARGB32(),
+        'outline': c.outline.toARGB32(),
+        'accent': c.primary.toARGB32(),
+        'onAccent': c.onPrimary.toARGB32(),
+        'soft': c.primaryContainer.toARGB32(),
+        'onSoft': c.onPrimaryContainer.toARGB32(),
+        'danger': c.error.toARGB32(),
+        'dangerSoft': c.errorContainer.toARGB32(),
+        'onDangerSoft': c.onErrorContainer.toARGB32(),
+      });
+    } on PlatformException {
+      _overlayScheme = null;
+    }
+  }
 
   @override
   void initState() {
@@ -143,6 +174,12 @@ class _HermesAppState extends ConsumerState<HermesApp> with WidgetsBindingObserv
     final fluid = performance.fluidMotion && !reduced;
     FrameClock.instance.enabled = fluid;
     _themesFor(ref.watch(accentProvider), locale.languageCode == 'en', performance.blur, reduced, fluid);
+    final dark = switch (interfaceSettings.themeMode) {
+      InterfaceThemeMode.system => WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark,
+      InterfaceThemeMode.light => false,
+      InterfaceThemeMode.dark => true,
+    };
+    unawaited(_syncOverlay((dark ? _dark : _light)!.colorScheme));
     return MaterialApp(
       title: 'Hermes Go',
       debugShowCheckedModeBanner: false,

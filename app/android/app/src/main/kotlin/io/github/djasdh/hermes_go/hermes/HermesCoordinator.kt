@@ -80,6 +80,31 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
     val phoneView: PhoneView? get() = shown?.takeIf { it.state.active }?.let { phones.forSession(it.id) }
     val connectionEpoch: String? get() = currentEpoch
 
+    /** 输入框打开时绑定目标；会话、连接或回合发生切换时拒绝旧草稿。 */
+    fun mascotComposer(): ((String) -> BridgeCall?)? {
+        val target = shown ?: return null
+        val epoch = currentEpoch ?: return null
+        val token = target.turn
+        return { raw ->
+            val text = raw.trim()
+            if (shown !== target || target.turn !== token || currentEpoch != epoch || prompt != null ||
+                text.isEmpty() || text.length > MascotTiming.ANSWER_MAX_CHARS || text.indexOf('\u0000') >= 0) {
+                null
+            } else {
+                "desktop.request" to mapOf(
+                    "epoch" to epoch, "method" to "prompt.submit",
+                    "params" to buildMap<String, Any?> {
+                        put("session_id", target.id)
+                        put("profile", target.profile)
+                        put("text", text)
+                        // 当前回合仍在运行时走排队提交，与对话页 queueMessage 协议一致。
+                        if (target.state.active) put("queued", true)
+                    },
+                )
+            }
+        }
+    }
+
     /**
      * 当前显示会话的实时气泡内容：流式文本优先于工具进度，最后是最近一句回复。
      * 仅返回展示文本与稳定签名；签名相同不刷新 5 秒计时。

@@ -412,6 +412,15 @@ internal class HermesNotifications(
         send(ticket.prompt, command) {}
     }
 
+    fun mascotComposer(): ((String, (Boolean) -> Unit) -> Unit)? {
+        val compose = state.mascotComposer() ?: return null
+        return { text, done ->
+            val command = compose(text)
+            if (active !== this || offline || command == null) done(false)
+            else send(null, command, done)
+        }
+    }
+
     private fun send(p: HermesInteraction?, command: BridgeCall, done: (Boolean) -> Unit) {
         if (p != null && !inFlight.add(p)) return done(false)
         call(command.first, command.second) { outcome ->
