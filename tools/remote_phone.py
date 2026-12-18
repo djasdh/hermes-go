@@ -1,6 +1,7 @@
 """远端 Hermes 插件：只经当前会话请求手机端执行。"""
 
 from contextvars import ContextVar
+import copy
 import json
 import re
 import secrets
@@ -22,8 +23,35 @@ def enabled():
     return 'phone' not in known or 'phone' in selected
 
 
+def _validate_sdk(raw):
+    if not isinstance(raw, dict) or set(raw) != {'version', 'groups'}:
+        raise ValueError('手机工具 sdk 元数据无效')
+    if isinstance(raw['version'], bool) or raw['version'] != 1:
+        raise ValueError('手机工具 sdk 元数据版本不支持')
+    groups = raw['groups']
+    if not isinstance(groups, dict) or len(groups) > 256:
+        raise ValueError('手机工具 sdk 分组无效')
+    result = {}
+    for name, item in groups.items():
+        if (not isinstance(name, str) or not re.fullmatch(r'phone_[a-z][a-z0-9_]{0,57}', name)
+                or name == 'phone_diagnostics'):
+            raise ValueError('手机工具 sdk 分组名称无效')
+        if not isinstance(item, dict) or set(item) != {'namespace', 'actions'}:
+            raise ValueError('手机工具 sdk 分组字段无效')
+        namespace = item['namespace']
+        if (not isinstance(namespace, str)
+                or not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', namespace)):
+            raise ValueError('手机工具 sdk 命名空间无效')
+        actions = item['actions']
+        if not isinstance(actions, (dict, list)) or len(actions) > 256:
+            raise ValueError('手机工具 sdk 动作列表无效')
+        result[name] = {'namespace': namespace, 'actions': copy.deepcopy(actions)}
+    return result
+
+
 def register(ctx):
     registrations = {}
+    sdk_groups = {}
     lock = RLock()
     caller = ContextVar('phone_caller', default=None)
 
@@ -77,10 +105,24 @@ def register(ctx):
             if name not in registrations:
                 install(schema)
 
+    def schema_metadata():
+        with lock:
+            return {
+                name: copy.deepcopy(item)
+                for name, item in sdk_groups.items()
+                if name in registrations
+            }
+
     def sync(params, **kwargs):
         tools = params.get('tools')
         if not isinstance(tools, list) or len(tools) > 256 or len(json.dumps(tools, ensure_ascii=False).encode()) > 524288:
             raise ValueError('手机工具清单无效')
+        if isinstance(params, dict) and 'sdk' in params:
+            next_sdk = _validate_sdk(params['sdk'])
+        else:
+            next_sdk = {}
+        if len(json.dumps(next_sdk, ensure_ascii=False).encode()) > 524288:
+            raise ValueError('手机工具元数据过大')
         desired = {}
         for schema in tools:
             if not isinstance(schema, dict) or set(schema) != {'name', 'description', 'parameters'}:
@@ -95,10 +137,15 @@ def register(ctx):
             desired[name] = schema
         with lock:
             previous = {key: entry[0] for key, entry in registrations.items()}
+            previous_sdk = copy.deepcopy(sdk_groups)
             try:
                 replace(desired)
+                sdk_groups.clear()
+                sdk_groups.update(next_sdk)
             except Exception:
                 replace(previous)
+                sdk_groups.clear()
+                sdk_groups.update(previous_sdk)
                 raise
         return {'count': len(desired)}
 
@@ -111,4 +158,4 @@ def register(ctx):
             with lock:
                 return {name: item[2] for name, item in registrations.items()}
 
-        register_code(ctx, handlers, enabled)
+        register_code(ctx, handlers, enabled, metadata_provider=schema_metadata)

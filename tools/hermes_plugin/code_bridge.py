@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+import copy
 from functools import wraps
 import json
 from pathlib import Path
@@ -9,9 +10,9 @@ from threading import RLock
 
 
 @contextmanager
-def phone_scope(host, registry, entries, fallback=None):
+def phone_scope(host, registry, entries, fallback=None, metadata_provider=None):
     scope = host._hermes_phone_scope
-    token = scope.set((registry, entries, fallback))
+    token = scope.set((registry, entries, fallback, metadata_provider))
     try:
         yield
     finally:
@@ -22,12 +23,84 @@ def _granted(host, names):
     active = host._hermes_phone_scope.get()
     if not active or not names:
         return {}
-    registry, entries, fallback = active
+    registry, entries, fallback = active[:3]
     if names is fallback:
         return {}
     return {name: entry for name, entry in entries.items()
             if name in names and entry.toolset == 'phone' and name != 'phone_diagnostics'
             and name.startswith('phone_') and registry.get_entry(name) is entry}
+
+
+def _metadata_groups(metadata_provider):
+    """调用元数据提供器并只保留结构安全的 namespace/actions；失败不影响授权。"""
+    if not callable(metadata_provider):
+        return {}
+    try:
+        raw = metadata_provider()
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    if raw.get('version') == 1 and isinstance(raw.get('groups'), dict):
+        raw = raw['groups']
+    groups = {}
+    for name, item in raw.items():
+        if not isinstance(name, str) or not isinstance(item, dict):
+            continue
+        namespace = item.get('namespace')
+        actions = item.get('actions')
+        if not isinstance(namespace, str) or not namespace.strip():
+            continue
+        if not isinstance(actions, (dict, list, tuple)):
+            continue
+        try:
+            groups[name] = {
+                'namespace': namespace,
+                'actions': copy.deepcopy(actions),
+            }
+        except Exception:
+            continue
+    return groups
+
+
+def _schemas_for_entries(entries, metadata):
+    """为沙箱复制 schema 并附加每个工具的 sdk 元数据，绝不回写注册表。"""
+    schemas = []
+    for registered_name, entry in entries.items():
+        schema = getattr(entry, 'schema', None)
+        if not isinstance(schema, dict):
+            continue
+        decorated = copy.deepcopy(schema)
+        meta = metadata.get(registered_name)
+        if meta is None and isinstance(decorated.get('name'), str):
+            meta = metadata.get(decorated['name'])
+        if meta is not None:
+            decorated['sdk'] = {
+                'namespace': meta['namespace'],
+                'actions': copy.deepcopy(meta['actions']),
+            }
+        schemas.append(decorated)
+    return schemas
+
+
+def _schema_signature(entries, metadata_provider):
+    metadata = _metadata_groups(metadata_provider)
+    schemas = _schemas_for_entries(entries, metadata)
+    ordered = sorted(schemas, key=lambda item: str(item.get('name', '')))
+    return json.dumps(
+        ordered,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(',', ':'),
+        default=str,
+    )
+
+
+def _active_metadata_provider(host):
+    active = host._hermes_phone_scope.get()
+    if not active or len(active) < 4:
+        return None
+    return active[3]
 
 
 def install_adapter(host):
@@ -61,7 +134,8 @@ def _install_once(host):
                 raise RuntimeError('无法确认 Hermes RPC 重发策略，请检查执行环境版本')
             source = source.replace(retry, retry.replace('2 if ', '2 if not tool_name.startswith("phone_") and '))
         sdk = Path(__file__).with_name('phone_sdk.py').read_text(encoding='utf-8')
-        schemas = [entry.schema for entry in entries.values()]
+        metadata = _metadata_groups(_active_metadata_provider(host))
+        schemas = _schemas_for_entries(entries, metadata)
         # 模型和手机提供的描述只作为 JSON 数据，不拼接成可执行源码。
         return source + f'''
 import sys as _sys, types as _types
@@ -76,8 +150,19 @@ _phone_module.phone = _phone_module.Phone(json.loads({json.dumps(schemas, ensure
     host._sandbox_tools_for = sandbox_tools
 
 
-def register_code(ctx, handlers, enabled=lambda: True):
+def register_code(ctx, handlers, enabled=lambda: True, metadata_provider=None, **options):
     """只把本插件拥有且当前会话可调用的工具交给官方内核。"""
+    for alias in ('schema_metadata_provider', 'schema_metadata', 'schema_provider'):
+        if alias in options:
+            if metadata_provider is not None:
+                raise TypeError('metadata_provider 重复指定')
+            metadata_provider = options.pop(alias)
+    if options:
+        unexpected = next(iter(options))
+        raise TypeError(f'register_code() got an unexpected keyword argument {unexpected!r}')
+    signatures = {}
+    signature_lock = RLock()
+
     def middleware(tool_name, args, next_call, session_id='', **kwargs):
         if tool_name != 'execute_code' and not tool_name.startswith('phone_'):
             return next_call(args)
@@ -106,8 +191,19 @@ def register_code(ctx, handlers, enabled=lambda: True):
         # 加载本次内核生成的 RPC 模块。无授权时该模块不会创建 hermes_phone。
         if 'hermes_phone' in code:
             code = _bootstrap(code)
-        with phone_scope(host, registry, entries, schemas._last_resolved_tool_names):
-            return next_call({**args, 'code': code})
+        signature = _schema_signature(entries, metadata_provider)
+        with signature_lock:
+            previous = signatures.get(session_id)
+            refresh = previous is not None and previous != signature
+        updated_args = {**args, 'code': code}
+        if refresh:
+            # 同一会话内 phone schema/sdk 元数据变化后不能复用旧内核。
+            updated_args['reset'] = True
+        with phone_scope(host, registry, entries, schemas._last_resolved_tool_names, metadata_provider):
+            result = next_call(updated_args)
+        with signature_lock:
+            signatures[session_id] = signature
+        return result
 
     ctx.register_middleware('tool_execution', middleware)
     ctx.register_system_prompt_section('hermes-phone-python',

@@ -15,13 +15,27 @@ def _plugin():
 
 
 def _catalog(plugin):
-    return {
+    payload = {
         'tools': [
             plugin.hermes_schema(name, description, parameters)
             for _raw, name, description, parameters in plugin.iter_phone_tools()
         ],
         'platforms': list(plugin.DEFAULT_PLATFORMS),
     }
+    getter = getattr(plugin, 'sdk_catalog', None)
+    if callable(getter):
+        try:
+            sdk = getter()
+        except Exception:
+            sdk = None
+        if (
+            isinstance(sdk, dict)
+            and sdk.get('version') == 1
+            and isinstance(sdk.get('groups'), dict)
+            and sdk['groups']
+        ):
+            payload['sdk'] = sdk
+    return payload
 
 
 def main():

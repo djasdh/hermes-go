@@ -71,6 +71,9 @@ function positiveOption(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
 }
 
+const PHONE_TOOL_NAME = /^phone_[a-z][a-z0-9_]{0,57}$/
+const SDK_NAMESPACE = /^[a-z][a-z0-9_]{0,63}$/
+
 function validateCatalog(value: unknown): Record<string, unknown> {
   if (!isRecord(value) || !Array.isArray(value.tools)) {
     throw new Error('手机工具清单无效')
@@ -85,7 +88,33 @@ function validateCatalog(value: unknown): Record<string, unknown> {
       throw new Error('手机工具清单无效')
     }
   }
+  if (value.sdk !== undefined) validateSdk(value.sdk)
   return value
+}
+
+function validateSdk(sdk: unknown): void {
+  if (!isRecord(sdk) || Object.keys(sdk).some(key => key !== 'version' && key !== 'groups') ||
+      sdk.version !== 1 || !isRecord(sdk.groups)) {
+    throw new Error('手机工具 sdk 元数据无效')
+  }
+  const entries = Object.entries(sdk.groups)
+  if (entries.length > 256) throw new Error('手机工具 sdk 分组无效')
+  for (const [name, rawGroup] of entries) {
+    if (!PHONE_TOOL_NAME.test(name) || name === 'phone_diagnostics' || !isRecord(rawGroup) ||
+        Object.keys(rawGroup).some(key => key !== 'namespace' && key !== 'actions')) {
+      throw new Error('手机工具 sdk 分组字段无效')
+    }
+    const { namespace, actions } = rawGroup
+    if (typeof namespace !== 'string' || !SDK_NAMESPACE.test(namespace)) {
+      throw new Error('手机工具 sdk 命名空间无效')
+    }
+    if (!isRecord(actions) && !Array.isArray(actions)) {
+      throw new Error('手机工具 sdk 动作列表无效')
+    }
+    if (Array.isArray(actions) ? actions.length > 256 : Object.keys(actions).length > 256) {
+      throw new Error('手机工具 sdk 动作列表无效')
+    }
+  }
 }
 
 export class RemotePhone {

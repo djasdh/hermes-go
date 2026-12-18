@@ -16,6 +16,7 @@ from .phone_tools import (
     hermes_schema,
     iter_phone_tools,
     make_handler,
+    schema_metadata,
 )
 
 __all__ = ["register", "render_manifest"]
@@ -75,4 +76,4 @@ def register(ctx: Any, *, lifecycle: Any = None) -> None:
         )
     if hasattr(ctx, 'register_system_prompt_section'):
         from .code_bridge import register_code
-        register_code(ctx, lambda: handlers)
+        register_code(ctx, lambda: handlers, metadata_provider=schema_metadata)

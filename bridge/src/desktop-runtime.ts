@@ -50,9 +50,10 @@ export class DesktopRuntime {
 
   private async registerPhone(client: GatewayClient, epoch: string) {
     try {
-      const { tools } = await new RemotePhone().catalog()
+      const { tools, sdk } = await new RemotePhone().catalog()
       if (epoch !== this.epoch) return
-      const reply = await client.request<Fields>('plugin.hermes-phone.catalog', { tools }, 5000)
+      const catalog = sdk === undefined ? { tools } : { tools, sdk }
+      const reply = await client.request<Fields>('plugin.hermes-phone.catalog', catalog, 5000)
       if (!Array.isArray(tools) || reply.count !== tools.length) throw new Error('手机清单未完整注册')
     } catch {
       // 未安装插件的服务器仍应支持普通聊天。
