@@ -14,6 +14,7 @@ import { DesktopTranscript } from './desktop-transcript.ts'
 import { applyStream, createClientSessionState, inheritStream, releaseStream } from './message-stream.ts'
 import type { GatewayClient } from './official.ts'
 import { BridgeError, isRecord } from './protocol.ts'
+import { RemotePhone } from './remote-phone.ts'
 
 type Fields = Record<string, unknown>
 type Emit = (event: string, data: Fields) => void
@@ -44,7 +45,23 @@ export class DesktopRuntime {
     private readonly respond: (params: Fields) => Promise<unknown>, private readonly trace?: (event: Fields) => void,
     private readonly liveSettings = new LiveSettingsStore(directory)) {}
 
+  private direct = false
+  private phoneReady = Promise.resolve()
+
+  private async registerPhone(client: GatewayClient, epoch: string) {
+    try {
+      const { tools } = await new RemotePhone().catalog()
+      if (epoch !== this.epoch) return
+      const reply = await client.request<Fields>('plugin.hermes-phone.catalog', { tools }, 5000)
+      if (!Array.isArray(tools) || reply.count !== tools.length) throw new Error('手机清单未完整注册')
+    } catch {
+      // 未安装插件的服务器仍应支持普通聊天。
+      if (epoch === this.epoch) this.emit('desktop.notice', { epoch, type: 'phone.catalog.unavailable' })
+    }
+  }
+
   attach(client: GatewayClient, grant: DesktopHistoryOptions) {
+    this.direct = grant.mode === 'direct'
     const url = new URL(grant.url)
     const backend = JSON.stringify([grant.mode, grant.mode === 'direct' ? url.origin + url.pathname : '', grant.profileId])
     if (this.backend && this.backend !== backend) throw new BridgeError('PROFILE_CHANGED', '恢复目标与原后端不一致')
@@ -119,7 +136,10 @@ export class DesktopRuntime {
       if (params.omit_messages === false || state.peek(canonicalProfile(params.profile), sessionId(params))) return null
       return { ...await history.messages({ session_id: params.session_id, profile: params.profile }) }
     })
-    void this.leases.reconnect().catch(() => this.recoveryFailed(epoch))
+    this.phoneReady = this.direct ? this.registerPhone(client, epoch) : Promise.resolve()
+    void this.phoneReady.then(() => {
+      if (epoch === this.epoch) return this.leases.reconnect()
+    }).catch(() => this.recoveryFailed(epoch))
     return epoch
   }
 
@@ -134,6 +154,11 @@ export class DesktopRuntime {
       .catch(() => this.recoveryFailed(epoch, profile, id))
   }
 
+  holdsSession(params: Fields): boolean {
+    const profile = this.core?.routeProfile(params)
+    return profile !== undefined && typeof params.session_id === 'string' && this.leases.has(profile, params.session_id)
+  }
+
   server(request: DesktopServerRequest) {
     const profile = this.core?.routeProfile(request.params)
     if (profile !== undefined) this.interactions?.server(profile, request)
@@ -142,6 +167,9 @@ export class DesktopRuntime {
   event(event: Fields) { this.core?.event(event) }
 
   private async internal(method: string, params: Fields) {
+    const epoch = this.epoch
+    if (method === 'session.resume') await this.phoneReady
+    if (epoch !== this.epoch) throw new BridgeError('STALE_CONNECTION', '连接已切换')
     if (!this.core) throw new BridgeError('NOT_CONNECTED', '连接不可用')
     const release: Array<() => void> = []
     if (method === 'session.resume') this.state?.beginResume(canonicalProfile(params.profile), sessionId(params))
@@ -266,6 +294,11 @@ export class DesktopRuntime {
     if (!core || !state) throw new BridgeError('NOT_CONNECTED', 'Desktop 连接未就绪')
     if (envelope.epoch !== undefined && envelope.epoch !== this.epoch) throw new BridgeError('STALE_CONNECTION', '连接已切换')
     const consumer = this.consumer(envelope.consumer)
+    if (this.direct && ['session.create', 'session.activate', 'session.resume', 'prompt.submit',
+      'tools.list', 'tools.show', 'tools.configure'].includes(method)) {
+      await this.phoneReady
+      if (core !== this.core) throw new BridgeError('STALE_CONNECTION', '连接已切换')
+    }
     const profile = canonicalProfile(params.profile)
     const send = (fields: Fields) => core.request(method, fields, timeout, afterReply)
     if (method === 'session.detach') return this.release(consumer, params)
@@ -303,6 +336,16 @@ export class DesktopRuntime {
           throw error
         }
       })
+    }
+    // Webapp 的会话由 Gateway 持有，旧 tools.configure 却只认识 TUI 会话。
+    // 仅在确认当前默认 profile 的已持有会话被该接口拒绝时使用 profile 级调用。
+    if (this.direct && method === 'tools.configure' && profile === 'default' && this.holdsSession(params) &&
+        Array.isArray(params.names) && params.names.length === 1 && params.names[0] === 'phone') {
+      try { return await send(params) } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'session not found' || this.core !== core) throw error
+        const { session_id, ...config } = params
+        return send(config)
+      }
     }
     const result = method === 'session.sidebar' || method === 'session.delete'
       ? await this.metadata(core, method, params, timeout, afterReply) : await send(params)

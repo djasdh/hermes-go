@@ -24,6 +24,18 @@ async function fixture(t: TestContext, token = '') {
   return { gateway, h, epoch, connect, request, state, emit, flush }
 }
 
+test('手机请求只接受租约内会话，拒绝跨 profile 与错误方法', async t => {
+  const { gateway, request } = await fixture(t)
+  gateway.reply = ({ method }) => method === 'session.resume' ? base : undefined
+  await request('session.resume')
+  const send = (params: Row) => gateway.sendServerRequest('plugin.request', {
+    ...target, plugin: 'hermes-phone', name: 'phone.call', ...params,
+  }).response
+  assert.equal((await send({ profile: 'other' })).error?.code, -32600)
+  assert.equal((await send({ session_id: 'unheld' })).error?.code, -32600)
+  assert.equal((await send({ name: 'not.phone' })).error?.code, -32602)
+})
+
 test('消费同一 viewer：重读获得最新水位，退出页面后后台跟到终态才释放', async t => {
   const { gateway, h, request, state, emit, flush, epoch } = await fixture(t)
   gateway.reply = ({ method }) => {
