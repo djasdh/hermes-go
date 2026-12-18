@@ -172,6 +172,53 @@ def _copy_parameters(parameters: dict[str, Any]) -> dict[str, Any]:
     return copy.deepcopy(parameters)
 
 
+SDK_METADATA_VERSION = 1
+
+
+def sdk_groups() -> dict[str, dict[str, Any]]:
+    """从统一手机声明生成顶层 sdk.groups；不含权限或执行逻辑。"""
+    from hermes_mcp import phone
+
+    specs = getattr(phone, "GROUP_SPECS", None)
+    if not isinstance(specs, dict):
+        return {}
+    groups: dict[str, dict[str, Any]] = {}
+    for raw_name, spec in specs.items():
+        if not isinstance(raw_name, str) or not isinstance(spec, dict):
+            continue
+        namespace = spec.get("namespace")
+        actions = spec.get("actions")
+        if not isinstance(namespace, str) or not namespace.strip():
+            continue
+        if not isinstance(actions, dict):
+            continue
+        try:
+            normalized = json.loads(
+                json.dumps(actions, ensure_ascii=False, allow_nan=False)
+            )
+        except (TypeError, ValueError):
+            continue
+        groups[f"{TOOL_PREFIX}{raw_name}"] = {
+            "namespace": namespace,
+            "actions": normalized,
+        }
+    return groups
+
+
+def sdk_catalog() -> dict[str, Any] | None:
+    """可选版本化目录元数据；没有分组声明时返回 None。"""
+    groups = sdk_groups()
+    if not groups:
+        return None
+    return {"version": SDK_METADATA_VERSION, "groups": groups}
+
+
+def schema_metadata() -> dict[str, dict[str, Any]]:
+    """供 code_bridge 使用的每工具 sdk:{namespace,actions} 映射。"""
+    catalog = sdk_catalog()
+    return copy.deepcopy(catalog["groups"]) if catalog is not None else {}
+
+
 def hermes_schema(
     registered_name: str,
     description: str,

@@ -2,6 +2,7 @@ import { GatewayClient } from './official.ts'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DesktopRuntime } from './desktop-runtime.ts'
+import { RemotePhone } from './remote-phone.ts'
 import { LiveSettingsStore } from './live-settings.ts'
 import type {
   AnyGatewayEvent,
@@ -97,6 +98,41 @@ function optionalString(value: unknown, name: string): string | undefined {
     throw new BridgeError('INVALID_PARAMS', `${name} must be a non-empty string`)
   }
   return value
+}
+
+export type ServerRequestDispatcher = (request: ServerRequest) => boolean | void
+
+/**
+ * 通用服务器请求分发链：处理器按注册顺序尝试，返回 false 表示未命中并交给下一个。
+ * 所有处理器都未命中时返回 false，由调用方交回旧处理器。
+ */
+export class ServerRequestDispatchChain {
+  private readonly handlers: ServerRequestDispatcher[] = []
+
+  constructor(private readonly onError?: (error: unknown, request: ServerRequest) => void) {}
+
+  use(handler: ServerRequestDispatcher): () => void {
+    this.handlers.push(handler)
+    return () => {
+      const index = this.handlers.indexOf(handler)
+      if (index >= 0) this.handlers.splice(index, 1)
+    }
+  }
+
+  dispatch(request: ServerRequest): boolean {
+    for (const handler of this.handlers) {
+      let handled: boolean | void
+      try {
+        handled = handler(request)
+      } catch (error) {
+        request.fail(-32603, `server request handler crashed: ${request.method}`)
+        this.onError?.(error, request)
+        return true
+      }
+      if (handled !== false) return true
+    }
+    return false
+  }
 }
 
 export function normalizeConnectParams(raw: Record<string, unknown>): ConnectParams {
@@ -197,6 +233,8 @@ export class HeadlessRuntimeHost {
   private connectParams: ConnectParams | null = null
   private attachMeta: { profileId?: string; instanceId?: string } = {}
   private pendingServerRequests = new Map<string, ServerRequest>()
+  private readonly phone = new RemotePhone()
+  private readonly requestDispatchers: ServerRequestDispatchChain
   private connectWaiter: ConnectWaiter | null = null
   private intentionalDisconnect = false
   private shuttingDown = false
@@ -212,6 +250,18 @@ export class HeadlessRuntimeHost {
     this.defaultConnectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS
     this.defaultRequestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
     this.attachProviderFactory = options.attachProviderFactory
+    this.requestDispatchers = new ServerRequestDispatchChain((error, request) => {
+      this.log(
+        `server request dispatcher failed (${request.method}): ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      )
+    })
+    this.requestDispatchers.use((request) => this.phone.handleRequest(request, {
+      direct: this.connectParams?.mode === 'direct',
+      connected: this.state === 'connected',
+      holdsSession: (params) => this.desktop?.holdsSession(params) === true,
+    }))
   }
 
   // ---------------------------------------------------------------- transport
@@ -321,6 +371,7 @@ export class HeadlessRuntimeHost {
   }
 
   private setState(state: BridgeConnectionState, detail: Record<string, unknown> = {}): void {
+    if (state !== 'connected') this.phone.close()
     if (state === 'reconnecting') {
       this.desktop?.suspend()
       this.pendingServerRequests.clear()
@@ -502,6 +553,7 @@ export class HeadlessRuntimeHost {
     })
     client.on('request', (request: ServerRequest) => {
       if (this.client !== client) return
+      if (this.requestDispatchers.dispatch(request)) return
       this.handleServerRequest(request)
     })
     client.on('exit', (code: number | null) => {
@@ -554,6 +606,10 @@ export class HeadlessRuntimeHost {
     }
 
     if (this.desktop && isRecord(event)) this.desktop.event(event)
+    if (isRecord(event) && typeof event.session_id === 'string' &&
+        ['message.complete', 'message.error', 'turn.complete', 'error'].includes(type)) {
+      this.phone.end(event.session_id)
+    }
 
     if (type === 'gateway.reconnecting') {
       this.setState('reconnecting', {
@@ -710,6 +766,7 @@ export class HeadlessRuntimeHost {
 
   async shutdown(): Promise<void> {
     if (this.shuttingDown) return
+    this.phone.close()
     this.desktop?.close()
     this.desktop = null
     this.shuttingDown = true

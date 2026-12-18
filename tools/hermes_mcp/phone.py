@@ -10,7 +10,36 @@ import re
 from datetime import date, datetime
 from typing import Any
 
+from . import (
+    phone_annotation,
+    phone_audio,
+    phone_calendar_list,
+    phone_contacts,
+    phone_embedding,
+    phone_media,
+    phone_notifications,
+    phone_resources,
+    phone_search,
+    phone_vectors,
+    phone_video,
+    phone_vision,
+)
 from .common import ToolError, validate_schema
+
+_GROUP_MODULES = (
+    phone_media,
+    phone_video,
+    phone_audio,
+    phone_contacts,
+    phone_calendar_list,
+    phone_notifications,
+    phone_embedding,
+    phone_vectors,
+    phone_vision,
+    phone_annotation,
+    phone_resources,
+    phone_search,
+)
 
 _DISPLAYS = ("main", "background")
 _DIRECTIONS = ("up", "down", "left", "right")
@@ -430,6 +459,50 @@ TOOLS: dict[str, tuple[str, dict[str, Any]]] = {
 }
 
 
+for _group_module in _GROUP_MODULES:
+    TOOLS[_group_module.TOOL_NAME] = (
+        _group_module.DESCRIPTION,
+        _group_module.PARAMETERS,
+    )
+
+GROUP_SPECS: dict[str, dict[str, Any]] = {
+    _module.TOOL_NAME: _module.SPEC for _module in _GROUP_MODULES
+}
+GROUP_TOOLS = frozenset(GROUP_SPECS)
+GROUP_NAMESPACES = {
+    _module.TOOL_NAME: _module.NAMESPACE for _module in _GROUP_MODULES
+}
+GROUP_ACTIONS = {
+    _module.TOOL_NAME: tuple(_module.ACTIONS) if _module.ACTIONS else ("search",)
+    for _module in _GROUP_MODULES
+}
+_GROUP_VALIDATORS = {
+    _module.TOOL_NAME: _module.validate_group for _module in _GROUP_MODULES
+}
+
+
+def action_side_effect(name: str, args: Any) -> str | None:
+    """返回新分组动作的副作用类别：read/write；旧工具返回 None。"""
+    spec = GROUP_SPECS.get(name)
+    if spec is None:
+        return None
+    if name == "search":
+        return "read"
+    action = args.get("action") if isinstance(args, dict) else None
+    if name == "calendar_list" and action is None:
+        return "read"
+    actions = spec.get("actions") or {}
+    item = actions.get(action)
+    if not isinstance(item, dict):
+        return None
+    side_effect = item.get("side_effect")
+    return side_effect if side_effect in ("read", "write") else None
+
+
+def is_write_action(name: str, args: Any) -> bool:
+    return action_side_effect(name, args) == "write"
+
+
 def _check_selector(value: Any, prefix: str, depth: int = 1) -> None:
     if not isinstance(value, dict):
         raise _invalid("selector 必须是对象")
@@ -760,6 +833,9 @@ def validate(name: str, args: Any) -> dict[str, Any]:
     if not isinstance(args, dict):
         raise _invalid("参数必须是对象")
 
+    group_validator = _GROUP_VALIDATORS.get(name)
+    if group_validator is not None:
+        return group_validator(args)
     if name == "apps":
         result = {"limit": args.get("limit", 100), "offset": args.get("offset", 0)}
         if "query" in args:
@@ -912,4 +988,13 @@ def validate(name: str, args: Any) -> dict[str, Any]:
     raise ToolError("UNKNOWN_TOOL", f"未知的手机工具：{name}", effect="none")
 
 
-__all__ = ["TOOLS", "validate"]
+__all__ = [
+    "TOOLS",
+    "GROUP_SPECS",
+    "GROUP_TOOLS",
+    "GROUP_NAMESPACES",
+    "GROUP_ACTIONS",
+    "action_side_effect",
+    "is_write_action",
+    "validate",
+]

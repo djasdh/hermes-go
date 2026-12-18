@@ -40,7 +40,21 @@ val phonePlugin = tasks.register<Zip>("packageHermesPhonePlugin") {
     }
 }
 
+abstract class GeneratePhoneCatalog : Exec() {
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+}
+val generatePhoneCatalog = tasks.register<GeneratePhoneCatalog>("generatePhoneCatalog") {
+    workingDir = repoRoot
+    outputDirectory.set(layout.buildDirectory.dir("generated/phoneCatalog"))
+    inputs.file(repoRoot.resolve("tooling/phone_catalog.py"))
+    inputs.files(fileTree(repoRoot.resolve("tools/hermes_mcp")) { include("*.py") })
+    commandLine(preparePython, "-B", "tooling/phone_catalog.py", outputDirectory.file("PhoneGroupSchemas.kt").get().asFile)
+}
+
 androidComponents {
+    onVariants { variant ->
+        variant.sources.java?.addGeneratedSourceDirectory(generatePhoneCatalog) { it.outputDirectory }
+    }
     onVariants(selector().withFlavor("abi" to "arm64")) { variant ->
         variant.sources.assets?.addGeneratedSourceDirectory(phonePlugin) { it.destinationDirectory }
         // Zip 的输出是归档文件，AGP 无法从其父目录推导生产任务。
@@ -80,6 +94,12 @@ android {
     useLibrary("android.test.base")
     useLibrary("android.test.runner")
     ndkVersion = flutter.ndkVersion
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -112,6 +132,7 @@ android {
     }
 
     sourceSets {
+        getByName("main").assets.srcDir(repoRoot.resolve("third_party/sqlite-vec/notices"))
         getByName("arm64") {
             // Produced by runtime/hermes/build_runtime.py; missing until the runtime is built.
             assets.srcDir("../../../runtime/out/arm64-v8a/assets")
@@ -165,9 +186,13 @@ flutter {
 }
 
 dependencies {
+    // Apache-2.0：为 M03 提供可加载 sqlite-vec 的独立 SQLite 驱动。
+    implementation("androidx.sqlite:sqlite-bundled:2.7.1")
     implementation("androidx.core:core:1.17.0") // Apache-2.0，Android 16 实时活动通知
     // Bundled Chinese OCR. SDK statistics disclosed separately; initialization is opt-in per use.
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    // 离线多模态向量与表情包识别（M01/M02）：LiteRT-LM 官方 Android 运行时，Apache-2.0。
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
     // Local Hermes runtime archive: XZ rootfs + POSIX tar extraction.
     implementation("org.tukaani:xz:1.10")                       // public domain
     implementation("org.apache.commons:commons-compress:1.27.1") // Apache-2.0

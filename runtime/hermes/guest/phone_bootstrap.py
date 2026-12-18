@@ -1,6 +1,7 @@
 """APK 内置插件的启动入口；更新插件后由 Node 接管同一组标准流。"""
 
 import os
+from importlib import import_module
 from pathlib import Path
 import sys
 import tempfile
@@ -28,6 +29,9 @@ def install(archive: Path) -> None:
                 (staging / path.name).write_bytes(bundle.read(name))
         if not all((staging / name).is_file() for name in ("plugin.yaml", "__init__.py")):
             raise ValueError("手机插件包不完整")
+        manifest = staging / 'plugin.yaml'
+        plugin = import_module(PLUGIN)
+        manifest.write_text(plugin.render_manifest(manifest.read_text(encoding='utf-8')), encoding='utf-8')
         if not target.exists():
             (staging / marker.name).touch()
             staging.rename(target)
