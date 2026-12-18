@@ -82,8 +82,21 @@ class RemoteWorkerTests(unittest.TestCase):
         self.assertEqual(proc.stdout.count(b"\n"), 1)
         self.assertTrue(proc.stdout.endswith(b"\n"))
         payload = json.loads(proc.stdout.decode("utf-8"))
-        self.assertEqual(set(payload), {"tools", "platforms"})
+        self.assertEqual(set(payload), {"tools", "platforms", "sdk"})
         self.assertEqual(payload["platforms"], ["cli"])
+        sdk = payload["sdk"]
+        self.assertEqual(set(sdk), {"version", "groups"})
+        self.assertEqual(sdk["version"], 1)
+        self.assertEqual(
+            sdk["groups"],
+            {
+                f"phone_{raw}": {
+                    "namespace": spec["namespace"],
+                    "actions": json.loads(json.dumps(spec["actions"], ensure_ascii=False)),
+                }
+                for raw, spec in phone.GROUP_SPECS.items()
+            },
+        )
         self.assertEqual(list(DEFAULT_PLATFORMS), ["cli"])
         tools = payload["tools"]
         self.assertIsInstance(tools, list)
@@ -97,6 +110,7 @@ class RemoteWorkerTests(unittest.TestCase):
         }
         for item in tools:
             self.assertEqual(set(item), {"name", "description", "parameters"})
+            self.assertNotIn("sdk", item)
             self.assertEqual(item["description"], expected[item["name"]][0])
             self.assertEqual(item["parameters"], expected[item["name"]][1])
 

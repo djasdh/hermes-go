@@ -254,3 +254,94 @@ test('catalog 拒绝超时、超大输出、失败退出与无效清单', async 
   setEnv(t, { PYTHONPATH: invalidRoot })
   await assert.rejects(new RemotePhone().catalog(), /清单|无效/)
 })
+
+test('catalog 透传可选版本化 sdk 元数据并拒绝畸形目录', async (t) => {
+  const sdk = {
+    version: 1,
+    groups: {
+      phone_media: {
+        namespace: 'media',
+        actions: { list: { name: 'list', native: 'media', accepts: ['Image'] } },
+      },
+    },
+  }
+  const root = pythonFixture(t, [
+    'import json',
+    'print(json.dumps({',
+    '    "tools": [{"name": "phone_media", "description": "媒体",',
+    '               "parameters": {"type": "object", "properties": {}}}],',
+    '    "platforms": ["cli"],',
+    '    "sdk": ' + JSON.stringify(sdk) + ',',
+    '}, ensure_ascii=False))',
+  ].join('\n'))
+  setEnv(t, { HERMES_PHONE_BRIDGE_CONFIG: '/tmp/phone-bridge.json', PYTHONPATH: root })
+  const catalog = await new RemotePhone().catalog()
+  assert.deepEqual(catalog, {
+    tools: [{ name: 'phone_media', description: '媒体', parameters: { type: 'object', properties: {} } }],
+    platforms: ['cli'],
+    sdk,
+  })
+
+  const badPayloads = [
+    { version: 2, groups: {} },
+    { version: 1, groups: [] },
+    { version: 1, groups: { phone_media: { namespace: '', actions: {} } } },
+    { version: 1, groups: { phone_media: { namespace: 'media', actions: 'list' } } },
+    { version: 1, groups: { phone_media: { namespace: 'media', actions: {}, extra: true } } },
+    { version: 1, groups: {}, extra: true },
+  ]
+  for (const bad of badPayloads) {
+    const badRoot = pythonFixture(t, [
+      'import json',
+      'print(json.dumps({"tools": [], "platforms": ["cli"], "sdk": ' + JSON.stringify(bad) + '}))',
+    ].join('\n'))
+    setEnv(t, { HERMES_PHONE_BRIDGE_CONFIG: '/tmp/phone-bridge.json', PYTHONPATH: badRoot })
+    await assert.rejects(new RemotePhone().catalog(), /清单|无效/)
+  }
+})
+
+
+test('attach 时 catalog sdk 随工具清单一并转发，不放入模型工具 schema', async (t) => {
+  const sdk = {
+    version: 1,
+    groups: {
+      phone_media: {
+        namespace: 'media',
+        actions: { list: { name: 'list', native: 'media' } },
+      },
+    },
+  }
+  const root = pythonFixture(t, [
+    'import json',
+    'print(json.dumps({',
+    '    "tools": [{"name": "phone_media", "description": "媒体",',
+    '               "parameters": {"type": "object", "properties": {}}}],',
+    '    "platforms": ["cli"],',
+    '    "sdk": ' + JSON.stringify(sdk) + ',',
+    '}, ensure_ascii=False))',
+  ].join('\n'))
+  setEnv(t, { HERMES_PHONE_BRIDGE_CONFIG: '/tmp/phone-bridge.json', PYTHONPATH: root })
+  const gateway = new FakeHermesGateway()
+  await gateway.start()
+  const harness = new BridgeHarness()
+  t.after(async () => {
+    await harness.bridge.shutdown()
+    await gateway.stop()
+  })
+  gateway.reply = ({ method }) => method === 'plugin.hermes-phone.catalog' ? { count: 1 } : undefined
+  await harness.call('connect', { mode: 'direct', url: gateway.url })
+  const deadline = Date.now() + 4000
+  while (Date.now() < deadline) {
+    const request = gateway.requests.find(item => item.method === 'plugin.hermes-phone.catalog')
+    if (request) {
+      assert.deepEqual(request.params, {
+        tools: [{ name: 'phone_media', description: '媒体', parameters: { type: 'object', properties: {} } }],
+        sdk,
+      })
+      assert.equal('sdk' in (request.params.tools as Record<string, unknown>[])[0], false)
+      return
+    }
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+  assert.fail('attach 后未发送 plugin.hermes-phone.catalog')
+})
