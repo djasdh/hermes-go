@@ -21,14 +21,17 @@
         return Math.max(48, Math.min(8000, n));
       }
 
-      function report(rawHeight) {
+      var lastReportedHeight = -1;
+
+      function report(rawHeight, force) {
         var h = clampHeight(rawHeight);
         if (!h) return;
         frame.style.height = h + 'px';
         try {
           // Flutter 注入的 JS channel；壳页面本身只暴露 window.HermesMotionCanvas。
-          if (window.HermesCanvasBridge && typeof window.HermesCanvasBridge.postMessage === 'function') {
-            window.HermesCanvasBridge.postMessage(JSON.stringify({ type: 'height', value: h }));
+          if (window.HermesCanvasBridge && typeof window.HermesCanvasBridge.postMessage === 'function' && (force || h !== lastReportedHeight)) {
+            lastReportedHeight = h;
+            window.HermesCanvasBridge.postMessage(JSON.stringify({ type: 'height', value: h, force: force === true }));
           }
         } catch (e) {}
       }
@@ -39,7 +42,7 @@
         var data = event.data;
         if (!data || typeof data !== 'object') return;
         if (data.source !== 'hermes-canvas' || data.type !== 'height') return;
-        report(data.height);
+        report(data.height, data.force === true);
       });
 
       function color(value, fallback) {
@@ -47,6 +50,13 @@
       }
 
       window.HermesMotionCanvas = {
+        remeasure: function () {
+          try {
+            if (frame && frame.contentWindow) {
+              frame.contentWindow.postMessage({ source: 'hermes-canvas', type: 'remeasure' }, '*');
+            }
+          } catch (e) {}
+        },
         render: function (payload) {
           var p = payload;
           if (typeof p === 'string') {
@@ -80,29 +90,30 @@
 
           var measure = '<script>(function(){' +
             'var last=-1;' +
-            'function measure(){' +
+            'function measure(force){' +
             'try{' +
             'var b=document.body,d=document.documentElement;' +
             'if(!b||!d)return;' +
             'var h=Math.max(b.scrollHeight,b.offsetHeight,d.scrollHeight,d.offsetHeight,Math.ceil(d.getBoundingClientRect().height||0));' +
             'h=Math.ceil(h);' +
-            'if(h>0&&h!==last){last=h;parent.postMessage({source:"hermes-canvas",type:"height",height:h},"*");}' +
+            'if(h>0&&(force||h!==last)){last=h;parent.postMessage({source:"hermes-canvas",type:"height",height:h,force:!!force},"*");}' +
             '}catch(e){}' +
             '}' +
+            'window.addEventListener("message",function(event){if(event.data&&event.data.source==="hermes-canvas"&&event.data.type==="remeasure"){measure(true);}});' +
             'var scheduled=false;' +
-            'function schedule(){if(scheduled)return;scheduled=true;setTimeout(function(){scheduled=false;measure();},32);}' +
+            'function schedule(){if(scheduled)return;scheduled=true;setTimeout(function(){scheduled=false;measure(false);},32);}' +
             'if(window.ResizeObserver){try{var ro=new ResizeObserver(schedule);ro.observe(document.documentElement);ro.observe(document.body);document.querySelectorAll("body *").forEach(function(el){ro.observe(el);});}catch(e){}}' +
             'if(window.MutationObserver){try{new MutationObserver(schedule).observe(document.documentElement,{childList:true,subtree:true,characterData:true});}catch(e){}}' +
-            'window.addEventListener("load",measure);' +
+            'window.addEventListener("load",function(){measure(false);});' +
             'window.addEventListener("error",schedule);' +
             'window.addEventListener("transitionend",schedule,true);' +
             'window.addEventListener("animationend",schedule,true);' +
             'window.addEventListener("animationiteration",schedule,true);' +
-            'window.addEventListener("click",function(){setTimeout(measure,60);setTimeout(measure,240);});' +
-            'window.addEventListener("input",function(){setTimeout(measure,60);});' +
-            'window.addEventListener("change",function(){setTimeout(measure,60);});' +
-            'setTimeout(measure,0);setTimeout(measure,30);setTimeout(measure,120);setTimeout(measure,400);setTimeout(measure,900);setTimeout(measure,1600);' +
-            'setInterval(measure,400);' +
+            'window.addEventListener("click",function(){setTimeout(function(){measure(false);},60);setTimeout(function(){measure(false);},240);});' +
+            'window.addEventListener("input",function(){setTimeout(function(){measure(false);},60);});' +
+            'window.addEventListener("change",function(){setTimeout(function(){measure(false);},60);});' +
+            'setTimeout(function(){measure(false);},0);setTimeout(function(){measure(false);},30);setTimeout(function(){measure(false);},120);setTimeout(function(){measure(false);},400);setTimeout(function(){measure(false);},900);setTimeout(function(){measure(false);},1600);' +
+            'setInterval(function(){measure(false);},400);' +
             '})();<\/script>';
 
           var csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; img-src data: blob:; font-src data:; connect-src \'none\'; media-src \'none\'; frame-src \'none\';">';

@@ -116,16 +116,25 @@ class _HermesCanvasBlockState extends State<HermesCanvasBlock> {
   Future<void> _pushPayload() async {
     final controller = _controller;
     if (controller == null || !_ready || !mounted) return;
-    final payload = jsonEncode({
-      'html': widget.html,
-      'theme': _themePayload(Theme.of(context)),
-    });
+    final payload = jsonEncode({'html': widget.html, 'theme': _themePayload(Theme.of(context))});
     try {
       await controller.runJavaScript(
         'window.HermesMotionCanvas && window.HermesMotionCanvas.render(${jsonEncode(payload)});',
       );
     } catch (_) {
       // The card keeps the last rendered frame if the bridge call fails.
+    }
+  }
+
+  Future<void> _remeasure() async {
+    final controller = _controller;
+    if (controller == null || !_ready || !mounted) return;
+    try {
+      await controller.runJavaScript(
+        'window.HermesMotionCanvas && window.HermesMotionCanvas.remeasure && window.HermesMotionCanvas.remeasure();',
+      );
+    } catch (_) {
+      // A WebView can be disposed while the card is leaving the tree.
     }
   }
 
@@ -170,7 +179,11 @@ class _HermesCanvasBlockState extends State<HermesCanvasBlock> {
         if (!_loaded)
           IgnorePointer(
             child: Center(
-              child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary)),
+              child: SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary),
+              ),
             ),
           ),
       ],
@@ -181,7 +194,10 @@ class _HermesCanvasBlockState extends State<HermesCanvasBlock> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     if (widget.fullscreen) {
-      return ClipRRect(borderRadius: BorderRadius.circular(18), child: SizedBox.expand(child: _body(context)));
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(18),
+        child: SizedBox.expand(child: _body(context)),
+      );
     }
     final height = _height.clamp(120.0, 520.0);
     return GlassSurface(
@@ -205,6 +221,19 @@ class _HermesCanvasBlockState extends State<HermesCanvasBlock> {
                 ),
               ),
               InkWell(
+                key: const ValueKey('hermes-canvas-remeasure'),
+                borderRadius: BorderRadius.circular(8),
+                onTap: _remeasure,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                  child: Tooltip(
+                    message: '重新测量画布',
+                    child: Icon(Icons.refresh_rounded, size: 16, color: scheme.primary),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              InkWell(
                 borderRadius: BorderRadius.circular(8),
                 onTap: _openFullscreen,
                 child: Padding(
@@ -214,7 +243,10 @@ class _HermesCanvasBlockState extends State<HermesCanvasBlock> {
                     children: [
                       Icon(Icons.open_in_full_rounded, size: 14, color: scheme.primary),
                       const SizedBox(width: 4),
-                      Text('全屏', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: scheme.primary)),
+                      Text(
+                        '全屏',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: scheme.primary),
+                      ),
                     ],
                   ),
                 ),

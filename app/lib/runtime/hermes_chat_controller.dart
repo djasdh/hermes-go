@@ -315,9 +315,6 @@ class HermesChatController extends ChangeNotifier {
   int _modelLoadSeq = 0;
   int _sessionsLoadSeq = 0;
   int _sessionSwitchSeq = 0;
-  bool _autoRestoreDone = false;
-  bool _autoRestoreSuppressed = false;
-  Future<void>? _restoreFuture;
   Future<void>? _ensureSessionInFlight;
   Completer<void>? _sessionActionDone;
 
@@ -650,14 +647,6 @@ class HermesChatController extends ChangeNotifier {
 
   /// 助理和 Live 复用前台对话；无会话时通过同一消费者创建。
   Future<String?> ensureSession() async {
-    final restoring = _restoreFuture;
-    if (restoring != null) {
-      try {
-        await restoring;
-      } catch (_) {
-        // 自动恢复失败后仍可新建对话。
-      }
-    }
     await _waitForSessionAction();
     try {
       await _ensureConnected();
@@ -671,14 +660,6 @@ class HermesChatController extends ChangeNotifier {
   }
 
   Future<void> send(String raw, {String? display}) async {
-    final restoring = _restoreFuture;
-    if (restoring != null) {
-      try {
-        await restoring;
-      } catch (_) {
-        // Auto-restore is optional; proceed with a fresh session.
-      }
-    }
     await _waitForSessionAction();
     final text = raw.trim();
     final images = List<HermesPendingImage>.of(pendingImages);
@@ -1480,7 +1461,6 @@ class HermesChatController extends ChangeNotifier {
     try {
       await _ensureConnected();
       final saved = await _renameCurrentSessionTitle(trimmed);
-      _autoRestoreSuppressed = true;
       _upsertCurrentSessionSummary(title: saved);
       return true;
     } catch (failure) {
@@ -1666,8 +1646,6 @@ class HermesChatController extends ChangeNotifier {
     _resetDesktopState();
     messages.clear();
     error = null;
-    _autoRestoreDone = true;
-    _autoRestoreSuppressed = true;
     _add(HermesChatRole.notice, '会话已删除');
   }
 
@@ -1754,17 +1732,7 @@ class HermesChatController extends ChangeNotifier {
   /// Clears the current conversation locally. The next prompt creates a fresh
   /// Hermes session; no slash command has to be typed.
   Future<void> runNewConversation() async {
-    final restoring = _restoreFuture;
-    if (restoring != null) {
-      try {
-        await restoring;
-      } catch (_) {
-        // Ignore a failed optional auto-restore; still start a fresh session.
-      }
-    }
     await _waitForSessionAction();
-    _autoRestoreDone = true;
-    _autoRestoreSuppressed = true;
     _sessionSwitchSeq++;
     final previousRuntimeId = _sessionId;
     if (previousRuntimeId != null) {
@@ -2249,7 +2217,7 @@ class HermesChatController extends ChangeNotifier {
     unawaited(_detachConsumer(runtimeId, HermesGatewayClient.defaultConsumer, endReason: endReason));
   }
 
-  Future<bool> _resumeSessionInternal(String sessionId, {bool fromAutoRestore = false}) async {
+  Future<bool> _resumeSessionInternal(String sessionId) async {
     final seq = ++_sessionSwitchSeq;
     final previousRuntimeId = _sessionId;
     final previousStoredId = _storedSessionId;
@@ -2314,8 +2282,6 @@ class HermesChatController extends ChangeNotifier {
     if (_sessionTitle != null) {
       _applyLocalSessionTitle(storedId, _sessionTitle!);
     }
-    _autoRestoreDone = true;
-    if (!fromAutoRestore) _autoRestoreSuppressed = true;
     _notify();
     return true;
   }
@@ -2327,42 +2293,6 @@ class HermesChatController extends ChangeNotifier {
     } else {
       _applyDesktopQueue();
       _rebuildMessages();
-    }
-  }
-
-  Future<void> _maybeAutoRestoreSession() async {
-    if (status.connection != 'connected' || _sessionId != null || messages.isNotEmpty) return;
-    if (_autoRestoreDone || _autoRestoreSuppressed) return;
-    _autoRestoreDone = true;
-    final future = _restoreMostRecentSession();
-    _restoreFuture = future;
-    try {
-      await future;
-    } catch (_) {
-      // Auto-restore is optional; keep the welcome screen on failure.
-    } finally {
-      if (identical(_restoreFuture, future)) _restoreFuture = null;
-    }
-  }
-
-  Future<void> _restoreMostRecentSession() async {
-    try {
-      final recent = await _gatewayRequest('session.most_recent', const {});
-      if (status.connection != 'connected' || _sessionId != null || _autoRestoreSuppressed) return;
-      final id = _text(recent['session_id']);
-      if (id == null || sessionBusy) return;
-      _beginSessionAction();
-      _notify();
-      try {
-        await _resumeSessionInternal(id, fromAutoRestore: true);
-      } catch (_) {
-        // Keep the welcome screen when the last session cannot be restored.
-      } finally {
-        _finishSessionAction();
-        _notify();
-      }
-    } catch (_) {
-      // `session.most_recent` is optional on older gateways.
     }
   }
 
@@ -2378,7 +2308,6 @@ class HermesChatController extends ChangeNotifier {
         _backendLoadAgain = false;
         await Future.wait([loadModels(silent: true), loadCommands(), loadApprovalSettings(silent: true)]);
         await loadSessions(query: sessionsQuery, silent: true);
-        await _maybeAutoRestoreSession();
       } while (_backendLoadAgain && status.connection == 'connected');
     } finally {
       _backendLoadInFlight = false;
@@ -2406,9 +2335,6 @@ class HermesChatController extends ChangeNotifier {
     sessionsQuery = '';
     sessionActionError = null;
     sessionBusy = false;
-    _autoRestoreDone = false;
-    _autoRestoreSuppressed = false;
-    _restoreFuture = null;
     _connectionEpoch = null;
     _resetDesktopState();
     final pendingAction = _sessionActionDone;
@@ -2648,9 +2574,7 @@ class HermesChatController extends ChangeNotifier {
           _tokenBaselineField = entry.$1;
           // Prefer the last idle cumulative count so tokens emitted before the
           // first busy snapshot are still included in this turn's average.
-          if (_idleCumulativeField == entry.$1 &&
-              _idleCumulativeTokens != null &&
-              _idleCumulativeTokens! <= entry.$2) {
+          if (_idleCumulativeField == entry.$1 && _idleCumulativeTokens != null && _idleCumulativeTokens! <= entry.$2) {
             _tokenBaseline = _idleCumulativeTokens;
           } else {
             _tokenBaseline = entry.$2;

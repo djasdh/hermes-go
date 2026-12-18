@@ -37,10 +37,29 @@ enum MessageDensity {
   }
 }
 
+/// 应用主题模式。
+enum InterfaceThemeMode {
+  system('跟随手机'),
+  light('亮色模式'),
+  dark('暗色模式');
+
+  const InterfaceThemeMode(this.label);
+
+  final String label;
+
+  static InterfaceThemeMode fromName(Object? name) {
+    for (final value in values) {
+      if (value.name == name) return value;
+    }
+    return InterfaceThemeMode.system;
+  }
+}
+
 /// 界面设置数据模型。
 class InterfaceSettings {
   const InterfaceSettings({
     this.loaded = false,
+    this.themeMode = InterfaceThemeMode.system,
     // 思考与过程
     this.thinkingCollapsedByDefault = false,
     this.toolCardsExpandedByDefault = false,
@@ -67,6 +86,9 @@ class InterfaceSettings {
 
   final bool loaded;
 
+  // 主题
+  final InterfaceThemeMode themeMode;
+
   // 思考与过程
   final bool thinkingCollapsedByDefault;
   final bool toolCardsExpandedByDefault;
@@ -90,6 +112,7 @@ class InterfaceSettings {
 
   InterfaceSettings copyWith({
     bool? loaded,
+    InterfaceThemeMode? themeMode,
     bool? thinkingCollapsedByDefault,
     bool? toolCardsExpandedByDefault,
     int? autoCollapseThoughtBatch,
@@ -108,6 +131,7 @@ class InterfaceSettings {
   }) {
     return InterfaceSettings(
       loaded: loaded ?? this.loaded,
+      themeMode: themeMode ?? this.themeMode,
       thinkingCollapsedByDefault: thinkingCollapsedByDefault ?? this.thinkingCollapsedByDefault,
       toolCardsExpandedByDefault: toolCardsExpandedByDefault ?? this.toolCardsExpandedByDefault,
       autoCollapseThoughtBatch: autoCollapseThoughtBatch ?? this.autoCollapseThoughtBatch,
@@ -128,6 +152,7 @@ class InterfaceSettings {
 }
 
 class InterfaceSettingsController extends Notifier<InterfaceSettings> {
+  static const _themeModeKey = 'ui.theme_mode';
   static const _thinkingCollapsedKey = 'ui.thinking_collapsed_by_default';
   static const _toolCardsExpandedKey = 'ui.tool_cards_expanded_by_default';
   static const _autoCollapseThoughtBatchKey = 'ui.auto_collapse_thought_batch';
@@ -145,6 +170,7 @@ class InterfaceSettingsController extends Notifier<InterfaceSettings> {
   static const _autoStartLocalRuntimeKey = 'ui.auto_start_local_runtime';
 
   static const List<String> _persistedKeys = <String>[
+    _themeModeKey,
     _thinkingCollapsedKey,
     _toolCardsExpandedKey,
     _autoCollapseThoughtBatchKey,
@@ -176,10 +202,11 @@ class InterfaceSettingsController extends Notifier<InterfaceSettings> {
       final storedBatch = prefs.get(_autoCollapseThoughtBatchKey);
       state = InterfaceSettings(
         loaded: true,
+        themeMode: InterfaceThemeMode.fromName(prefs.get(_themeModeKey)),
         thinkingCollapsedByDefault: _readBool(prefs, _thinkingCollapsedKey, false),
         toolCardsExpandedByDefault: _readBool(prefs, _toolCardsExpandedKey, false),
-        autoCollapseThoughtBatch: storedBatch is int &&
-                InterfaceSettings.autoCollapseThoughtBatchOptions.contains(storedBatch)
+        autoCollapseThoughtBatch:
+            storedBatch is int && InterfaceSettings.autoCollapseThoughtBatchOptions.contains(storedBatch)
             ? storedBatch
             : InterfaceSettings.defaultAutoCollapseThoughtBatch,
         showThinkingTiming: _readBool(prefs, _showThinkingTimingKey, true),
@@ -206,6 +233,7 @@ class InterfaceSettingsController extends Notifier<InterfaceSettings> {
   }
 
   Future<void> update({
+    InterfaceThemeMode? themeMode,
     bool? thinkingCollapsedByDefault,
     bool? toolCardsExpandedByDefault,
     int? autoCollapseThoughtBatch,
@@ -229,6 +257,7 @@ class InterfaceSettingsController extends Notifier<InterfaceSettings> {
     }
     final next = state.copyWith(
       loaded: true,
+      themeMode: themeMode,
       thinkingCollapsedByDefault: thinkingCollapsedByDefault,
       toolCardsExpandedByDefault: toolCardsExpandedByDefault,
       autoCollapseThoughtBatch: nextBatch,
@@ -248,6 +277,7 @@ class InterfaceSettingsController extends Notifier<InterfaceSettings> {
     state = next;
     try {
       final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_themeModeKey, next.themeMode.name);
       await prefs.setBool(_thinkingCollapsedKey, next.thinkingCollapsedByDefault);
       await prefs.setBool(_toolCardsExpandedKey, next.toolCardsExpandedByDefault);
       await prefs.setInt(_autoCollapseThoughtBatchKey, next.autoCollapseThoughtBatch);

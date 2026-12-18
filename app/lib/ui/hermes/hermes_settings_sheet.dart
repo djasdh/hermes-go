@@ -90,10 +90,7 @@ class _SettingsSheet extends StatelessWidget {
               contentPadding: const EdgeInsets.symmetric(horizontal: 8),
               leading: Icon(Icons.assistant_outlined, size: 20, color: scheme.onSurfaceVariant),
               title: const Text('系统默认数字助理', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-              subtitle: Text(
-                '打开系统设置选择默认数字助理，不会自动修改',
-                style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
-              ),
+              subtitle: Text('打开系统设置选择默认数字助理，不会自动修改', style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
               trailing: Icon(Icons.open_in_new, size: 16, color: scheme.onSurfaceVariant),
               onTap: () => unawaited(_openAssistantSettings(context)),
             ),
@@ -116,9 +113,7 @@ Future<void> _openAssistantSettings(BuildContext context) async {
     opened = false;
   }
   if (!opened && context.mounted) {
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      const SnackBar(content: Text('无法打开系统默认助理设置')),
-    );
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('无法打开系统默认助理设置')));
   }
 }
 
@@ -135,6 +130,35 @@ class _InterfacePanel extends StatelessWidget {
         return ListView(
           padding: const EdgeInsets.fromLTRB(14, 10, 14, 22),
           children: [
+            _sectionTitle(context, '主题'),
+            _sectionCard(
+              context,
+              children: [
+                _choiceTile(
+                  context,
+                  title: '主题模式',
+                  subtitle: '选择应用使用的明暗主题',
+                  child: SegmentedButton<InterfaceThemeMode>(
+                    key: const ValueKey('ui_theme_mode'),
+                    showSelectedIcon: false,
+                    style: const ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    segments: [
+                      for (final mode in InterfaceThemeMode.values)
+                        ButtonSegment<InterfaceThemeMode>(value: mode, label: Text(mode.label)),
+                    ],
+                    selected: {settings.themeMode},
+                    onSelectionChanged: (selection) {
+                      if (selection.isEmpty) return;
+                      unawaited(notifier.update(themeMode: selection.first));
+                    },
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
             _sectionTitle(context, '对话界面'),
             _sectionCard(
               context,
@@ -164,10 +188,7 @@ class _InterfacePanel extends StatelessWidget {
                     children: [
                       const Text('自动折叠思考', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
                       const SizedBox(height: 2),
-                      Text(
-                        '每累计若干轮思考后自动折叠之前批次',
-                        style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-                      ),
+                      Text('每累计若干轮思考后自动折叠之前批次', style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
                       const SizedBox(height: 10),
                       Wrap(
                         spacing: 8,
@@ -249,10 +270,7 @@ class _InterfacePanel extends StatelessWidget {
                     ),
                     segments: [
                       for (final scale in MessageTextScale.values)
-                        ButtonSegment<MessageTextScale>(
-                          value: scale,
-                          label: Text(scale.label),
-                        ),
+                        ButtonSegment<MessageTextScale>(value: scale, label: Text(scale.label)),
                     ],
                     selected: {settings.messageTextScale},
                     onSelectionChanged: (selection) {
@@ -274,10 +292,7 @@ class _InterfacePanel extends StatelessWidget {
                     ),
                     segments: [
                       for (final density in MessageDensity.values)
-                        ButtonSegment<MessageDensity>(
-                          value: density,
-                          label: Text(density.label),
-                        ),
+                        ButtonSegment<MessageDensity>(value: density, label: Text(density.label)),
                     ],
                     selected: {settings.messageDensity},
                     onSelectionChanged: (selection) {
@@ -354,9 +369,7 @@ class _InterfacePanel extends StatelessWidget {
   Future<void> _resetDefaults(BuildContext context, WidgetRef ref) async {
     await ref.read(interfaceSettingsProvider.notifier).resetDefaults();
     if (!context.mounted) return;
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      const SnackBar(content: Text('已恢复默认界面设置')),
-    );
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content: Text('已恢复默认界面设置')));
   }
 
   Widget _sectionTitle(BuildContext context, String title) {
@@ -404,12 +417,7 @@ class _InterfacePanel extends StatelessWidget {
     );
   }
 
-  Widget _choiceTile(
-    BuildContext context, {
-    required String title,
-    required String subtitle,
-    required Widget child,
-  }) {
+  Widget _choiceTile(BuildContext context, {required String title, required String subtitle, required Widget child}) {
     final scheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
@@ -449,10 +457,8 @@ class _RuntimePanelHostState extends State<_RuntimePanelHost> {
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: widget.controller,
-      builder: (context, _) => HermesRuntimePanel(
-        api: _api,
-        sessionId: widget.controller.sessionId ?? widget.controller.storedSessionId,
-      ),
+      builder: (context, _) =>
+          HermesRuntimePanel(api: _api, sessionId: widget.controller.sessionId ?? widget.controller.storedSessionId),
     );
   }
 }

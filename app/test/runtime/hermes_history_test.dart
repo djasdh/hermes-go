@@ -496,7 +496,7 @@ void main() {
       expect(controller.approvalMode, 'smart');
     });
 
-    test('auto restore resumes most recent session on first connect', () async {
+    test('does not auto restore the most recent session on first connect', () async {
       await setUpController(connected: false);
       expect(controller.sessionId, isNull);
       client.calls.clear();
@@ -542,9 +542,16 @@ void main() {
       };
 
       await controller.refreshStatus();
-      await _waitFor(() => controller.sessionId == 'runtime-r');
+      await _waitFor(() => controller.sessionsLoaded);
 
-      expect(mostRecentCalls, 1);
+      expect(mostRecentCalls, 0);
+      expect(client.gatewayParamsFor('session.resume'), isEmpty);
+      expect(controller.sessionId, isNull);
+      expect(controller.storedSessionId, isNull);
+      expect(controller.messages, isEmpty);
+
+      // 历史会话仍可由用户显式选择恢复。
+      await controller.resumeSession('stored-recent');
       expect(controller.sessionId, 'runtime-r');
       expect(controller.storedSessionId, 'stored-recent');
       expect(controller.sessionTitle, '最近会话');
@@ -552,7 +559,7 @@ void main() {
       expect(client.gatewayParamsFor('session.resume').single['session_id'], 'stored-recent');
     });
 
-    test('new conversation suppresses auto restore on unchanged configure reload', () async {
+    test('new conversation stays empty on unchanged configure reload', () async {
       await setUpController();
       await controller.send('hello');
       expect(controller.sessionId, 's1');
@@ -560,12 +567,7 @@ void main() {
       expect(controller.sessionId, isNull);
       client.calls.clear();
 
-      var mostRecentCalls = 0;
       client.onGateway = (method, params) async {
-        if (method == 'session.most_recent') {
-          mostRecentCalls++;
-          return {'session_id': null};
-        }
         return _defaultGateway(method, params);
       };
 
@@ -573,7 +575,6 @@ void main() {
       await _waitFor(() => client.gatewayParamsFor('model.options').isNotEmpty);
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
-      expect(mostRecentCalls, 0);
       expect(controller.sessionId, isNull);
       expect(controller.storedSessionId, isNull);
     });

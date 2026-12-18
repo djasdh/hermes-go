@@ -8,6 +8,7 @@ import 'l10n/l10n.dart';
 import 'performance/performance_state.dart';
 import 'performance/refresh_rate.dart';
 import 'state/appearance_state.dart';
+import 'state/interface_settings_state.dart';
 import 'state/locale_state.dart';
 import 'ui/hermes/hermes_home_page.dart';
 import 'ui/theme/theme.dart';
@@ -59,14 +60,7 @@ class _HermesAppState extends ConsumerState<HermesApp> with WidgetsBindingObserv
   @override
   void didChangePlatformBrightness() => setState(() {});
 
-  void _themesFor(
-    AppAccent accent,
-    bool english,
-    bool glassBlur,
-    bool instantPages,
-    bool fluid, {
-    required bool needDark,
-  }) {
+  void _themesFor(AppAccent accent, bool english, bool glassBlur, bool instantPages, bool fluid) {
     final changed =
         accent != _accent ||
         english != _english ||
@@ -83,23 +77,20 @@ class _HermesAppState extends ConsumerState<HermesApp> with WidgetsBindingObserv
       _dark = null;
     }
     final glyphs = english ? AppLocale.zhCN : null;
-    if (needDark) {
-      _dark ??= buildDarkTheme(
-        accent: accent,
-        glyphLocale: glyphs,
-        glassBlur: glassBlur,
-        instantPages: instantPages,
-        fluid: fluid,
-      );
-    } else {
-      _light ??= buildLightTheme(
-        accent: accent,
-        glyphLocale: glyphs,
-        glassBlur: glassBlur,
-        instantPages: instantPages,
-        fluid: fluid,
-      );
-    }
+    _light ??= buildLightTheme(
+      accent: accent,
+      glyphLocale: glyphs,
+      glassBlur: glassBlur,
+      instantPages: instantPages,
+      fluid: fluid,
+    );
+    _dark ??= buildDarkTheme(
+      accent: accent,
+      glyphLocale: glyphs,
+      glassBlur: glassBlur,
+      instantPages: instantPages,
+      fluid: fluid,
+    );
   }
 
   Locale _resolveLocale() {
@@ -133,6 +124,7 @@ class _HermesAppState extends ConsumerState<HermesApp> with WidgetsBindingObserv
   Widget build(BuildContext context) {
     unawaited(RefreshRateService.instance.setMode(ref.watch(performancePrefsProvider.select((p) => p.refreshRate))));
     final locale = _resolveLocale();
+    final interfaceSettings = ref.watch(interfaceSettingsProvider);
     final performance = ref.watch(
       performanceDefaultsProvider.select(
         (p) => (
@@ -150,23 +142,17 @@ class _HermesAppState extends ConsumerState<HermesApp> with WidgetsBindingObserv
         performance.reduceMotion || WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.disableAnimations;
     final fluid = performance.fluidMotion && !reduced;
     FrameClock.instance.enabled = fluid;
-    final platformBrightness =
-        MediaQuery.maybePlatformBrightnessOf(context) ?? WidgetsBinding.instance.platformDispatcher.platformBrightness;
-    final needDark = platformBrightness == Brightness.dark;
-    _themesFor(
-      ref.watch(accentProvider),
-      locale.languageCode == 'en',
-      performance.blur,
-      reduced,
-      fluid,
-      needDark: needDark,
-    );
+    _themesFor(ref.watch(accentProvider), locale.languageCode == 'en', performance.blur, reduced, fluid);
     return MaterialApp(
       title: 'Hermes Go',
       debugShowCheckedModeBanner: false,
       theme: _light,
       darkTheme: _dark,
-      themeMode: ThemeMode.system,
+      themeMode: switch (interfaceSettings.themeMode) {
+        InterfaceThemeMode.system => ThemeMode.system,
+        InterfaceThemeMode.light => ThemeMode.light,
+        InterfaceThemeMode.dark => ThemeMode.dark,
+      },
       themeAnimationStyle: reduced
           ? const AnimationStyle(duration: Duration.zero)
           : AnimationStyle(duration: AppMotion.standard, curve: AppMotion.std),
@@ -188,10 +174,7 @@ class _HermesAppState extends ConsumerState<HermesApp> with WidgetsBindingObserv
           ),
         );
       },
-      home:
-          widget.home ??
-          const HermesHomePage(),
+      home: widget.home ?? const HermesHomePage(),
     );
   }
 }
-

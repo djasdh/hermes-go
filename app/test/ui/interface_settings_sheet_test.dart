@@ -55,6 +55,8 @@ void main() {
     await _openInterfaceTab(tester, container);
     expect(tester.takeException(), isNull);
     expect(find.text('对话界面'), findsOneWidget);
+    expect(find.text('主题模式'), findsOneWidget);
+    expect(find.text('跟随手机'), findsOneWidget);
     expect(find.text('思考框默认隐藏'), findsOneWidget);
 
     await _scrollTo(tester, find.byKey(const ValueKey('ui_show_collapsed_preview')));
@@ -85,6 +87,10 @@ void main() {
 
     await _openInterfaceTab(tester, container);
 
+    await tester.tap(find.text('暗色模式'));
+    await tester.pumpAndSettle();
+    expect(container.read(interfaceSettingsProvider).themeMode, InterfaceThemeMode.dark);
+
     await tester.tap(find.byKey(const ValueKey('ui_thinking_collapsed_by_default')));
     await tester.pumpAndSettle();
     expect(container.read(interfaceSettingsProvider).thinkingCollapsedByDefault, isTrue);
@@ -110,6 +116,7 @@ void main() {
     expect(prefs.getInt('ui.auto_collapse_thought_batch'), 5);
     expect(prefs.getString('ui.message_text_scale'), 'large');
     expect(prefs.getString('ui.message_density'), 'compact');
+    expect(prefs.getString('ui.theme_mode'), 'dark');
   });
 
   testWidgets('reset button restores defaults and shows confirmation snackbar', (tester) async {
@@ -120,6 +127,7 @@ void main() {
       'ui.auto_collapse_thought_batch': 10,
       'ui.message_text_scale': 'small',
       'ui.auto_start_local_runtime': true,
+      'ui.theme_mode': 'dark',
     });
     final container = ProviderContainer();
     addTearDown(container.dispose);
@@ -137,12 +145,14 @@ void main() {
     expect(settings.autoCollapseThoughtBatch, 3);
     expect(settings.messageTextScale, MessageTextScale.standard);
     expect(settings.autoStartLocalRuntime, isFalse);
+    expect(settings.themeMode, InterfaceThemeMode.system);
 
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getBool('ui.thinking_collapsed_by_default'), isNull);
     expect(prefs.getInt('ui.auto_collapse_thought_batch'), isNull);
     expect(prefs.getString('ui.message_text_scale'), isNull);
     expect(prefs.getBool('ui.auto_start_local_runtime'), isNull);
+    expect(prefs.getString('ui.theme_mode'), isNull);
 
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
