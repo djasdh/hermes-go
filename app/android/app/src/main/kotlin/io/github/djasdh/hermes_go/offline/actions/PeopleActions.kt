@@ -1,6 +1,7 @@
 package io.github.djasdh.hermes_go.offline.actions
 
 import android.content.Context
+import io.github.djasdh.hermes_go.offline.models.ImageInput
 import io.github.djasdh.hermes_go.offline.providers.AndroidCalendarGateway
 import io.github.djasdh.hermes_go.offline.providers.AndroidContactsGateway
 import io.github.djasdh.hermes_go.offline.providers.CalendarAttendee
@@ -58,6 +59,47 @@ class PeopleActions internal constructor(
         "calendar_list" -> calendarAction(args)
         "contacts" -> contactsAction(args)
         else -> throw invalidArgument("未知的手机个人数据分组：$name")
+    }
+
+    /**
+     * 按 `contact-photo:` 引用回查联系人头像并生成 M01 图片输入。
+     * 引用版本与当前头像内容不一致时抛出 `CHANGED`，权限和缺失错误保持可区分。
+     */
+    fun image(resource: Any?): ImageInput {
+        val raw = unwrapResource(resource)
+        val ref: String
+        val expectedVersion: String?
+        if (raw is String) {
+            ref = raw.trim()
+            expectedVersion = null
+        } else if (raw is Map<*, *>) {
+            val kind = raw["kind"]
+            if (kind != null) {
+                if (kind !is String) throw invalidArgument("头像资源 kind 必须是字符串")
+                if (kind != "image" && kind != "contact_photo") {
+                    throw invalidArgument("头像资源类型不匹配：$kind")
+                }
+            }
+            ref = (raw["ref"] as? String)?.trim() ?: throw invalidArgument("头像资源缺少 ref")
+            val rawVersion = raw["version"]
+            expectedVersion = when (rawVersion) {
+                null -> null
+                is String -> rawVersion.takeIf { it.isNotBlank() }
+                else -> throw invalidArgument("头像资源 version 必须是字符串或 null")
+            }
+        } else {
+            throw invalidArgument("头像引用必须是 contact-photo: 字符串或资源对象")
+        }
+        if (!ref.startsWith("contact-photo:")) {
+            throw invalidArgument("头像引用必须以 contact-photo: 开头")
+        }
+        val lookupKey = parseContactRef(ref.removePrefix("contact-photo:"))
+        val (bytes, mimeType) = loadContactPhoto(lookupKey)
+        val actualVersion = "sha256:" + sha256(bytes)
+        if (expectedVersion != null && expectedVersion != actualVersion) {
+            throw PhoneActionException("CHANGED", "资源版本已变化")
+        }
+        return ImageInput(data = bytes, mimeType = mimeType)
     }
 
     /**
@@ -489,7 +531,7 @@ class PeopleActions internal constructor(
             is ContactsResult.Success -> result.value
             is ContactsResult.Failure -> throw contactsError(result.code, result.message)
         }
-        return paginateMaps(summaries.map(::contactSummaryMap), args)
+        return paginateContactDetails(summaries, args)
     }
 
     private fun contactsFindByPhone(args: Map<String, Any?>): Map<String, Any?> {
@@ -500,29 +542,32 @@ class PeopleActions internal constructor(
             is ContactsResult.Success -> result.value
             is ContactsResult.Failure -> throw contactsError(result.code, result.message)
         }
-        return paginateMaps(summaries.map(::contactSummaryMap), args)
+        return paginateContactDetails(summaries, args)
+    }
+
+    private fun paginateContactDetails(
+        summaries: List<ContactSummary>,
+        args: Map<String, Any?>,
+    ): Map<String, Any?> {
+        val limit = optionalInt(args, "limit") ?: DEFAULT_LIMIT
+        requireLimit(limit)
+        val offset = decodeOffset(optionalString(args, "cursor", allowBlank = false))
+        val page = slicePage(summaries, offset, limit)
+        // 先按页截取匹配项，再仅对当前页逐条回查详情并复核版本/权限，避免批量读取未展示联系人。
+        val items = page.items.map { summary ->
+            val detail = resolveContactDetail(
+                ResourceInput("contact", contactRef(summary), contactVersion(summary))
+            )
+            contactDetailMap(detail)
+        }
+        return linkedMapOf("items" to items, "next_cursor" to page.nextCursor)
     }
 
     private fun contactsPhoto(args: Map<String, Any?>): Map<String, Any?> {
         val input = parseResourceArg(args, "contact")
         val detail = resolveContactDetail(input)
         val summary = detail.summary
-        val result = ContactsProvider(contactsGateway).openPhoto(contactRef(summary))
-        val stream = when (result) {
-            is ContactsResult.Success -> result.value
-            is ContactsResult.Failure -> throw contactsError(result.code, result.message)
-        }
-        val bytes = try {
-            stream.use { readLimited(it, MAX_PHOTO_BYTES) }
-        } catch (error: PhoneActionException) {
-            throw error
-        } catch (_: SecurityException) {
-            throw PhoneActionException("PERMISSION_DENIED", "没有读取联系人头像的权限")
-        } catch (_: Exception) {
-            throw PhoneActionException("UNAVAILABLE", "读取联系人头像失败")
-        }
-        val mimeType = detectImageMime(bytes)
-            ?: throw PhoneActionException("DECODE_FAILED", "联系人头像不是支持的 PNG/JPEG 图片")
+        val (bytes, mimeType) = loadContactPhoto(contactRef(summary))
         val data = Base64.getEncoder().encodeToString(bytes)
         val resource = linkedMapOf<String, Any?>(
             "kind" to "image",
@@ -539,6 +584,26 @@ class PeopleActions internal constructor(
             "encoding" to "base64",
             "data" to data,
         )
+    }
+
+    private fun loadContactPhoto(lookupKey: String): Pair<ByteArray, String> {
+        val result = ContactsProvider(contactsGateway).openPhoto(lookupKey)
+        val stream = when (result) {
+            is ContactsResult.Success -> result.value
+            is ContactsResult.Failure -> throw contactsError(result.code, result.message)
+        }
+        val bytes = try {
+            stream.use { readLimited(it, MAX_PHOTO_BYTES) }
+        } catch (error: PhoneActionException) {
+            throw error
+        } catch (_: SecurityException) {
+            throw PhoneActionException("PERMISSION_DENIED", "没有读取联系人头像的权限")
+        } catch (_: Exception) {
+            throw PhoneActionException("UNAVAILABLE", "读取联系人头像失败")
+        }
+        val mimeType = detectImageMime(bytes)
+            ?: throw PhoneActionException("DECODE_FAILED", "联系人头像不是支持的 PNG/JPEG 图片")
+        return bytes to mimeType
     }
 
     private fun resolveContactDetail(input: ResourceInput): ContactDetail {
@@ -694,18 +759,25 @@ class PeopleActions internal constructor(
         return paginatePrepared(items, offset, limit)
     }
 
+    private data class PageSlice<T>(
+        val items: List<T>,
+        val nextCursor: String?,
+    )
+
+    private fun <T> slicePage(items: List<T>, offset: Int, limit: Int): PageSlice<T> {
+        if (offset >= items.size) return PageSlice(emptyList(), null)
+        val end = minOf(items.size.toLong(), offset.toLong() + limit.toLong()).toInt()
+        val nextCursor = if (end < items.size) "offset:$end" else null
+        return PageSlice(items.subList(offset, end), nextCursor)
+    }
+
     private fun paginatePrepared(
         items: List<Map<String, Any?>>,
         offset: Int,
         limit: Int,
     ): Map<String, Any?> {
-        if (offset >= items.size) {
-            return linkedMapOf("items" to emptyList<Any?>(), "next_cursor" to null)
-        }
-        val end = minOf(items.size.toLong(), offset.toLong() + limit.toLong()).toInt()
-        val slice = items.subList(offset, end)
-        val nextCursor = if (end < items.size) "offset:$end" else null
-        return linkedMapOf("items" to slice, "next_cursor" to nextCursor)
+        val page = slicePage(items, offset, limit)
+        return linkedMapOf("items" to page.items, "next_cursor" to page.nextCursor)
     }
 
     private fun decodeOffset(cursor: String?): Int {

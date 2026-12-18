@@ -109,6 +109,7 @@ class PeopleActionsTest {
         var lookupResponder: (String) -> List<Map<String, Any?>>? = { emptyList() }
         var photoResponder: (String) -> InputStream? = { null }
         var lastPhone: String? = null
+        val lookedUpKeys = mutableListOf<String>()
         var lastContactsSelection: String? = null
         var lastContactsArgs: List<String>? = null
         var lastDataSelection: String? = null
@@ -146,8 +147,10 @@ class PeopleActionsTest {
             return phoneResponder(phone)?.let(::FakeContactsCursor)
         }
 
-        override fun lookupContact(lookupKey: String, projection: List<String>): ContactsRowCursor? =
-            lookupResponder(lookupKey)?.let(::FakeContactsCursor)
+        override fun lookupContact(lookupKey: String, projection: List<String>): ContactsRowCursor? {
+            lookedUpKeys += lookupKey
+            return lookupResponder(lookupKey)?.let(::FakeContactsCursor)
+        }
 
         override fun openPhoto(lookupKey: String): InputStream? = photoResponder(lookupKey)
     }
@@ -483,7 +486,7 @@ class PeopleActionsTest {
             contactsResponder = { selection, args, _ ->
                 when {
                     selection == "_id IN (?)" && args == listOf("1") -> listOf(
-                        summaryRow(1L, "LK1", "张三"),
+                        summaryRow(1L, "LK1", "张三", updatedAt = 1234L),
                     )
                     selection == null -> listOf(
                         summaryRow(1L, "LK1", "张三", "content://photo/1", 1, 1, 1234L),
@@ -561,9 +564,14 @@ class PeopleActionsTest {
         assertEquals("work", (emails[0] as Map<*, *>)["label"])
 
         val byEmail = actions.call("contacts", mapOf("action" to "find_by_email", "email" to "a@example.org"))
-        assertEquals("LK1", resource((byEmail["items"] as List<*>)[0] as Map<*, *>)["ref"])
+        val byEmailItem = (byEmail["items"] as List<*>)[0] as Map<*, *>
+        assertEquals("LK1", resource(byEmailItem)["ref"])
+        assertEquals("13800000001", ((byEmailItem["phones"] as List<*>)[0] as Map<*, *>)["number"])
+        assertEquals("a@example.org", ((byEmailItem["emails"] as List<*>)[0] as Map<*, *>)["address"])
         val byPhone = actions.call("contacts", mapOf("action" to "find_by_phone", "phone" to " 13800000001 "))
-        assertEquals("LK1", resource((byPhone["items"] as List<*>)[0] as Map<*, *>)["ref"])
+        val byPhoneItem = (byPhone["items"] as List<*>)[0] as Map<*, *>
+        assertEquals("LK1", resource(byPhoneItem)["ref"])
+        assertEquals("13800000001", ((byPhoneItem["phones"] as List<*>)[0] as Map<*, *>)["number"])
         assertEquals("13800000001", contacts.lastPhone)
         assertNull(byEmail["next_cursor"])
 
@@ -576,6 +584,25 @@ class PeopleActionsTest {
         assertEquals("image/png", photo["mime_type"])
         assertEquals("base64", photo["encoding"])
         assertTrue(java.util.Arrays.equals(PNG_BYTES, Base64.getDecoder().decode(photo["data"] as String)))
+
+        val image = actions.image(photoResource)
+        assertEquals("image/png", image.mimeType)
+        assertTrue(java.util.Arrays.equals(PNG_BYTES, image.data))
+        val imageByString = actions.image("contact-photo:LK1")
+        assertEquals("image/png", imageByString.mimeType)
+        assertTrue(java.util.Arrays.equals(PNG_BYTES, imageByString.data))
+        assertError("CHANGED") {
+            actions.image(photoResource + ("version" to "sha256:stale"))
+        }
+        assertError("INVALID_ARGUMENT") {
+            actions.image("image:1")
+        }
+        assertError("INVALID_ARGUMENT") {
+            actions.image(mapOf("kind" to "event", "ref" to "event:1:2"))
+        }
+        assertError("INVALID_ARGUMENT") {
+            actions.image(mapOf("kind" to "image", "ref" to "contact-photo:"))
+        }
 
         assertError("CHANGED") {
             actions.call(
@@ -592,6 +619,113 @@ class PeopleActionsTest {
         assertError("INVALID_ARGUMENT") {
             actions.call("contacts", mapOf("action" to "find_by_email", "email" to " "))
         }
+    }
+
+    @Test
+    fun findPaginationFetchesDetailsOnlyForCurrentPage() {
+        val emailType = "vnd.android.cursor.item/email_v2"
+        val phoneType = "vnd.android.cursor.item/phone_v2"
+        val names = mapOf(1L to "张三", 2L to "李四", 3L to "王五")
+        val contacts = FakeContactsGateway().apply {
+            dataResponder = { selection, args, _ ->
+                when {
+                    selection == "mimetype = ? AND data1 = ? COLLATE NOCASE" &&
+                        args == listOf(emailType, "many@example.org") -> listOf(
+                            mapOf("contact_id" to 1L),
+                            mapOf("contact_id" to 2L),
+                            mapOf("contact_id" to 3L),
+                        )
+                    selection == "contact_id = ?" -> {
+                        val id = args?.getOrNull(0)?.toLongOrNull()
+                        if (id == null) emptyList() else listOf(
+                            mapOf(
+                                "_id" to id,
+                                "mimetype" to phoneType,
+                                "data1" to "100$id",
+                                "data2" to 2,
+                                "is_primary" to 1,
+                            ),
+                        )
+                    }
+                    else -> emptyList()
+                }
+            }
+            contactsResponder = { selection, args, _ ->
+                if (selection.orEmpty().startsWith("_id IN")) {
+                    args.orEmpty().mapNotNull { raw ->
+                        val id = raw.toLongOrNull() ?: return@mapNotNull null
+                        summaryRow(id, "LK$id", names[id], updatedAt = 1000L)
+                    }
+                } else emptyList()
+            }
+            lookupResponder = { key ->
+                val id = key.removePrefix("LK").toLongOrNull()
+                if (id != null && names.containsKey(id)) {
+                    listOf(summaryRow(id, key, names[id], updatedAt = 1000L))
+                } else emptyList()
+            }
+        }
+        val actions = people(contacts = contacts)
+
+        val first = actions.call(
+            "contacts",
+            mapOf("action" to "find_by_email", "email" to "many@example.org", "limit" to 1),
+        )
+        val firstItems = first["items"] as List<*>
+        assertEquals(1, firstItems.size)
+        assertEquals("offset:1", first["next_cursor"])
+        val firstItem = firstItems[0] as Map<*, *>
+        assertEquals("张三", firstItem["display_name"])
+        assertEquals("1001", ((firstItem["phones"] as List<*>)[0] as Map<*, *>)["number"])
+        // 仅当前页的联系人被回查详情，后两条匹配项不触发详情读取。
+        assertEquals(listOf("LK1"), contacts.lookedUpKeys)
+
+        val second = actions.call(
+            "contacts",
+            mapOf(
+                "action" to "find_by_email",
+                "email" to "many@example.org",
+                "limit" to 1,
+                "cursor" to first["next_cursor"],
+            ),
+        )
+        val secondItem = (second["items"] as List<*>)[0] as Map<*, *>
+        assertEquals("李四", secondItem["display_name"])
+        assertEquals("1002", ((secondItem["phones"] as List<*>)[0] as Map<*, *>)["number"])
+        assertEquals("offset:2", second["next_cursor"])
+        assertEquals(listOf("LK1", "LK2"), contacts.lookedUpKeys)
+
+        // 即使已翻到第一页之后，也只会对本次页内项执行 get（lookup + data）。
+        assertError("INVALID_ARGUMENT") {
+            actions.call("contacts", mapOf("action" to "find_by_email", "email" to "many@example.org", "cursor" to "bad"))
+        }
+        assertError("INVALID_ARGUMENT") {
+            actions.call("contacts", mapOf("action" to "find_by_email", "email" to "many@example.org", "limit" to 0))
+        }
+    }
+
+    @Test
+    fun imageReadsJpegPhotoAndReportsMissingOrUnsupported() {
+        val contacts = FakeContactsGateway().apply {
+            lookupResponder = { key ->
+                if (key == "LK1") listOf(summaryRow(1L, "LK1", "张三")) else emptyList()
+            }
+            photoResponder = { key -> if (key == "LK1") ByteArrayInputStream(JPEG_BYTES) else null }
+        }
+        val actions = people(contacts = contacts)
+        val image = actions.image("contact-photo:LK1")
+        assertEquals("image/jpeg", image.mimeType)
+        assertTrue(java.util.Arrays.equals(JPEG_BYTES, image.data))
+
+        contacts.photoResponder = { ByteArrayInputStream(byteArrayOf(1, 2, 3)) }
+        assertError("DECODE_FAILED") { actions.image("contact-photo:LK1") }
+
+        contacts.photoResponder = { null }
+        assertError("NOT_FOUND") { actions.image("contact-photo:LK1") }
+        assertError("NOT_FOUND") { actions.image("contact-photo:LK-missing") }
+
+        contacts.permitted = false
+        assertError("PERMISSION_DENIED") { actions.image("contact-photo:LK1") }
     }
 
     @Test
@@ -626,15 +760,39 @@ class PeopleActionsTest {
 
         // 邮箱精确查找由 M08 使用 NO COLLATE 大小写不敏感匹配并保留共享邮箱多条结果。
         val sharedContacts = FakeContactsGateway().apply {
-            dataResponder = { _, args, _ ->
-                if (args == listOf("vnd.android.cursor.item/email_v2", "shared@example.org")) {
-                    listOf(mapOf("contact_id" to 2L), mapOf("contact_id" to 3L))
-                } else emptyList()
+            dataResponder = { selection, args, _ ->
+                when {
+                    selection == "mimetype = ? AND data1 = ? COLLATE NOCASE" &&
+                        args == listOf("vnd.android.cursor.item/email_v2", "shared@example.org") -> listOf(
+                            mapOf("contact_id" to 2L),
+                            mapOf("contact_id" to 3L),
+                        )
+                    selection == "contact_id = ?" -> {
+                        val id = args?.getOrNull(0)
+                        listOf(
+                            mapOf(
+                                "_id" to (id?.toLongOrNull() ?: 0L),
+                                "mimetype" to "vnd.android.cursor.item/phone_v2",
+                                "data1" to "200$id",
+                                "data2" to 2,
+                                "is_primary" to 1,
+                            ),
+                        )
+                    }
+                    else -> emptyList()
+                }
             }
             contactsResponder = { selection, args, _ ->
                 if (selection == "_id IN (?,?)" && args == listOf("2", "3")) {
                     listOf(summaryRow(2L, "LK2", "李四"), summaryRow(3L, "LK3", "王五"))
                 } else emptyList()
+            }
+            lookupResponder = { key ->
+                when (key) {
+                    "LK2" -> listOf(summaryRow(2L, "LK2", "李四"))
+                    "LK3" -> listOf(summaryRow(3L, "LK3", "王五"))
+                    else -> emptyList()
+                }
             }
         }
         val shared = people(contacts = sharedContacts).call(
@@ -643,6 +801,12 @@ class PeopleActionsTest {
         )
         assertEquals(2, (shared["items"] as List<*>).size)
         assertEquals(listOf("LK2", "LK3"), (shared["items"] as List<*>).map { resource(it as Map<*, *>)["ref"] })
+        assertEquals(
+            listOf("2002", "2003"),
+            (shared["items"] as List<*>).map {
+                (((it as Map<*, *>)["phones"] as List<*>)[0] as Map<*, *>)["number"]
+            },
+        )
 
         contacts.permitted = false
         for (args in listOf(
@@ -683,6 +847,10 @@ class PeopleActionsTest {
         private val PNG_BYTES = byteArrayOf(
             0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
             0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        )
+        private val JPEG_BYTES = byteArrayOf(
+            0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(),
+            0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00,
         )
     }
 }

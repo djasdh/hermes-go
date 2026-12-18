@@ -1,4 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 隔离设备测试需要真实写入并清理联系人；仅声明在测试 APK，主 Manifest 不变。 -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.WRITE_CONTACTS" />
     <application>
         <uses-library android:name="android.test.runner" />
     </application>
