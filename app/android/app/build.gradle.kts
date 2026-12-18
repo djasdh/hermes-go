@@ -80,6 +80,12 @@ android {
     useLibrary("android.test.base")
     useLibrary("android.test.runner")
     ndkVersion = flutter.ndkVersion
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -112,6 +118,7 @@ android {
     }
 
     sourceSets {
+        getByName("main").assets.srcDir(repoRoot.resolve("third_party/sqlite-vec/notices"))
         getByName("arm64") {
             // Produced by runtime/hermes/build_runtime.py; missing until the runtime is built.
             assets.srcDir("../../../runtime/out/arm64-v8a/assets")
@@ -165,6 +172,8 @@ flutter {
 }
 
 dependencies {
+    // Apache-2.0：为 M03 提供可加载 sqlite-vec 的独立 SQLite 驱动。
+    implementation("androidx.sqlite:sqlite-bundled:2.7.1")
     implementation("androidx.core:core:1.17.0") // Apache-2.0，Android 16 实时活动通知
     // Bundled Chinese OCR. SDK statistics disclosed separately; initialization is opt-in per use.
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
