@@ -122,6 +122,8 @@ class PhoneSdkTests(unittest.TestCase):
             "apps", "open", "intent", "calendar_list", "mascot", "notify", "clipboard",
             "screen", "tap", "tap_xy", "type", "scroll", "key", "collect", "run",
             "handoff", "android_shell",
+            "media", "video", "audio", "contacts", "notifications", "embedding",
+            "vectors", "vision", "annotation", "resources", "search",
         })
 
         # 返回列表为副本，调用方修改不会污染内部状态。
@@ -396,7 +398,8 @@ class PhoneSdkTests(unittest.TestCase):
 
         calendar_doc = inspect.getdoc(phone.calendar_list)
         self.assertIn("start_date", calendar_doc)
-        self.assertIn("必填", calendar_doc)
+        self.assertIn("end_date", calendar_doc)
+        self.assertIn("action", calendar_doc)
 
         # 恶意 schema 文本与参数名只能进入文档/被拒绝，绝不能当代码执行。
         malicious = {

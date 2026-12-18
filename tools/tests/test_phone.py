@@ -26,6 +26,8 @@ EXPECTED = {
     "apps", "open", "intent", "calendar_list", "notify", "clipboard", "screen",
     "tap", "tap_xy", "type", "scroll", "key", "collect", "run", "handoff",
     "android_shell", "diagnostics", "mascot",
+    "media", "video", "audio", "contacts", "notifications", "embedding",
+    "vectors", "vision", "annotation", "resources", "search",
 }
 
 
