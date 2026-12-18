@@ -1,5 +1,6 @@
 package io.github.djasdh.hermes_go.phone
 
+import io.github.djasdh.hermes_go.offline.actions.PhoneActionException
 import io.github.djasdh.hermes_go.phone.background.Reasons
 import io.github.djasdh.hermes_go.phone.a11y.ScreenElement
 import io.github.djasdh.hermes_go.phone.a11y.ElementKind
@@ -29,6 +30,9 @@ interface PhoneEnv {
     fun backgroundUnavailable(): String
     fun system(): SystemApi
     fun androidShell(): PhoneShellExecutor? = null
+    /** Offline object/action groups; Android delegates to PhoneActions.call(context, name, args). */
+    fun dataAction(name: String, args: Map<String, Any?>): Map<String, Any?> =
+        throw IllegalStateException("data actions unavailable")
     fun uiText(): PhoneUiText = PhoneUiText.DEFAULT
     fun zone(): ZoneId
     /** Tells the person what to fix (accessibility off, …); at most once per task and kind. */
@@ -557,6 +561,7 @@ class PhoneCore(
                 is Either.Right -> result.value
             }
             if (!current(owner)) return stoppedOut(name)
+            if (PhoneToolCatalog.isDataGroup(name, a.map)) return dataAction(name, a, owner)
             return when (name) {
                 PhoneToolCatalog.ANDROID_SHELL -> androidShell(a, scope, owner)
                 PhoneToolCatalog.APPS -> apps(a, owner)
@@ -1934,6 +1939,33 @@ class PhoneCore(
         return Out(r.message, error = !r.ok, summary = ui.get("phone_log_notify", "通知"), decision = if (r.ok) "ok" else "failed") // l10n:keep test default
     }
 
+    /** One offline object-chain call. Successful maps are returned as JSON for Device to read;
+     * PhoneActionException keeps its stable phone error code instead of becoming INTERNAL_ERROR. */
+    private fun dataAction(name: String, a: Args, owner: PhoneTasks.Owner): Out {
+        if (!current(owner)) return stoppedOut(name)
+        val result = try {
+            env.dataAction(name, a.map.toMap())
+        } catch (error: PhoneActionException) {
+            if (!current(owner)) return stoppedOut(name)
+            val code = error.code.ifBlank { "ERROR" }
+            return Out(Json.write(linkedMapOf("code" to code, "message" to (error.message ?: "手机操作失败"))),
+                error = true, summary = name, decision = "error")
+        } catch (error: SecurityException) {
+            if (!current(owner)) return stoppedOut(name)
+            return Out(Json.write(linkedMapOf("code" to "PERMISSION_DENIED",
+                "message" to (error.message ?: "缺少访问权限"))),
+                error = true, summary = name, decision = "denied")
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return stoppedOut(name)
+        } catch (_: Exception) {
+            return Out(Json.write(linkedMapOf("code" to "INTERNAL_ERROR", "message" to "手机操作内部错误")),
+                error = true, summary = name, decision = "error")
+        }
+        if (!current(owner)) return stoppedOut(name)
+        return Out(Json.write(result), summary = name, decision = "ok")
+    }
+
     private fun calendarList(a: Args, owner: PhoneTasks.Owner): Out {
         val summary = PhoneToolCatalog.CALENDAR_LIST
         if (env.isLocked()) return locked(summary)
@@ -2992,7 +3024,7 @@ class PhoneCore(
             PhoneToolCatalog.SCREEN -> 12_000L
             PhoneToolCatalog.COLLECT, PhoneToolCatalog.RUN -> 120_000L
             PhoneToolCatalog.HANDOFF -> 30_000L
-            else -> 30_000L
+            else -> if (tool in PhoneToolCatalog.OBJECT_GROUPS) 600_000L else 30_000L
         }
     }
 }

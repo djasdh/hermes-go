@@ -2,6 +2,7 @@ package io.github.djasdh.hermes_go.phone.trace
 
 import io.github.djasdh.hermes_go.phone.PhoneCaller
 import io.github.djasdh.hermes_go.phone.PhoneTasks
+import io.github.djasdh.hermes_go.phone.PhoneToolCatalog
 import io.github.djasdh.hermes_go.phone.ToolOutput
 import io.github.djasdh.hermes_go.phone.runtime.PhonePlanResult
 import io.github.djasdh.hermes_go.phone.runtime.PlanOutcome
@@ -295,8 +296,7 @@ class PhoneTrace(
         const val MAX_CALLS = 1000
         const val MAX_WAITS = 2000
         const val MAX_STEPS_PER_TASK = 2000
-        private val TOOLS = setOf("apps", "open", "intent", "calendar_list", "notify", "clipboard", "screen", "collect",
-            "tap", "type", "scroll", "key", "tap_xy", "handoff", "android_shell", "diagnostics", "replay", "run", "task")
+        private val TOOLS = PhoneToolCatalog.TRACE_TOOL_NAMES
         /** Native producer metadata only; model-facing text and selectors are never parsed. */
         private fun readSteps(result: PhonePlanResult?, limit: Int): List<Map<String, Any?>> =
             result?.steps?.take(limit)?.map { step -> linkedMapOf(

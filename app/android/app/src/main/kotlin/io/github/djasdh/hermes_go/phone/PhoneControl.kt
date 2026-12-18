@@ -1175,6 +1175,9 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
 
     override fun system(): SystemApi = system
 
+    override fun dataAction(name: String, args: Map<String, Any?>): Map<String, Any?> =
+        io.github.djasdh.hermes_go.offline.actions.PhoneActions.call(app, name, args)
+
     override fun androidShell(): PhoneShellExecutor = PhoneShellExecutor { ownerId, command, timeoutMs, live, confirm ->
         shell.execute(ownerId, command, timeoutMs, live, confirm)
     }
