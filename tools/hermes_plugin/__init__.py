@@ -61,13 +61,18 @@ def register(ctx: Any, *, lifecycle: Any = None) -> None:
     # 生命周期层负责会话/任务归属、清理钩子和设备适配，插件只调用公开接口。
     lifecycle.register(ctx)
 
+    handlers = {}
     for raw_name, registered_name, description, parameters in iter_phone_tools():
         schema = hermes_schema(registered_name, description, parameters)
+        handlers[registered_name] = make_handler(lifecycle, raw_name)
         ctx.register_tool(
             name=registered_name,
             toolset=TOOLSET,
             schema=schema,
-            handler=make_handler(lifecycle, raw_name),
+            handler=handlers[registered_name],
             description=description,
             default_platforms=DEFAULT_PLATFORMS,
         )
+    if hasattr(ctx, 'register_system_prompt_section'):
+        from .code_bridge import register_code
+        register_code(ctx, lambda: handlers)

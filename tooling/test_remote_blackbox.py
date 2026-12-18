@@ -5,6 +5,7 @@
 Hermes Go 本机行为的远端对齐情况：
 
 * phone 工具定义注入、模型调用和真实手机回执；
+* 官方 ``execute_code`` 通过 ``hermes_phone`` 模块往返手机回执，以及禁用 phone 后无法获得回执；
 * ``tools.configure`` 对 phone 工具集的开关读写；
 * Live 设置持久化/脱敏，以及通过远端会话的语音委托；
 * 连接中断后自动重连、会话恢复和配置保留。
@@ -632,6 +633,11 @@ class RemoteBlackboxTests(unittest.TestCase):
             "HERMES_REMOTE_PROMPT",
             "请只调用 phone_apps 工具查询手机应用列表，不要打开任何应用，不要直接回答或编造结果。",
         )
+        self.execute_code_prompt = os.environ.get(
+            "HERMES_REMOTE_EXECUTE_CODE_PROMPT",
+            "请只调用 execute_code 工具运行以下 Python 代码，并把工具回执原样返回，不要直接回答或编造结果：\n"
+            "from hermes_phone import phone; print(phone.apps())",
+        )
         self.home = Path(tempfile.mkdtemp(prefix="hermes-remote-blackbox-"))
         self.addCleanup(shutil.rmtree, self.home, True)
 
@@ -1089,6 +1095,163 @@ class RemoteBlackboxTests(unittest.TestCase):
             )
 
         self._assert_phone_apps_receipt(tool_part.get("result"))
+
+    def _wait_for_tool_result(self, tool_name: str, prompt: str) -> Any:
+        submission_id = f"remote-blackbox-{uuid.uuid4()}"
+        self.desktop_request(
+            "prompt.submit",
+            {
+                "session_id": self.session_id,
+                "submission_id": submission_id,
+                "text": prompt,
+            },
+            timeout=self.prompt_timeout,
+        )
+        deadline = time.monotonic() + self.prompt_timeout
+        saw_busy = False
+        last_snapshot: dict[str, Any] | None = None
+        while time.monotonic() < deadline:
+            snapshot = self.state()
+            if not isinstance(snapshot, dict):
+                time.sleep(0.4)
+                continue
+            last_snapshot = snapshot
+            state = snapshot.get("state") or {}
+            if isinstance(state, dict) and state.get("busy") is True:
+                saw_busy = True
+            for part in self._parts(snapshot):
+                if part.get("type") == "tool-call" and part.get("toolName") == tool_name \
+                        and part.get("result") is not None:
+                    return part.get("result")
+            if saw_busy and isinstance(state, dict) and state.get("busy") is False:
+                time.sleep(0.6)
+                snapshot = self.state()
+                if isinstance(snapshot, dict):
+                    last_snapshot = snapshot
+                    for part in self._parts(snapshot):
+                        if part.get("type") == "tool-call" and part.get("toolName") == tool_name \
+                                and part.get("result") is not None:
+                            return part.get("result")
+                observed = sorted({
+                    str(part.get("toolName"))
+                    for part in self._parts(snapshot or {})
+                    if part.get("type") == "tool-call"
+                })
+                raise AssertionError(
+                    f"远端模型回合已结束，但没有 {tool_name} 工具调用/回执；观察到的工具调用={observed}"
+                )
+            time.sleep(0.4)
+        observed = sorted({
+            str(part.get("toolName"))
+            for part in self._parts(last_snapshot or {})
+            if part.get("type") == "tool-call"
+        })
+        raise AssertionError(
+            f"等待 {tool_name} 工具调用回执超时（{self.prompt_timeout:.1f}s），观察到的工具调用={observed}"
+        )
+
+    def _execute_code_result(self, raw_result: Any) -> tuple[dict[str, Any], str]:
+        payload: Any = raw_result
+        if isinstance(raw_result, str):
+            try:
+                payload = json.loads(raw_result)
+            except json.JSONDecodeError:
+                self.fail("execute_code 工具结果不是 Hermes execute_code JSON 回执")
+        self.assertIsInstance(payload, dict, "execute_code 工具结果缺少结构化回执")
+        assert isinstance(payload, dict)
+        output = payload.get("output")
+        text = output if isinstance(output, str) else ""
+        extra = payload.get("error")
+        if isinstance(extra, str):
+            text = f"{text}\n{extra}" if text else extra
+        hint = payload.get("hint")
+        if isinstance(hint, str):
+            text = f"{text}\n{hint}" if text else hint
+        return payload, text
+
+    def _assert_execute_code_phone_receipt(self, raw_result: Any) -> dict[str, Any]:
+        payload, text = self._execute_code_result(raw_result)
+        if payload.get("status") == "error" or payload.get("exit_code") not in (None, 0):
+            self.fail(
+                "TODO(远端适配): execute_code 执行 hermes_phone 脚本失败，未拿到手机回执："
+                + self.redactor.text(text[-2000:])
+            )
+        self.assertTrue(text.strip(), "execute_code 的 hermes_phone 脚本没有打印手机回执")
+        self.assertEqual(payload.get('tool_calls_made'), 1, '应通过官方 RPC 分发一次手机调用')
+        for name in ("设置", "示例", "com.android.settings", "com.example.fixture"):
+            if _flag("HERMES_REMOTE_PHONE_FIXTURE"):
+                self.assertIn(
+                    name,
+                    text,
+                    "TODO(远端适配): execute_code 内 from hermes_phone import phone; print(phone.apps()) "
+                    "未往返合成手机回执",
+                )
+        if _flag("HERMES_REMOTE_PHONE_FIXTURE"):
+            calls = [r for r in self._fake_phone_bridge.requests if r.get("method") == "tools/call"]
+            self.assertEqual(
+                [r["params"]["name"] for r in calls],
+                ["apps"],
+                "execute_code 的 hermes_phone 调用未往返合成手机桥",
+            )
+            self.assertEqual(
+                calls[0]["params"].get("_meta", {}).get("dsh-go/phone-caller", {}).get("sessionId"),
+                self.session_id,
+                "execute_code 手机回执缺少当前远端会话身份",
+            )
+            self.bridge.assert_no_secret(self._fake_phone_bridge.token)
+        else:
+            self.assertRegex(text, r"[a-zA-Z][\w]*(?:\.[\w]+){2,}", "缺少手机应用包名")
+            self.assertNotIn(
+                "com.example.fixture",
+                text,
+                "execute_code 收到离线夹具包名；真机模式没有连到真实手机",
+            )
+        return payload
+
+    def test_09_execute_code_hermes_phone_returns_phone_apps_receipt(self) -> None:
+        """工作流 P0.1：官方 execute_code 内 hermes_phone 往返真实手机回执。"""
+        self._require_phone_tools()
+        raw_result = self._wait_for_tool_result("execute_code", self.execute_code_prompt)
+        self._assert_execute_code_phone_receipt(raw_result)
+
+    def test_10_execute_code_hermes_phone_disabled_no_receipt(self) -> None:
+        """工作流 P0.2：禁用 phone 工具集后，execute_code 无法获得手机回执。"""
+        self._require_phone_tools()
+        disabled = self.desktop_request(
+            "tools.configure",
+            {"action": "disable", "names": ["phone"], "session_id": self.session_id},
+        )
+        self.assertIn("phone", disabled.get("changed") or [], "禁用 phone 未被远端接受")
+        baseline = len(self._fake_phone_bridge.requests) if _flag("HERMES_REMOTE_PHONE_FIXTURE") else 0
+        try:
+            raw_result = self._wait_for_tool_result("execute_code", self.execute_code_prompt)
+        finally:
+            restored = self.desktop_request(
+                "tools.configure",
+                {"action": "enable", "names": ["phone"], "session_id": self.session_id},
+            )
+        self.assertIn("phone", restored.get("changed") or [], "测试后重新启用 phone 失败")
+        payload, text = self._execute_code_result(raw_result)
+        self.assertEqual(payload.get("status"), "error")
+        self.assertRegex(text, r"hermes_phone|DISABLED|手机工具已关闭")
+        self.assertTrue(text.strip() or payload.get("error"), "禁用 phone 后 execute_code 没有产生可判定回执")
+        for forbidden in (
+            "com.android.settings",
+            "com.example.fixture",
+            "共 2 个应用（名称 · 包名）",
+        ):
+            self.assertNotIn(
+                forbidden,
+                text,
+                "禁用 phone 后 execute_code 仍获得了手机应用回执",
+            )
+        if _flag("HERMES_REMOTE_PHONE_FIXTURE"):
+            calls = [
+                r for r in self._fake_phone_bridge.requests[baseline:]
+                if r.get("method") == "tools/call"
+            ]
+            self.assertEqual(calls, [], "禁用 phone 后 execute_code 仍经手机桥调用了工具")
+            self.bridge.assert_no_secret(self._fake_phone_bridge.token)
 
     def test_03_phone_tool_switch_configuration(self) -> None:
         expected = _read_manifest_tools()

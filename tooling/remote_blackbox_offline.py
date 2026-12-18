@@ -56,14 +56,38 @@ class SyntheticProvider(http.server.BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(length).decode("utf-8"))
         tools = [item.get("function", {}).get("name") for item in request.get("tools") or []]
         messages = request.get("messages") or []
-        has_tool_result = any(isinstance(message, dict) and message.get("role") == "tool" for message in messages)
         last_user = ""
-        for message in reversed(messages):
+        last_user_index = -1
+        for index in range(len(messages) - 1, -1, -1):
+            message = messages[index]
             if isinstance(message, dict) and message.get("role") == "user" and isinstance(message.get("content"), str):
                 last_user = message["content"]
+                last_user_index = index
                 break
+        has_tool_result = any(
+            isinstance(message, dict) and message.get("role") == "tool"
+            for message in messages[last_user_index + 1:]
+        )
         if has_tool_result:
             answer: dict[str, object] = {"role": "assistant", "content": "手机应用列表已收到。"}
+        elif "hermes_phone" in last_user and ("execute_code" in tools or (
+            "tool_call" in tools and "execute_code" in json.dumps(request.get("tools"))
+        )):
+            direct = "execute_code" in tools
+            code = "from hermes_phone import phone\nprint(phone.apps())"
+            answer = {
+                "role": "assistant",
+                "tool_calls": [{
+                    "id": "call_execute_code_phone",
+                    "type": "function",
+                    "function": {
+                        "name": "execute_code" if direct else "tool_call",
+                        "arguments": json.dumps({"code": code}) if direct else json.dumps({
+                            "calls": [{"name": "execute_code", "arguments": {"code": code}}]
+                        }),
+                    },
+                }],
+            }
         elif "phone_apps" in last_user and ("phone_apps" in tools or (
             "tool_call" in tools and "phone_apps" in json.dumps(request.get("tools"))
         )):
@@ -254,6 +278,8 @@ webapp:
             "test_06_reconnect_restores_remote_session_and_configuration",
             "test_07_live_delegation_phone_apps_receipt",
             "test_08_catalog_refresh_without_redeploy",
+            "test_09_execute_code_hermes_phone_returns_phone_apps_receipt",
+            "test_10_execute_code_hermes_phone_disabled_no_receipt",
         ]
         command = [sys.executable, "-B", "-m", "unittest", "-v"]
         command.extend(

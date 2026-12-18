@@ -10,8 +10,10 @@ TOOLS = Path(__file__).resolve().parents[1] / 'tools'
 def package(target: Path) -> None:
     target.mkdir(parents=True, exist_ok=False)
     shutil.copyfile(TOOLS / 'remote_phone.py', target / '__init__.py')
+    for name in ('code_bridge.py', 'phone_sdk.py'):
+        shutil.copyfile(TOOLS / 'hermes_plugin' / name, target / name)
     (target / 'plugin.yaml').write_text('''name: hermes-phone
-version: 2.0.0
+version: 2.1.0
 description: 从 Hermes Go 连接获取手机工具定义，调用转发给当前会话。
 author: Hermes Go
 provides_middleware:

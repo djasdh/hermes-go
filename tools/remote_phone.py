@@ -61,14 +61,15 @@ def register(ctx):
         name = schema['name']
         if registry.get_entry(name) is not None:
             raise ValueError('该名称已由其他插件注册')
+        handler = handler_for(name, schema)
         handle = ctx.register_tool(name=name, toolset='phone', schema=schema, description=schema['description'],
-                                   default_platforms=('cli',), check_fn=enabled, handler=handler_for(name, schema))
+                                   default_platforms=('cli',), check_fn=enabled, handler=handler)
         if handle is None:
             raise ValueError('手机工具名称冲突')
-        registrations[name] = (schema, handle)
+        registrations[name] = (schema, handle, handler)
 
     def replace(desired):
-        for name, (schema, handle) in list(registrations.items()):
+        for name, (schema, handle, _) in list(registrations.items()):
             if desired.get(name) != schema:
                 handle.dispose()
                 del registrations[name]
@@ -103,3 +104,11 @@ def register(ctx):
 
     ctx.register_middleware('tool_execution', middleware)
     ctx.register_rpc('catalog', sync)
+    if hasattr(ctx, 'register_system_prompt_section'):
+        from .code_bridge import register_code
+
+        def handlers():
+            with lock:
+                return {name: item[2] for name, item in registrations.items()}
+
+        register_code(ctx, handlers, enabled)

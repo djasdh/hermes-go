@@ -17,6 +17,37 @@ Flutter 的 `PhonePanel` 通过 `PhoneChannel` 查询和更新本机配置。And
 
 ## 本机 Hermes 工具调用
 
+### Python 原子调用
+
+本机插件 1.1.0、远端插件 2.1.0 在 Hermes 1.0.4 的 `execute_code` 内提供以下调用方式。需要同时启用代码执行和手机工具，远端需部署完整新版插件并连接手机。`hermes_phone` 是会话内生成的模块，不是系统 Python 包。
+
+```python
+from hermes_phone import phone, PhoneError
+import inspect
+
+print(phone.tools())
+print(inspect.signature(phone.apps))
+print(phone.describe('apps'))
+try:
+    for keyword in ('设置', '相机'):
+        print(keyword, phone.apps(query=keyword))
+except PhoneError as exc:
+    print(exc.code, exc.message, exc.effect)
+```
+
+短名称来自当前注册表去掉 `phone_` 前缀。只接受关键字参数；成功返回原回执的 `data`，图像可在 `images` 中读取。`effect` 为 `possible` 时操作可能已发生。脚本在远端执行时中间数据也会送往远端内核。新注册工具或参数变更后可重置内核或开启新会话刷新函数签名。
+
+Hermes 1.0.4 没有公开的沙箱工具扩展点。`code_bridge.py` 在进程内包装 `_sandbox_tools_for` 和 `generate_hermes_tools_module`，按当前执行上下文取插件持有的注册项与会话授权交集，通过官方 `hermes_tools` RPC 计数和分发。持久套接字对手机操作关闭断线重发。适配依赖该版本内部接口及生成模板，升级 Hermes 时须重跑以下本机黑盒及[远端十项黑盒](remote-blackbox-test.md)。验证范围为本机执行内核和远端 Gateway 上的本地 Python 内核，独立 SSH、Docker 等文件 RPC 后端尚未验收。
+
+```sh
+HERMES_OFFLINE_SOURCE="$PWD/runtime/out/arm64-v8a/rootfs/opt/hermes-go/hermes-agent" \
+  /path/to/hermes/venv/bin/python -B tooling/phone_code_blackbox.py
+```
+
+### 工具注册与部署
+
+拟议的相册、视频、表情包、通知、联系人、日历和个人时间线工具，以及它们与现有操控工具的组合，见[从用户心愿到手机工具](offline-phone-tools.md)。
+
 模型可见的手机工具统一从 `hermes_mcp.phone.TOOLS` 生成。插件安装阶段由 `render_manifest` 写入 `provides_tools`，无需另改 YAML。远端通过同一注册表获取定义并按名称分发，见[远端工具注入与黑盒测试](remote-blackbox-test.md)。
 
 系统通知中的手机控制状态、授权和反问回执见 [Hermes Android 实时活动与 Desktop 联调](hermes-live-updates.md)。
