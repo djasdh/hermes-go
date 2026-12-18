@@ -1,5 +1,7 @@
 # 离线检索：独立模块需求与字段
 
+上层设计见[离线能力组合与手机工具](offline-phone-tools.md)。
+
 对应[需求和证据](offline-multimodal-search.md)。本次只交付独立 Kotlin 能力与简单单测，不注册系统组件、不接 Agent、UI 或后台任务。以下为逻辑接口，Android 上下文、数据库和回调由调用者显式提供。
 
 **无状态**：仅 M01、M02 推理可持有加载的模型。其他调用不依赖上次调用、全局缓存、单例连接或内存记录。M03、M09 使用调用方指定的私有数据库保存业务数据；M02 修正传入原结果和当前结果，返回新值，由调用方持有。流式操作结束、失败或取消均释放资源，返回的流由接收者关闭。
@@ -19,6 +21,8 @@
 - `updateResult / addTags / removeTags / resetResult`：Agent 或用户传入当前值、作者、时间和补丁。可修正判断、配文、描述、语气、含义、主体、动作、情绪、标签、场景和别名；省略不改，显式空值可清除可空字段。版本递增，恢复需传同 ID 原值。获取或丢弃结果由持有者完成，不建隐式结果库。
 
 ## M03 向量数据库
+
+实现使用 AndroidX `sqlite-bundled` 2.7.1 和 [sqlite-vec 0.1.9](../../third_party/sqlite-vec/README.md)。调用方指定独立的应用私有向量库，不与 M09 的系统 SQLite 连接混用同一文件。每次调用独立加载 APK 内的 `libhermes_vec.so`，沿用原表、小端 Float32 BLOB 与索引，旧库关闭后可直接读取。SQL 先按空间、来源、模态、时间和排除项过滤，再用 `vec_distance_cosine` 算距离，同分按 ID 升序取 Top-K。原生 Float32 运算与 Kotlin Double 基线存在微小舍入差异。未使用近似索引；[设备测试与性能](storage-comparison/README.md)。
 
 - 显式指定数据库，`upsert / upsertBatch / get / search / delete / deleteByFilter / count / getStats / clear`。余弦相似度，拒绝零向量、非有限值和同空间维度冲突。不同空间隔离。
 - 记录 `id/spaceId/sourceType/sourceId/modality:String, vector:FloatArray, startMs/endMs/sourceTime:Long?, sourceVersion:String?, createdAt/updatedAt:Long`。只存向量与索引字段。
