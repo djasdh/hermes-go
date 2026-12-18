@@ -24,8 +24,8 @@ import hermes_plugin  # noqa: E402
 
 PLUGIN_DIR = TOOLS_DIR / "hermes_plugin"
 
-# 与 Kotlin PhoneToolCatalog 一致的 17 个对模型工具（排除 diagnostics）。
-RAW_TOOL_NAMES = {
+# 保留已有能力的回归基线，新增工具不必在测试中再登记一次。
+REQUIRED_TOOLS = {
     "apps",
     "open",
     "intent",
@@ -44,6 +44,7 @@ RAW_TOOL_NAMES = {
     "android_shell",
     "mascot",
 }
+RAW_TOOL_NAMES = set(phone.TOOLS) - {'diagnostics'}
 EXPECTED_TOOLS = {f"phone_{name}" for name in RAW_TOOL_NAMES}
 
 
@@ -93,40 +94,78 @@ def parse_json(text: str) -> dict[str, Any]:
     return payload
 
 
+def parse_manifest_tools(manifest: str) -> list[str]:
+    lines = manifest.splitlines()
+    start = lines.index("provides_tools:")
+    declared: list[str] = []
+    for line in lines[start + 1 :]:
+        match = re.fullmatch(r"\s+-\s+(\S+)\s*", line)
+        if match is None:
+            break
+        declared.append(match.group(1))
+    return declared
+
+
 class ManifestTests(unittest.TestCase):
-    def test_manifest_declares_exactly_the_seventeen_prefixed_tools(self) -> None:
+    def test_manifest_template_has_no_manual_provides_tools(self) -> None:
         manifest = (PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8")
         self.assertRegex(manifest, r"(?m)^name:\s*hermes-phone\s*$")
         self.assertRegex(manifest, r"(?m)^version:\s*\S+")
         self.assertRegex(manifest, r"(?m)^description:\s*\S+")
-        lines = manifest.splitlines()
-        start = lines.index("provides_tools:")
-        declared: list[str] = []
-        for line in lines[start + 1 :]:
-            match = re.fullmatch(r"\s+-\s+(\S+)\s*", line)
-            if match is None:
-                break
-            declared.append(match.group(1))
-        self.assertEqual(len(declared), 17)
-        self.assertEqual(set(declared), EXPECTED_TOOLS)
+        self.assertNotIn("provides_tools", manifest)
         self.assertNotIn("phone_diagnostics", manifest)
+
+    def test_render_manifest_appends_all_registered_tools(self) -> None:
+        manifest = (PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8")
+        rendered = hermes_plugin.render_manifest(manifest)
+        declared = parse_manifest_tools(rendered)
+        self.assertTrue(REQUIRED_TOOLS <= RAW_TOOL_NAMES)
+        self.assertEqual(len(declared), len(EXPECTED_TOOLS))
+        self.assertEqual(set(declared), EXPECTED_TOOLS)
+        self.assertNotIn("phone_diagnostics", rendered)
         self.assertNotIn("diagnostics", declared)
+        self.assertTrue(rendered.startswith(manifest))
+        # 保留模板中的其他字段与钩子声明。
+        self.assertIn("provides_middleware:", rendered)
+        self.assertIn("provides_hooks:", rendered)
+
+    def test_render_manifest_is_idempotent_and_replaces_old_list(self) -> None:
+        manifest = (PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8")
+        rendered = hermes_plugin.render_manifest(manifest)
+        self.assertEqual(hermes_plugin.render_manifest(rendered), rendered)
+        self.assertEqual(rendered.count("provides_tools:"), 1)
+
+        old = (
+            "name: hermes-phone\n"
+            "provides_tools:\n"
+            "  - phone_diagnostics\n"
+            "  - stale_tool\n"
+            "provides_hooks:\n"
+            "  - on_session_end\n"
+        )
+        migrated = hermes_plugin.render_manifest(old)
+        self.assertNotIn("stale_tool", migrated)
+        self.assertNotIn("phone_diagnostics", migrated)
+        self.assertIn("provides_hooks:\n  - on_session_end", migrated)
+        self.assertEqual(set(parse_manifest_tools(migrated)), EXPECTED_TOOLS)
+        self.assertEqual(migrated.count("provides_tools:"), 1)
 
 
 class RegistrationTests(unittest.TestCase):
-    def test_register_lifecycle_and_seventeen_tools(self) -> None:
+    def test_register_lifecycle_and_all_tools(self) -> None:
         lifecycle = FakeLifecycle()
         ctx, tools = register_with(lifecycle)
 
         self.assertEqual(lifecycle.registered, [ctx])
-        self.assertEqual(len(ctx.tools), 17)
+        self.assertEqual(len(ctx.tools), len(EXPECTED_TOOLS))
         self.assertEqual(set(tools), EXPECTED_TOOLS)
         self.assertNotIn("phone_diagnostics", tools)
         self.assertEqual(len(tools), len(ctx.tools))
 
         manifest = (PLUGIN_DIR / "plugin.yaml").read_text(encoding="utf-8")
+        rendered = hermes_plugin.render_manifest(manifest)
         for name in EXPECTED_TOOLS:
-            self.assertIn(f"- {name}", manifest)
+            self.assertIn(f"- {name}", rendered)
 
     def test_registration_reuses_existing_schema_without_rewriting(self) -> None:
         before = copy.deepcopy(phone.TOOLS)
@@ -179,7 +218,7 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(len(created), 1)
         lifecycle = created[0]
         self.assertEqual(lifecycle.registered, [ctx])
-        self.assertEqual(len(ctx.tools), 17)
+        self.assertEqual(len(ctx.tools), len(EXPECTED_TOOLS))
         tools = {item["name"]: item for item in ctx.tools}
         result = parse_json(tools["phone_screen"]["handler"]({"mode": "image"}))
         self.assertEqual(result, {"success": True, "data": {"name": "screen"}})

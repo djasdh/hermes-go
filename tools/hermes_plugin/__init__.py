@@ -18,7 +18,36 @@ from .phone_tools import (
     make_handler,
 )
 
-__all__ = ["register"]
+__all__ = ["register", "render_manifest"]
+
+
+def render_manifest(template: str) -> str:
+    """根据统一注册表向清单模板追加 ``provides_tools`` 列表。
+
+    已有的顶层 ``provides_tools`` 块会被替换，保证重复渲染幂等，并阻止手工清单
+    与工具定义漂移。
+    """
+    if not isinstance(template, str):
+        raise TypeError("template 必须是字符串")
+    kept: list[str] = []
+    skipping = False
+    for line in template.splitlines():
+        if skipping:
+            if not line.strip() or line[:1] in (" ", "\t"):
+                continue
+            skipping = False
+        if line.startswith("provides_tools:"):
+            skipping = True
+            continue
+        kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    kept.append("provides_tools:")
+    kept.extend(
+        f"  - {registered_name}"
+        for _raw_name, registered_name, _description, _parameters in iter_phone_tools()
+    )
+    return "\n".join(kept) + "\n"
 
 
 def register(ctx: Any, *, lifecycle: Any = None) -> None:
