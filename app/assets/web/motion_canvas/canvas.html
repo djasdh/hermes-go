@@ -14,14 +14,13 @@
   <script>
     (function () {
       var frame = document.getElementById('frame');
+      var lastReportedHeight = -1;
 
       function clampHeight(value) {
         var n = Math.ceil(Number(value) || 0);
         if (!isFinite(n) || n <= 0) return 0;
         return Math.max(48, Math.min(8000, n));
       }
-
-      var lastReportedHeight = -1;
 
       function report(rawHeight, force) {
         var h = clampHeight(rawHeight);
@@ -36,14 +35,284 @@
         } catch (e) {}
       }
 
+      function postToFrame(message) {
+        try {
+          if (frame && frame.contentWindow) frame.contentWindow.postMessage(message, '*');
+        } catch (e) {}
+      }
+
+      function postViewport() {
+        if (!frame || !frame.contentWindow) return;
+        postToFrame({
+          source: 'hermes-canvas',
+          type: 'viewport',
+          height: Math.max(0, Math.round(window.innerHeight || 0))
+        });
+      }
+
       window.addEventListener('message', function (event) {
         // 只接受来自内部沙箱 iframe 的消息。
         if (!frame || event.source !== frame.contentWindow) return;
         var data = event.data;
-        if (!data || typeof data !== 'object') return;
-        if (data.source !== 'hermes-canvas' || data.type !== 'height') return;
-        report(data.height, data.force === true);
+        if (!data || typeof data !== 'object' || data.source !== 'hermes-canvas') return;
+        if (data.type === 'height') {
+          report(data.height, data.force === true);
+          return;
+        }
+        if (data.type === 'ready') {
+          postViewport();
+          return;
+        }
+        if (data.type === 'scrollBy') {
+          var deltaY = Number(data.deltaY);
+          if (isFinite(deltaY) && deltaY !== 0) window.scrollBy(0, deltaY);
+        }
       });
+
+      window.addEventListener('resize', postViewport);
+
+      // 注入到沙箱 iframe 内部的运行时：高度测量、重新测量、拖动平移/滚动。
+      // 使用函数源码注入 srcdoc，避免维护一长串难以检查的字符串拼接。
+      function frameRuntime() {
+        (function () {
+          var root = document.documentElement;
+          var last = -1;
+          var viewportHeight = 0;
+          var scrollableY = false;
+          var touchActionReady = false;
+
+          var panX = 0;
+          var panY = 0;
+          var panPointerId = null;
+          var panStartX = 0;
+          var panStartY = 0;
+          var panLastY = 0;
+          var panBaseX = 0;
+          var panBaseY = 0;
+          var panMoved = false;
+          var suppressClick = false;
+          var suppressTimer = 0;
+
+          function nowBody() {
+            return document.body;
+          }
+
+          function contentHeight() {
+            var b = nowBody();
+            var d = root;
+            if (!b || !d) return 0;
+            var h = Math.max(
+              b.scrollHeight,
+              b.offsetHeight,
+              d.scrollHeight,
+              d.offsetHeight,
+              Math.ceil(d.getBoundingClientRect().height || 0)
+            );
+            return Math.ceil(h);
+          }
+
+          function applyPan() {
+            var b = nowBody();
+            if (!b || !b.style) return;
+            var vw = window.innerWidth || root.clientWidth || 320;
+            var vh = viewportHeight || window.innerHeight || 320;
+            var maxX = Math.max(48, Math.min(vw * 0.45, 420));
+            var maxY = Math.max(32, Math.min(vh * 0.45, 360));
+            if (panX > maxX) panX = maxX;
+            else if (panX < -maxX) panX = -maxX;
+            if (panY > maxY) panY = maxY;
+            else if (panY < -maxY) panY = -maxY;
+            b.style.transform =
+              'translate3d(' + Math.round(panX * 100) / 100 + 'px,' + Math.round(panY * 100) / 100 + 'px,0)';
+          }
+
+          function syncInteractionMode(height) {
+            var b = nowBody();
+            if (!root || !b) return;
+            var h = height > 0 ? height : contentHeight();
+            // 画布比可见视口高时，纵向拖动用于滚动长图解；否则纵向拖动用于平移。
+            var next = viewportHeight > 0 && h > viewportHeight + 4;
+            var resolved = touchActionReady && next === scrollableY;
+            touchActionReady = true;
+            scrollableY = next;
+            try {
+              root.style.touchAction = 'none';
+              b.style.touchAction = 'none';
+            } catch (e) {}
+            if (!resolved) {
+              if (scrollableY && panY !== 0) {
+                panY = 0;
+                applyPan();
+              }
+            }
+          }
+
+          function measure(force) {
+            try {
+              var h = contentHeight();
+              if (h > 0 && (force || h !== last)) {
+                last = h;
+                parent.postMessage({ source: 'hermes-canvas', type: 'height', height: h, force: !!force }, '*');
+              }
+              syncInteractionMode(h);
+            } catch (e) {}
+          }
+
+          function isControl(target) {
+            try {
+              if (!target || !target.closest) return false;
+              return !!target.closest(
+                'input,textarea,select,option,button,a,label,summary,audio,video,[contenteditable="true"],[data-hermes-no-pan]'
+              );
+            } catch (e) {
+              return false;
+            }
+          }
+
+          function finishPan(e) {
+            if (panPointerId !== e.pointerId) return;
+            if (panMoved) {
+              suppressClick = true;
+              if (suppressTimer) {
+                try { clearTimeout(suppressTimer); } catch (err) {}
+              }
+              suppressTimer = setTimeout(function () {
+                suppressClick = false;
+                suppressTimer = 0;
+              }, 80);
+            }
+            panPointerId = null;
+            panMoved = false;
+            if (root && root.classList) root.classList.remove('hermes-panning');
+          }
+
+          // 目标元素自己处理拖动时可调用 preventDefault/stopPropagation 退出画布平移。
+          window.addEventListener('pointerdown', function (e) {
+            if (panPointerId !== null) return;
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            if (e.defaultPrevented || isControl(e.target)) return;
+            panPointerId = e.pointerId;
+            panStartX = e.clientX;
+            panStartY = e.clientY;
+            panLastY = e.clientY;
+            panBaseX = panX;
+            panBaseY = panY;
+            panMoved = false;
+          });
+
+          window.addEventListener('pointermove', function (e) {
+            if (panPointerId !== e.pointerId) return;
+            var dx = e.clientX - panStartX;
+            var dy = e.clientY - panStartY;
+            if (!panMoved) {
+              if (Math.sqrt(dx * dx + dy * dy) < 6) return;
+              panMoved = true;
+              if (root && root.classList) root.classList.add('hermes-panning');
+            }
+            if (e.cancelable) {
+              try { e.preventDefault(); } catch (err) {}
+            }
+            if (scrollableY) {
+              var stepY = e.clientY - panLastY;
+              panLastY = e.clientY;
+              if (stepY !== 0) {
+                parent.postMessage({ source: 'hermes-canvas', type: 'scrollBy', deltaY: -stepY }, '*');
+              }
+              panY = 0;
+            } else {
+              panY = panBaseY + dy;
+            }
+            panX = panBaseX + dx;
+            applyPan();
+          }, { passive: false });
+
+          window.addEventListener('pointerup', finishPan);
+          window.addEventListener('pointercancel', finishPan);
+          window.addEventListener('blur', function () {
+            panPointerId = null;
+            panMoved = false;
+            if (root && root.classList) root.classList.remove('hermes-panning');
+          });
+          window.addEventListener('click', function (e) {
+            if (!suppressClick) return;
+            suppressClick = false;
+            try {
+              e.preventDefault();
+              e.stopPropagation();
+            } catch (err) {}
+          }, true);
+
+          window.addEventListener('message', function (event) {
+            var data = event.data;
+            if (!data || typeof data !== 'object' || data.source !== 'hermes-canvas') return;
+            if (data.type === 'remeasure') {
+              measure(true);
+            } else if (data.type === 'viewport') {
+              var h = Number(data.height);
+              if (isFinite(h) && h >= 0) {
+                viewportHeight = h;
+                syncInteractionMode(0);
+                applyPan();
+              }
+            }
+          });
+
+          var scheduled = false;
+          function schedule() {
+            if (scheduled) return;
+            scheduled = true;
+            setTimeout(function () {
+              scheduled = false;
+              measure(false);
+            }, 32);
+          }
+
+          if (window.ResizeObserver) {
+            try {
+              var ro = new ResizeObserver(schedule);
+              ro.observe(document.documentElement);
+              ro.observe(document.body);
+              document.querySelectorAll('body *').forEach(function (el) { ro.observe(el); });
+            } catch (e) {}
+          }
+          if (window.MutationObserver) {
+            try {
+              new MutationObserver(schedule).observe(document.documentElement, {
+                childList: true,
+                subtree: true,
+                characterData: true
+              });
+            } catch (e) {}
+          }
+
+          window.addEventListener('load', function () { measure(false); });
+          window.addEventListener('error', schedule);
+          window.addEventListener('transitionend', schedule, true);
+          window.addEventListener('animationend', schedule, true);
+          window.addEventListener('animationiteration', schedule, true);
+          window.addEventListener('click', function () {
+            setTimeout(function () { measure(false); }, 60);
+            setTimeout(function () { measure(false); }, 240);
+          });
+          window.addEventListener('input', function () { setTimeout(function () { measure(false); }, 60); });
+          window.addEventListener('change', function () { setTimeout(function () { measure(false); }, 60); });
+          window.addEventListener('resize', function () {
+            syncInteractionMode(0);
+            applyPan();
+          });
+
+          try {
+            parent.postMessage({ source: 'hermes-canvas', type: 'ready' }, '*');
+          } catch (e) {}
+          setTimeout(function () { measure(false); }, 0);
+          setTimeout(function () { measure(false); }, 30);
+          setTimeout(function () { measure(false); }, 120);
+          setTimeout(function () { measure(false); }, 400);
+          setTimeout(function () { measure(false); }, 900);
+          setTimeout(function () { measure(false); }, 1600);
+          setInterval(function () { measure(false); }, 400);
+        })();
+      }
 
       function color(value, fallback) {
         return typeof value === 'string' && /^[#(),.%\w\s-]+$/.test(value) ? value : fallback;
@@ -51,11 +320,7 @@
 
       window.HermesMotionCanvas = {
         remeasure: function () {
-          try {
-            if (frame && frame.contentWindow) {
-              frame.contentWindow.postMessage({ source: 'hermes-canvas', type: 'remeasure' }, '*');
-            }
-          } catch (e) {}
+          postToFrame({ source: 'hermes-canvas', type: 'remeasure' });
         },
         render: function (payload) {
           var p = payload;
@@ -82,46 +347,24 @@
           var base = '<style>' + vars +
             '*{box-sizing:border-box}' +
             'html,body{margin:0;padding:0;background:var(--h-bg);font-family:var(--h-font);color:var(--h-fg);font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}' +
-            'body{background:var(--h-bg);overflow-x:hidden;word-break:break-word}' +
+            'html,body{touch-action:none}' +
+            'body{background:var(--h-bg);overflow-x:hidden;word-break:break-word;will-change:transform}' +
+            'html.hermes-panning,html.hermes-panning *{cursor:grabbing!important;-webkit-user-select:none!important;user-select:none!important}' +
             'button,input,select,textarea{font:inherit}' +
             'a{color:var(--h-primary)}' +
             'svg{max-width:100%}' +
             '</style>';
 
-          var measure = '<script>(function(){' +
-            'var last=-1;' +
-            'function measure(force){' +
-            'try{' +
-            'var b=document.body,d=document.documentElement;' +
-            'if(!b||!d)return;' +
-            'var h=Math.max(b.scrollHeight,b.offsetHeight,d.scrollHeight,d.offsetHeight,Math.ceil(d.getBoundingClientRect().height||0));' +
-            'h=Math.ceil(h);' +
-            'if(h>0&&(force||h!==last)){last=h;parent.postMessage({source:"hermes-canvas",type:"height",height:h,force:!!force},"*");}' +
-            '}catch(e){}' +
-            '}' +
-            'window.addEventListener("message",function(event){if(event.data&&event.data.source==="hermes-canvas"&&event.data.type==="remeasure"){measure(true);}});' +
-            'var scheduled=false;' +
-            'function schedule(){if(scheduled)return;scheduled=true;setTimeout(function(){scheduled=false;measure(false);},32);}' +
-            'if(window.ResizeObserver){try{var ro=new ResizeObserver(schedule);ro.observe(document.documentElement);ro.observe(document.body);document.querySelectorAll("body *").forEach(function(el){ro.observe(el);});}catch(e){}}' +
-            'if(window.MutationObserver){try{new MutationObserver(schedule).observe(document.documentElement,{childList:true,subtree:true,characterData:true});}catch(e){}}' +
-            'window.addEventListener("load",function(){measure(false);});' +
-            'window.addEventListener("error",schedule);' +
-            'window.addEventListener("transitionend",schedule,true);' +
-            'window.addEventListener("animationend",schedule,true);' +
-            'window.addEventListener("animationiteration",schedule,true);' +
-            'window.addEventListener("click",function(){setTimeout(function(){measure(false);},60);setTimeout(function(){measure(false);},240);});' +
-            'window.addEventListener("input",function(){setTimeout(function(){measure(false);},60);});' +
-            'window.addEventListener("change",function(){setTimeout(function(){measure(false);},60);});' +
-            'setTimeout(function(){measure(false);},0);setTimeout(function(){measure(false);},30);setTimeout(function(){measure(false);},120);setTimeout(function(){measure(false);},400);setTimeout(function(){measure(false);},900);setTimeout(function(){measure(false);},1600);' +
-            'setInterval(function(){measure(false);},400);' +
-            '})();<\/script>';
-
           var csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; script-src \'unsafe-inline\'; img-src data: blob:; font-src data:; connect-src \'none\'; media-src \'none\'; frame-src \'none\';">';
 
+          var runtime = '<script>(' + frameRuntime.toString() + ')();<\/script>';
+
+          lastReportedHeight = -1;
+          try { window.scrollTo(0, 0); } catch (e) {}
           frame.style.height = '120px';
           frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8">' +
             '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-            csp + base + '</head><body>' + String(p.html == null ? '' : p.html) + measure + '</body></html>';
+            csp + base + '</head><body>' + String(p.html == null ? '' : p.html) + runtime + '</body></html>';
         }
       };
     })();

@@ -35,10 +35,13 @@ hermes-go 对话首页支持把模型生成的 HTML / SVG / 动画作为可交�
 - 壳页面把内容 `scrollHeight` 通过 `ResizeObserver` / `MutationObserver` / 定时器测量，经 `parent.postMessage` 交给外层，外层只接受 `event.source === frame.contentWindow` 的消息，再通过 JS 通道 `HermesCanvasBridge` 回传 Flutter。
 - Flutter 侧自动调整卡片高度（内联 clamp 120–520），通过 `window.HermesMotionCanvas.render(payload)` 注入当前主题的 CSS 变量（`--h-fg`、`--h-primary`、`--h-primary-container`、`--h-on-primary-container`、`--h-surface`、`--h-surface-high`、`--h-muted`、`--h-border`、`color-scheme`），浅/暗色同步。
 - 导航白名单：`about:`、`data:`、`file:///android_asset/`、`https://appassets.androidplatform.net/`，其余外部 URL 一律拦截。
-- 内联卡片：`GlassSurface(card)` 标题栏「交互图解」+ 「全屏」按钮 + WebView；全屏页 `HermesCanvasFullscreenPage` 使用 `AppBackdrop` + 返回圆钮 + 铺满区域的画布，可滚动查看长内容。
+- 内联卡片：`GlassSurface(card)` 标题栏「交互图解」+ 「刷新图解」按钮 + 「全屏」按钮 + WebView；全屏页 `HermesCanvasFullscreenPage` 使用 `AppBackdrop` + 返回圆钮 + 铺满区域的画布，可滚动查看长内容。
+- 刷新按钮调用 `render(payload)` 重新加载当前图解 HTML、重置平移/滚动并重新测量高度；它是重新渲染而非仅重新测量。
+- 画布支持按住图解拖动：内容高度不超过可见视口时用 `translate3d` 平移内容（限制在可视范围内，避免拖出丢失）；内容高度超过可见视口时纵向拖动用于滚动长图解，横向仍可平移。按钮、输入框、链接等控件不劫持拖动，目标元素可通过 `preventDefault()` / `stopPropagation()` 自行接管手势。WebView 使用 `EagerGestureRecognizer` 优先接管触摸拖动，避免外层消息列表滚动抢走手势。
 - 生成画布可包含的 CSS 变量可用于适配宿主主题，例如 `color: var(--h-fg)`、`background: var(--h-primary-container)`。
 
 ## 测试
 
 - `test/ui/hermes_rich_message_test.dart`：解析器（混排、多个块、普通围栏、未闭合、空块、标题）与 `HermesRichMessage` 渲染（注入假画布验证内联卡片与流式占位）。
-- WebView 的真实渲染与高度联动需要在 Android 真机上验证。
+- `test/ui/hermes_canvas_test.dart`：用假的 `WebViewPlatform` 验证画布加载、刷新按钮重新调用 `render`（不是仅 `remeasure`）、WebView 手势优先级，以及壳页面包含拖动平移/滚动和刷新重置逻辑。
+- WebView 的真实渲染、iframe 消息、拖动与高度联动已通过真机验证。

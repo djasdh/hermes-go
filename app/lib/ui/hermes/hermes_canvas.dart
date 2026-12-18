@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -126,16 +128,29 @@ class _HermesCanvasBlockState extends State<HermesCanvasBlock> {
     }
   }
 
-  Future<void> _remeasure() async {
+  Future<void> _refresh() async {
     final controller = _controller;
-    if (controller == null || !_ready || !mounted) return;
-    try {
-      await controller.runJavaScript(
-        'window.HermesMotionCanvas && window.HermesMotionCanvas.remeasure && window.HermesMotionCanvas.remeasure();',
-      );
-    } catch (_) {
-      // A WebView can be disposed while the card is leaving the tree.
+    if (controller == null) {
+      unawaited(_init());
+      return;
     }
+    if (!mounted) return;
+    if (_failed || !_ready) {
+      setState(() {
+        _failed = false;
+        _loaded = false;
+      });
+      _ready = false;
+      try {
+        await controller.loadFlutterAsset('assets/web/motion_canvas/canvas.html');
+      } catch (_) {
+        if (mounted) setState(() => _failed = true);
+      }
+      return;
+    }
+    // Re-render the current diagram from its source HTML: this reloads the
+    // sandbox iframe, resets its interaction state, and re-measures height.
+    await _pushPayload();
   }
 
   @override
@@ -175,7 +190,13 @@ class _HermesCanvasBlockState extends State<HermesCanvasBlock> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        WebViewWidget(controller: controller),
+        WebViewWidget(
+          controller: controller,
+          // 让 WebView 优先接管画布内的触摸拖动，避免外层消息列表滚动抢走手势。
+          gestureRecognizers: <Factory<OneSequenceGestureRecognizer>>{
+            Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new),
+          },
+        ),
         if (!_loaded)
           IgnorePointer(
             child: Center(
@@ -221,13 +242,13 @@ class _HermesCanvasBlockState extends State<HermesCanvasBlock> {
                 ),
               ),
               InkWell(
-                key: const ValueKey('hermes-canvas-remeasure'),
+                key: const ValueKey('hermes-canvas-refresh'),
                 borderRadius: BorderRadius.circular(8),
-                onTap: _remeasure,
+                onTap: _refresh,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
                   child: Tooltip(
-                    message: '重新测量画布',
+                    message: '刷新图解',
                     child: Icon(Icons.refresh_rounded, size: 16, color: scheme.primary),
                   ),
                 ),
