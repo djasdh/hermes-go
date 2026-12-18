@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../runtime/hermes_chat_controller.dart';
 import '../../runtime/hermes_control_models.dart';
+import '../common/selective_builder.dart';
 import 'hermes_history_sheet.dart';
 import 'hermes_model_sheet.dart';
 import 'hermes_share.dart';
@@ -446,9 +447,21 @@ class _CommandSheetState extends State<_CommandSheet> {
   Widget build(BuildContext context) {
     final controller = widget.controller;
     final scheme = Theme.of(context).colorScheme;
-    return AnimatedBuilder(
-      animation: controller,
-      builder: (context, _) {
+    return SelectiveListenableBuilder(
+      listenable: controller,
+      selector: () => (
+        controller.commandsCatalog,
+        controller.commandsLoading,
+        controller.commandsError,
+        controller.commandRunning,
+        controller.status.connection,
+        controller.turnRunning,
+        controller.currentModelLabel,
+        controller.sessionTitle,
+        controller.sessionId,
+        controller.storedSessionId,
+      ),
+      builder: (context) {
         final query = _query.trim();
         final lowerQuery = query.toLowerCase();
         final pinned = _pinnedActions();

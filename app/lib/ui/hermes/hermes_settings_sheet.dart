@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../runtime/hermes_chat_controller.dart';
 import '../../state/interface_settings_state.dart';
 import '../../runtime/hermes_runtime_api.dart';
+import '../common/selective_builder.dart';
 import 'hermes_connection_sheet.dart';
 import 'hermes_model_sheet.dart';
 import 'hermes_runtime_page.dart';
@@ -455,9 +456,10 @@ class _RuntimePanelHostState extends State<_RuntimePanelHost> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: widget.controller,
-      builder: (context, _) =>
+    return SelectiveListenableBuilder(
+      listenable: widget.controller,
+      selector: () => widget.controller.sessionId ?? widget.controller.storedSessionId,
+      builder: (context) =>
           HermesRuntimePanel(api: _api, sessionId: widget.controller.sessionId ?? widget.controller.storedSessionId),
     );
   }
@@ -505,9 +507,17 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
   Widget build(BuildContext context) {
     final controller = widget.controller;
     final scheme = Theme.of(context).colorScheme;
-    return AnimatedBuilder(
-      animation: controller,
-      builder: (context, _) {
+    return SelectiveListenableBuilder(
+      listenable: controller,
+      selector: () => (
+        controller.approvalBusy,
+        controller.approvalError,
+        controller.approvalMode,
+        controller.approvalModeLoaded,
+        controller.sessionYolo,
+        controller.status.connection,
+      ),
+      builder: (context) {
         final busy = controller.approvalBusy;
         final connected = controller.status.connection == 'connected';
         return ListView(

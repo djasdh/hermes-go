@@ -28,8 +28,18 @@ const kEyeShowSteps = <EyeShowStep>[
   EyeShowStep(duration: Duration(milliseconds: 460), look: Offset(0, -0.82)),
   EyeShowStep(duration: Duration(milliseconds: 460), look: Offset(0, 0.62)),
   EyeShowStep(duration: Duration(milliseconds: 620), left: PetEyeShape.arc, right: PetEyeShape.arc),
-  EyeShowStep(duration: Duration(milliseconds: 480), left: PetEyeShape.arc, right: PetEyeShape.capsule, look: Offset(0.05, 0)),
-  EyeShowStep(duration: Duration(milliseconds: 480), left: PetEyeShape.capsule, right: PetEyeShape.arc, look: Offset(-0.05, 0)),
+  EyeShowStep(
+    duration: Duration(milliseconds: 480),
+    left: PetEyeShape.arc,
+    right: PetEyeShape.capsule,
+    look: Offset(0.05, 0),
+  ),
+  EyeShowStep(
+    duration: Duration(milliseconds: 480),
+    left: PetEyeShape.capsule,
+    right: PetEyeShape.arc,
+    look: Offset(-0.05, 0),
+  ),
   EyeShowStep(duration: Duration(milliseconds: 1150), left: PetEyeShape.plus, right: PetEyeShape.minus),
   EyeShowStep(duration: Duration(milliseconds: 440)),
 ];
@@ -301,7 +311,7 @@ class PetController extends ChangeNotifier {
 
   // ── 每帧推进 ──────────────────────────────────────────────────────
   void tick(double dt) {
-    dt = dt.clamp(0.0, 0.04).toDouble();
+    dt = dt.clamp(0.0, 0.06).toDouble();
     if (dt <= 0) return;
     time += dt;
 

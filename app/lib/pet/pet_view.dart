@@ -39,8 +39,12 @@ class PetView extends StatefulWidget {
   State<PetView> createState() => _PetViewState();
 }
 
-class _PetViewState extends State<PetView> with SingleTickerProviderStateMixin {
+class _PetViewState extends State<PetView> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final Ticker _ticker;
+  Timer? _idleTimer;
+  bool _fullRate = false;
+  bool _routeActive = true;
+  bool _appActive = true;
   double _lastTickMs = 0;
 
   int? _pointerId;
@@ -50,19 +54,92 @@ class _PetViewState extends State<PetView> with SingleTickerProviderStateMixin {
   Timer? _tapTimer;
   double _lastTapAt = 0;
 
+  bool get _visible => _routeActive && _appActive;
+
+  bool get _needsFullRate {
+    final c = widget.controller;
+    return _pointerId != null ||
+        _dragStarted ||
+        c.dragging ||
+        c.excite > 0.001 ||
+        c.particles.isNotEmpty ||
+        c.mood != PetMood.idle;
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _ticker = createTicker((elapsed) {
       final ms = elapsed.inMicroseconds / 1000.0;
       final dt = _lastTickMs == 0 ? 0.016 : ((ms - _lastTickMs) / 1000.0).clamp(0.0, 0.04).toDouble();
       _lastTickMs = ms;
-      if (dt > 0) widget.controller.tick(dt);
-    })..start();
+      _pump(dt);
+    });
+    _syncRate();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active = TickerMode.valuesOf(context).enabled;
+    if (_routeActive != active) {
+      _routeActive = active;
+      _syncRate();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final active = state == AppLifecycleState.resumed;
+    if (_appActive != active) {
+      _appActive = active;
+      _syncRate();
+    }
+  }
+
+  void _pump(double dt) {
+    if (dt > 0) widget.controller.tick(dt);
+    _syncRate();
+  }
+
+  void _syncRate() {
+    final wantFull = _visible && _needsFullRate;
+    if (wantFull) {
+      _idleTimer?.cancel();
+      _idleTimer = null;
+      if (!_fullRate || !_ticker.isActive) {
+        _fullRate = true;
+        _lastTickMs = 0;
+        if (!_ticker.isActive) _ticker.start();
+      }
+      return;
+    }
+    if (_fullRate) {
+      _fullRate = false;
+      _lastTickMs = 0;
+      if (_ticker.isActive) _ticker.stop();
+    }
+    if (!_visible) {
+      _idleTimer?.cancel();
+      _idleTimer = null;
+      return;
+    }
+    // 空闲待机时用 20fps 绘制呼吸/眨眼：足够顺滑，又不会一直占用 60/120Hz。
+    _idleTimer ??= Timer.periodic(const Duration(milliseconds: 50), (_) {
+      if (!mounted || !_visible) return;
+      if (_needsFullRate) {
+        _syncRate();
+        return;
+      }
+      _pump(0.05);
+    });
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _idleTimer?.cancel();
     _ticker.dispose();
     _tapTimer?.cancel();
     super.dispose();
@@ -74,6 +151,7 @@ class _PetViewState extends State<PetView> with SingleTickerProviderStateMixin {
     _downLocal = e.localPosition;
     _dragStarted = false;
     widget.controller.hover(e.localPosition, size, touch: _isTouch);
+    _syncRate();
   }
 
   void _onMove(PointerMoveEvent e, Size size) {
@@ -99,10 +177,12 @@ class _PetViewState extends State<PetView> with SingleTickerProviderStateMixin {
       widget.controller.endDrag();
       HapticFeedback.lightImpact();
       widget.onDragEnd?.call();
+      _syncRate();
       return;
     }
     widget.controller.hover(e.localPosition, size, touch: _isTouch);
     _handleTap();
+    _syncRate();
   }
 
   void _onCancel(PointerCancelEvent e) {
@@ -112,6 +192,7 @@ class _PetViewState extends State<PetView> with SingleTickerProviderStateMixin {
       _dragStarted = false;
       widget.controller.endDrag();
     }
+    _syncRate();
   }
 
   void _handleTap() {

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../runtime/hermes_chat_controller.dart';
 import '../../runtime/hermes_control_models.dart';
+import '../common/selective_builder.dart';
 import 'hermes_share.dart';
 
 /// Opens the Hermes session history sheet, where previous conversations can be
@@ -244,9 +245,23 @@ class _HermesHistoryPanelState extends State<HermesHistoryPanel> {
   Widget build(BuildContext context) {
     final controller = widget.controller;
     final scheme = Theme.of(context).colorScheme;
-    return AnimatedBuilder(
-      animation: controller,
-      builder: (context, _) {
+    return SelectiveListenableBuilder(
+      listenable: controller,
+      selector: () => (
+        controller.sessionsLoading,
+        controller.sessionBusy,
+        controller.sessions,
+        controller.hasProvisionalSession,
+        controller.provisionalTitle,
+        controller.status.connection,
+        controller.sessionActionError,
+        controller.sessionsError,
+        controller.turnRunning,
+        controller.sessionId,
+        controller.storedSessionId,
+        controller.sessionsNextCursor,
+      ),
+      builder: (context) {
         final loading = controller.sessionsLoading;
         final busy = controller.sessionBusy;
         return Column(

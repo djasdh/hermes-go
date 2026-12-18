@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../runtime/hermes_chat_controller.dart';
+import '../common/selective_builder.dart';
 import '../hermes/hermes_chat_page.dart' show HermesPromptCard;
 import '../hermes/hermes_markdown.dart';
 import 'live_binding.dart';
@@ -22,6 +23,7 @@ class HermesAssistantPage extends StatefulWidget {
 class _HermesAssistantPageState extends State<HermesAssistantPage> {
   final _composer = TextEditingController();
   final _scroll = ScrollController();
+  bool _autoScrollScheduled = false;
   HermesChatController get _controller => widget.live.chat;
 
   @override
@@ -41,14 +43,38 @@ class _HermesAssistantPageState extends State<HermesAssistantPage> {
   }
 
   void _onControllerChanged() {
+    if (_autoScrollScheduled) return;
+    if (_scroll.hasClients) {
+      final position = _scroll.position;
+      if (position.hasContentDimensions && (position.maxScrollExtent - position.pixels) > 120) return;
+    }
+    _autoScrollScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _autoScrollScheduled = false;
       if (!mounted || !_scroll.hasClients) return;
-      _scroll.animateTo(
-        _scroll.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOut,
-      );
+      final position = _scroll.position;
+      if (!position.hasContentDimensions || position.isScrollingNotifier.value) return;
+      final target = position.maxScrollExtent;
+      if ((target - position.pixels).abs() >= 0.5) position.jumpTo(target);
     });
+  }
+
+  String _messagesSignature() {
+    final b = StringBuffer();
+    for (final m in _controller.messages) {
+      b
+        ..write(m.id)
+        ..write(':')
+        ..write(m.role.index)
+        ..write(':')
+        ..write(m.text.hashCode)
+        ..write(':')
+        ..write(m.running ? 1 : 0)
+        ..write(m.failed ? 1 : 0)
+        ..write(m.interrupted ? 1 : 0)
+        ..write('|');
+    }
+    return b.toString();
   }
 
   Future<void> _send() async {
@@ -93,9 +119,21 @@ class _HermesAssistantPageState extends State<HermesAssistantPage> {
           ),
         ),
         child: SafeArea(
-          child: AnimatedBuilder(
-            animation: _controller,
-            builder: (context, _) {
+          child: SelectiveListenableBuilder(
+            listenable: _controller,
+            selector: () => (
+              _messagesSignature(),
+              _controller.pendingPrompts,
+              _controller.error,
+              _controller.turnRunning,
+              _controller.commandRunning,
+              _controller.sessionBusy,
+              _controller.starting,
+              _controller.submittingPrompt,
+              _controller.sessionTitle,
+              _controller.sessionId,
+            ),
+            builder: (context) {
               final prompts = _controller.pendingPrompts;
               return Column(
                 children: [
