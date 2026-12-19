@@ -31,6 +31,8 @@ import io.github.djasdh.hermes_go.offline.actions.PhoneNotificationListener
 import io.github.djasdh.hermes_go.offline.actions.SearchActions
 import io.github.djasdh.hermes_go.offline.actions.VectorActions
 import io.github.djasdh.hermes_go.offline.management.DeviceAccess
+import io.github.djasdh.hermes_go.offline.media.MediaPermissionDeniedException
+import io.github.djasdh.hermes_go.offline.media.MediaStoreAudioSourceAdapter
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -39,6 +41,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -620,6 +623,23 @@ private fun readPermissionStates(context: Context): Map<String, String> {
     return result
 }
 
+private fun sourceAccessible(source: String, permissions: Map<String, String>): Boolean {
+    if (source == "annotation") return true
+    if (source == "audio") {
+        val audio = permissions["audio"] ?: "denied"
+        val videos = permissions["videos"] ?: "denied"
+        return audio != "denied" || videos != "denied"
+    }
+    val permissionId = SOURCE_PERMISSION[source] ?: return false
+    return (permissions[permissionId] ?: "denied") != "denied"
+}
+
+private fun isDiscoveryPermissionError(error: Throwable): Boolean {
+    if (error is SecurityException || error is MediaPermissionDeniedException) return true
+    val code = (error as? PhoneActionException)?.code?.trim()?.uppercase() ?: return false
+    return code == "PERMISSION_DENIED" || code.startsWith("PERMISSION_")
+}
+
 private data class IndexDeviceSnapshot(
     val charging: Boolean,
     val batteryLow: Boolean,
@@ -797,7 +817,7 @@ private fun driveWorker(
 
             val permissions = readPermissionStates(scoped)
             val modelAvailable = isEmbeddingModelAvailable(scoped)
-            val sources = effectiveSources(snapshot)
+            val sources = effectiveSources(snapshot).filter { sourceAccessible(it, permissions) }
             if (sources.isEmpty()) break
 
             val discovered = discoverSources(scoped, ctrl, sources, permissions, generation)
@@ -1035,9 +1055,7 @@ private fun discoverSources(
             continue
         }
         if (source !in INDEXABLE_SOURCES) continue
-        val permissionId = SOURCE_PERMISSION[source]
-        val permission = permissionId?.let { permissions[it] } ?: "denied"
-        if (permission == "denied") {
+        if (!sourceAccessible(source, permissions)) {
             val run = ctrl.ensureDiscoveryRun(source)
             if (!run.done) {
                 run.done = true
@@ -1052,7 +1070,7 @@ private fun discoverSources(
         while (!run.done && pages < DISCOVERY_PAGES_PER_TURN) {
             if (ctrl.stopRequested || ctrl.generation != generation) return false
             val page = try {
-                fetchDiscoveryPage(context, source, run.cursor)
+                fetchDiscoveryPage(context, source, run.cursor, permissions)
             } catch (error: Throwable) {
                 val code = (error as? PhoneActionException)?.code
                 run.done = true
@@ -1108,7 +1126,11 @@ private fun fetchDiscoveryPage(
     context: Context,
     source: String,
     cursor: String?,
+    permissions: Map<String, String>,
 ): Pair<List<Map<String, Any?>>, String?> {
+    if (source == "audio") {
+        return fetchAudioDiscoveryPage(context, cursor, permissions)
+    }
     val args = linkedMapOf<String, Any?>("limit" to DISCOVERY_PAGE_LIMIT)
     if (cursor != null) args["cursor"] = cursor
     val result: Map<String, Any?> = when (source) {
@@ -1139,13 +1161,22 @@ private fun fetchDiscoveryPage(
         }
         else -> return emptyList<Map<String, Any?>>() to null
     }
+    val items = extractDiscoveryItems(result, source)
+    val next = (result["next_cursor"] ?: result["nextCursor"]) as? String
+    return items to next?.takeIf { it.isNotBlank() }
+}
+
+private fun extractDiscoveryItems(
+    result: Map<String, Any?>,
+    source: String,
+): List<Map<String, Any?>> {
     val rawItems = when (source) {
         "calendar" -> result["items"] ?: result["events"]
         "notification" -> result["items"] ?: result["notifications"]
         "contact" -> result["items"] ?: result["contacts"]
         else -> result["items"]
     }
-    val items = (rawItems as? List<*>)?.mapNotNull { raw ->
+    return (rawItems as? List<*>)?.mapNotNull { raw ->
         val map = raw as? Map<*, *> ?: return@mapNotNull null
         val converted = LinkedHashMap<String, Any?>()
         for ((key, value) in map) {
@@ -1154,8 +1185,129 @@ private fun fetchDiscoveryPage(
         }
         converted
     } ?: emptyList()
-    val next = (result["next_cursor"] ?: result["nextCursor"]) as? String
-    return items to next?.takeIf { it.isNotBlank() }
+}
+
+private data class AudioDiscoveryCursor(
+    val videoCursor: String? = null,
+    val videoDone: Boolean = false,
+    val audioCursor: String? = null,
+    val audioDone: Boolean = false,
+)
+
+private fun encodeAudioDiscoveryCursor(state: AudioDiscoveryCursor): String {
+    val json = JSONObject().apply {
+        put("v", 1)
+        put("vc", state.videoCursor ?: JSONObject.NULL)
+        put("vd", state.videoDone)
+        put("ac", state.audioCursor ?: JSONObject.NULL)
+        put("ad", state.audioDone)
+    }
+    val encoded = Base64.getUrlEncoder().withoutPadding()
+        .encodeToString(json.toString().toByteArray(Charsets.UTF_8))
+    return "audio-discovery:$encoded"
+}
+
+private fun decodeAudioDiscoveryCursor(cursor: String?): AudioDiscoveryCursor {
+    if (cursor == null) return AudioDiscoveryCursor()
+    if (!cursor.startsWith("audio-discovery:")) return AudioDiscoveryCursor(videoDone = true, audioDone = true)
+    return try {
+        val bytes = Base64.getUrlDecoder().decode(cursor.removePrefix("audio-discovery:"))
+        val root = JSONObject(String(bytes, Charsets.UTF_8))
+        if (root.optInt("v", 0) != 1) return AudioDiscoveryCursor(videoDone = true, audioDone = true)
+        AudioDiscoveryCursor(
+            videoCursor = root.nullableString("vc"),
+            videoDone = root.optBoolean("vd", false),
+            audioCursor = root.nullableString("ac"),
+            audioDone = root.optBoolean("ad", false),
+        )
+    } catch (_: Throwable) {
+        AudioDiscoveryCursor(videoDone = true, audioDone = true)
+    }
+}
+
+/**
+ * 音频来源发现：视频授权可贡献视频音轨，音频授权可贡献独立 MediaStore 音频；
+ * 两者各自分页并在同一个游标中持久推进，任一权限缺失不会阻断另一来源。
+ */
+private fun fetchAudioDiscoveryPage(
+    context: Context,
+    cursor: String?,
+    permissions: Map<String, String>,
+): Pair<List<Map<String, Any?>>, String?> {
+    val state = decodeAudioDiscoveryCursor(cursor)
+    var videoCursor = state.videoCursor
+    var videoDone = state.videoDone
+    var audioCursor = state.audioCursor
+    var audioDone = state.audioDone
+    val videoAllowed = (permissions["videos"] ?: "denied") != "denied"
+    val audioAllowed = (permissions["audio"] ?: "denied") != "denied"
+    if (!videoAllowed) {
+        videoDone = true
+        videoCursor = null
+    }
+    if (!audioAllowed) {
+        audioDone = true
+        audioCursor = null
+    }
+    val items = ArrayList<Map<String, Any?>>()
+    if (!videoDone) {
+        val args = linkedMapOf<String, Any?>(
+            "action" to "list",
+            "types" to listOf("video"),
+            "limit" to DISCOVERY_PAGE_LIMIT,
+        )
+        if (videoCursor != null) args["cursor"] = videoCursor
+        try {
+            val result = PhoneActions.call(context, "media", args)
+            items += extractDiscoveryItems(result, "video")
+            val next = (result["next_cursor"] ?: result["nextCursor"]) as? String
+            if (next.isNullOrBlank()) {
+                videoDone = true
+                videoCursor = null
+            } else {
+                videoCursor = next
+            }
+        } catch (error: Throwable) {
+            if (isDiscoveryPermissionError(error)) {
+                videoDone = true
+                videoCursor = null
+            } else {
+                throw error
+            }
+        }
+    }
+    if (!audioDone) {
+        try {
+            val page = MediaStoreAudioSourceAdapter(context).listPage(audioCursor, DISCOVERY_PAGE_LIMIT)
+            items += page.items
+            if (page.nextCursor.isNullOrBlank()) {
+                audioDone = true
+                audioCursor = null
+            } else {
+                audioCursor = page.nextCursor
+            }
+        } catch (error: Throwable) {
+            if (isDiscoveryPermissionError(error)) {
+                audioDone = true
+                audioCursor = null
+            } else {
+                throw error
+            }
+        }
+    }
+    val next = if (videoDone && audioDone) {
+        null
+    } else {
+        encodeAudioDiscoveryCursor(
+            AudioDiscoveryCursor(
+                videoCursor = videoCursor,
+                videoDone = videoDone,
+                audioCursor = audioCursor,
+                audioDone = audioDone,
+            ),
+        )
+    }
+    return items to next
 }
 
 private fun buildStatus(scoped: ScopedContext, ctrl: RootController): Map<String, Any?> {
@@ -1174,9 +1326,7 @@ private fun buildStatus(scoped: ScopedContext, ctrl: RootController): Map<String
         conditionsAllowWork(state, conditions) &&
         !foreground
     val allDenied = state.active && !state.paused && sources.isNotEmpty() && sources.all { source ->
-        val permissionId = SOURCE_PERMISSION[source]
-        val stateValue = if (permissionId == null) "granted" else permissions[permissionId] ?: "denied"
-        stateValue == "denied"
+        !sourceAccessible(source, permissions)
     }
     val topState = when {
         state.paused -> "paused"
@@ -1192,6 +1342,7 @@ private fun buildStatus(scoped: ScopedContext, ctrl: RootController): Map<String
     for (id in ALL_SOURCES) {
         val permissionId = SOURCE_PERMISSION[id]
         val permission = if (permissionId == null) "granted" else permissions[permissionId] ?: "denied"
+        val accessible = sourceAccessible(id, permissions)
         val enabled = id in state.enabledSources
         val cov = state.coverage[id]
         val indexedRaw = maxOf(state.indexed[id] ?: 0L, cov?.indexed ?: 0L)
@@ -1202,7 +1353,7 @@ private fun buildStatus(scoped: ScopedContext, ctrl: RootController): Map<String
         val sourceState = when {
             !enabled -> "idle"
             state.paused -> "paused"
-            permission == "denied" -> "permission_denied"
+            !accessible -> "permission_denied"
             pendingModel -> "waiting_model"
             state.active && workingNow && id in sources -> "running"
             cov?.errorCode != null &&
