@@ -1,0 +1,2 @@
+e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c  embeddinggemma-2-740m.litertlm
+3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415  gemma-4-E2B-it.litertlm

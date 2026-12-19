@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "note": "本地缓存目录完整文件只读校验；仅记录文件名与哈希，不记录具体本机路径。",
+  "files": [
+    {
+      "size_bytes": 484622336,
+      "sha256": "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c",
+      "expected_official_sha256": "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c",
+      "sha256_matches_official": true,
+      "first_64_bytes_hex": "4c49544552544c4d010000000600000000000000000000008008000000000000100000000000000008000c0008000400080000000800000030070000eef7ffff",
+      "file": "embeddinggemma-2-740m.litertlm"
+    },
+    {
+      "size_bytes": 2481831936,
+      "sha256": "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415",
+      "expected_official_sha256": "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415",
+      "sha256_matches_official": true,
+      "first_64_bytes_hex": "4c49544552544c4d010000000900000000000000000000009013000000000000100000000000000008000c0008000400080000000800000040120000deecffff",
+      "file": "gemma-4-E2B-it.litertlm"
+    }
+  ],
+  "sanitization": "URL 已去除查询参数、片段与用户信息；响应头仅保留协议/校验白名单；不包含会话状态、鉴权信息、临时签名、请求追踪标识或本机路径"
+}

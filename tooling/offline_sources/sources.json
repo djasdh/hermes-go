@@ -1,0 +1,97 @@
+{
+  "schema": 1,
+  "description": "两个目标 LiteRT-LM 模型的下载源与官方校验基准。探针只取文件前缀（Range），不下载完整文件。",
+  "models": [
+    {
+      "file": "embeddinggemma-2-740m.litertlm",
+      "repo": "litert-community/embeddinggemma-2-740m-litert-lm",
+      "local_path": "$HOME/.cache/embeddinggemma-2-740m.litertlm",
+      "official_size": 484622336,
+      "official_sha256": "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c",
+      "sources": [
+        {
+          "id": "hf_official",
+          "name": "Hugging Face 官方（huggingface.co）",
+          "url": "https://huggingface.co/litert-community/embeddinggemma-2-740m-litert-lm/resolve/main/embeddinggemma-2-740m.litertlm",
+          "declared_size": 484622336,
+          "declared_sha256": "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c",
+          "metadata_url": "https://huggingface.co/api/models/litert-community/embeddinggemma-2-740m-litert-lm/tree/main",
+          "metadata_note": "HF tree API 的 lfs.oid / lfs.size（直连不通，经 127.0.0.1:7897 查询）"
+        },
+        {
+          "id": "hf_mirror",
+          "name": "HF-Mirror（hf-mirror.com）",
+          "url": "https://hf-mirror.com/litert-community/embeddinggemma-2-740m-litert-lm/resolve/main/embeddinggemma-2-740m.litertlm",
+          "declared_size": 484622336,
+          "declared_sha256": "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c",
+          "metadata_url": "https://hf-mirror.com/litert-community/embeddinggemma-2-740m-litert-lm/resolve/main/embeddinggemma-2-740m.litertlm",
+          "metadata_note": "直连 HEAD 的 x-linked-size / x-linked-etag（镜像 tree API 返回 429）"
+        },
+        {
+          "id": "modelscope",
+          "name": "魔搭 ModelScope（modelscope.cn）",
+          "url": "https://modelscope.cn/models/litert-community/embeddinggemma-2-740m-litert-lm/resolve/master/embeddinggemma-2-740m.litertlm",
+          "declared_size": 484622336,
+          "declared_sha256": "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c",
+          "metadata_url": "https://modelscope.cn/api/v1/models/litert-community/embeddinggemma-2-740m-litert-lm/repo/files",
+          "metadata_note": "ModelScope repo/files API 目标文件条目的 Size / Sha256"
+        },
+        {
+          "id": "modelers",
+          "name": "魔乐社区 Modelers（modelers.cn）",
+          "url": "https://modelers.cn/coderepo/web/v1/file/litert-community/embeddinggemma-2-740m-litert-lm/main/media/embeddinggemma-2-740m.litertlm",
+          "declared_size": 484622336,
+          "declared_sha256": "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c",
+          "metadata_url": "https://modelers.cn/coderepo/web/v1/file/litert-community/embeddinggemma-2-740m-litert-lm/info",
+          "metadata_note": "Modelers coderepo info API 的 size / etag（is_lfs=true，etag 为 64 位十六进制哈希）"
+        }
+      ]
+    },
+    {
+      "file": "gemma-4-E2B-it.litertlm",
+      "repo": "litert-community/gemma-4-E2B-it-litert-lm",
+      "local_path": "$HOME/.cache/gemma-4-E2B-it.litertlm",
+      "official_size": 2481831936,
+      "official_sha256": "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415",
+      "sources": [
+        {
+          "id": "hf_official",
+          "name": "Hugging Face 官方（huggingface.co）",
+          "url": "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+          "declared_size": 2481831936,
+          "declared_sha256": "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415",
+          "metadata_url": "https://huggingface.co/api/models/litert-community/gemma-4-E2B-it-litert-lm/tree/main",
+          "metadata_note": "HF tree API 的 lfs.oid / lfs.size（直连不通，经 127.0.0.1:7897 查询）"
+        },
+        {
+          "id": "hf_mirror",
+          "name": "HF-Mirror（hf-mirror.com）",
+          "url": "https://hf-mirror.com/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+          "declared_size": 2481831936,
+          "declared_sha256": "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415",
+          "metadata_url": "https://hf-mirror.com/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm",
+          "metadata_note": "直连 HEAD 的 x-linked-size / x-linked-etag（镜像 tree API 返回 429）"
+        },
+        {
+          "id": "modelscope",
+          "name": "魔搭 ModelScope（modelscope.cn）",
+          "url": "https://modelscope.cn/models/litert-community/gemma-4-E2B-it-litert-lm/resolve/master/gemma-4-E2B-it.litertlm",
+          "declared_size": 2481831936,
+          "declared_sha256": "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415",
+          "metadata_url": "https://modelscope.cn/api/v1/models/litert-community/gemma-4-E2B-it-litert-lm/repo/files",
+          "metadata_note": "ModelScope repo/files API 目标文件条目的 Size / Sha256"
+        },
+        {
+          "id": "modelers",
+          "name": "魔乐社区 Modelers（modelers.cn）",
+          "url": "https://modelers.cn/coderepo/web/v1/file/litert-community/gemma-4-E2B-it-litert-lm/main/media/gemma-4-E2B-it.litertlm",
+          "declared_size": 2588147712,
+          "declared_sha256": "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
+          "metadata_url": "https://modelers.cn/coderepo/web/v1/file/litert-community/gemma-4-E2B-it-litert-lm/info",
+          "metadata_note": "Modelers coderepo info API 的 size / etag；与官方 HF（2481831936 / 3bbd6af6...）不一致，2026-10-15 上传的旧版本"
+        }
+      ]
+    }
+  ],
+  "sanitization": "URL 已去除查询参数、片段与用户信息；响应头仅保留协议/校验白名单；不包含会话状态、鉴权信息、临时签名、请求追踪标识或本机路径"
+}

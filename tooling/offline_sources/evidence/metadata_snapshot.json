@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "captured_at_utc": "2026-12-19T12:51:12Z",
+  "note": "官方 HF 元数据经 127.0.0.1:7897 查询；国内源元数据均直连查询。HF-Mirror tree API 返回 429，改用直连 HEAD 的 x-linked-* 响应头（同时保存在 direct_5s.json 的 redirects 中）。；所有 URL 的查询参数均已剔除，元数据数值未改动。",
+  "sources": {
+    "hf_official": {
+      "api_url_template": "https://huggingface.co/api/models/{repo}/tree/main",
+      "query_route": "HTTP 代理 http://127.0.0.1:7897（直连不可达）",
+      "files": {
+        "embeddinggemma-2-740m.litertlm": {
+          "repo": "litert-community/embeddinggemma-2-740m-litert-lm",
+          "path": "embeddinggemma-2-740m.litertlm",
+          "size": 484622336,
+          "lfs_oid": "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c",
+          "git_oid": "e431e6c96407361a30faf0b6d8a5448c7836c7bd",
+          "xet_hash": "5b5a7737f76d251f1e40f9e2afc13fe7b36529b35284e4f75c51a5b23a5bc4b1"
+        },
+        "gemma-4-E2B-it.litertlm": {
+          "repo": "litert-community/gemma-4-E2B-it-litert-lm",
+          "path": "gemma-4-E2B-it.litertlm",
+          "size": 2481831936,
+          "lfs_oid": "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415",
+          "git_oid": "df7bd00a7a6e4d363c4ea13f1fc7ed4ce87ca248",
+          "xet_hash": "c74a64c7d17d9682caf285ee2daff5aac8688f80b123924c02740c1707822ffe"
+        }
+      }
+    },
+    "hf_mirror": {
+      "api_url_template": "https://hf-mirror.com/{repo}/resolve/main/{file} (HEAD)",
+      "query_route": "直连；tree API 返回 HTTP 429",
+      "files": {
+        "embeddinggemma-2-740m.litertlm": {
+          "repo": "litert-community/embeddinggemma-2-740m-litert-lm",
+          "path": "embeddinggemma-2-740m.litertlm",
+          "x_linked_size": 484622336,
+          "x_linked_etag": "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c",
+          "x_repo_commit": "8e39b14c46793eb93dbcda2aa21c6c7bf9779689",
+          "redirect_final_host": "cas-bridge.xethub.hf.co"
+        },
+        "gemma-4-E2B-it.litertlm": {
+          "repo": "litert-community/gemma-4-E2B-it-litert-lm",
+          "path": "gemma-4-E2B-it.litertlm",
+          "x_linked_size": 2481831936,
+          "x_linked_etag": "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415",
+          "x_repo_commit": "c6a1202a829ddd234650c1adaebfa7215c935c8b",
+          "redirect_final_host": "cas-bridge.xethub.hf.co"
+        }
+      }
+    },
+    "modelscope": {
+      "api_url_template": "https://modelscope.cn/api/v1/models/{repo}/repo/files",
+      "query_route": "直连",
+      "files": {
+        "embeddinggemma-2-740m.litertlm": {
+          "repo": "litert-community/embeddinggemma-2-740m-litert-lm",
+          "path": "embeddinggemma-2-740m.litertlm",
+          "size": 484622336,
+          "sha256": "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c",
+          "file_revision": "caa1c3af1bd396e198d902184a6621622b067a95"
+        },
+        "gemma-4-E2B-it.litertlm": {
+          "repo": "litert-community/gemma-4-E2B-it-litert-lm",
+          "path": "gemma-4-E2B-it.litertlm",
+          "size": 2481831936,
+          "sha256": "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415",
+          "file_revision": "1972057aebe9dc5887a7b510d9478ba555cd0f43"
+        }
+      }
+    },
+    "modelers": {
+      "api_url_template": "https://modelers.cn/coderepo/web/v1/file/{repo}/info",
+      "query_route": "直连",
+      "files": {
+        "embeddinggemma-2-740m.litertlm": {
+          "repo": "litert-community/embeddinggemma-2-740m-litert-lm",
+          "path": "embeddinggemma-2-740m.litertlm",
+          "size": 484622336,
+          "etag_sha256_like": "e7a8a2204b91e0f96e92960e84a09a89212e1633dcb7575a9bf3378b4df77f4c",
+          "is_lfs": true,
+          "file_commit": "d30d9e02cc1d00bdf96f78998511f182658dff95",
+          "file_created": "2026-10-15T00:37:34Z"
+        },
+        "gemma-4-E2B-it.litertlm": {
+          "repo": "litert-community/gemma-4-E2B-it-litert-lm",
+          "path": "gemma-4-E2B-it.litertlm",
+          "size": 2588147712,
+          "etag_sha256_like": "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
+          "is_lfs": true,
+          "file_commit": "5ee52afc874fad586064deb2be7a872f7e843bf1",
+          "file_created": "2026-10-15T02:42:27Z"
+        }
+      }
+    }
+  },
+  "sanitization": "URL 已去除查询参数、片段与用户信息；响应头仅保留协议/校验白名单；不包含会话状态、鉴权信息、临时签名、请求追踪标识或本机路径"
+}
