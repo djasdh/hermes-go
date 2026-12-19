@@ -20,6 +20,7 @@ class _OfflinePermissionsPageState extends State<OfflinePermissionsPage> {
   late final AppLifecycleListener _lifecycle;
 
   List<OfflinePermission> _permissions = const [];
+  List<OfflinePermission> _extras = const [];
   final Set<String> _busy = {};
   bool _loading = true;
   String? _loadError;
@@ -49,10 +50,11 @@ class _OfflinePermissionsPageState extends State<OfflinePermissionsPage> {
       });
     }
     try {
-      final items = await _api.listPermissions();
+      final result = await _api.listPermissions();
       if (!mounted) return;
       setState(() {
-        _permissions = items;
+        _permissions = result.items;
+        _extras = result.extras;
         _loading = false;
         _loadError = null;
       });
@@ -71,9 +73,16 @@ class _OfflinePermissionsPageState extends State<OfflinePermissionsPage> {
 
   void _replace(OfflinePermission updated) {
     final index = _permissions.indexWhere((item) => item.id == updated.id);
-    if (index < 0) return;
+    if (index >= 0) {
+      setState(() {
+        _permissions = [..._permissions]..[index] = updated;
+      });
+      return;
+    }
+    final extraIndex = _extras.indexWhere((item) => item.id == updated.id);
+    if (extraIndex < 0) return;
     setState(() {
-      _permissions = [..._permissions]..[index] = updated;
+      _extras = [..._extras]..[extraIndex] = updated;
     });
   }
 
@@ -203,13 +212,29 @@ class _OfflinePermissionsPageState extends State<OfflinePermissionsPage> {
             ),
           ),
           if (_loadError != null) OfflineErrorBanner(message: _loadError!, onRetry: () => unawaited(_load())),
-          if (_loading && _permissions.isEmpty)
+          if (_loading && _permissions.isEmpty && _extras.isEmpty)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 48),
               child: Center(child: CircularProgressIndicator()),
             )
-          else
+          else ...[
             for (final permission in _permissions) _buildPermissionCard(context, permission),
+            if (_extras.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 6, 4, 8),
+                child: Text(
+                  '特殊权限',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurfaceVariant,
+                    letterSpacing: 0.4,
+                  ),
+                ),
+              ),
+              for (final permission in _extras) _buildPermissionCard(context, permission),
+            ],
+          ],
         ],
       ),
     );

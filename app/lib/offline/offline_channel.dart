@@ -163,10 +163,17 @@ class OfflinePermission {
   factory OfflinePermission.parse(Object? value) {
     final map = _map(value);
     final id = _string(map['id']);
+    final rawStatus = _string(map['status']);
+    final state = _string(map['state']);
+    final status = rawStatus.isNotEmpty
+        ? rawStatus
+        : state.isNotEmpty
+        ? state
+        : (_maybeBool(map['granted']) == true ? 'granted' : 'denied');
     return OfflinePermission(
       id: id,
       name: _string(map['name'], id),
-      status: _string(map['status'], 'denied'),
+      status: status,
       requestable: _bool(map['requestable']),
     );
   }
@@ -177,6 +184,13 @@ class OfflinePermission {
   final bool requestable;
 
   bool get granted => status == 'granted';
+}
+
+class OfflinePermissionsResult {
+  const OfflinePermissionsResult({required this.items, required this.extras});
+
+  final List<OfflinePermission> items;
+  final List<OfflinePermission> extras;
 }
 
 // ── 索引 ─────────────────────────────────────────────────────────────────────
@@ -450,9 +464,12 @@ class OfflineChannel {
     return OfflineModelTestResult.parse(response);
   }
 
-  Future<List<OfflinePermission>> listPermissions() async {
+  Future<OfflinePermissionsResult> listPermissions() async {
     final response = await _invoke('permissions.list');
-    return [for (final item in _maps(response['items'])) OfflinePermission.parse(item)];
+    return OfflinePermissionsResult(
+      items: [for (final item in _maps(response['items'])) OfflinePermission.parse(item)],
+      extras: [for (final item in _maps(response['extras'])) OfflinePermission.parse(item)],
+    );
   }
 
   Future<OfflinePermission> requestPermission(String id) async {
