@@ -329,30 +329,156 @@ internal class CrashAtSecondEntryStore(
 }
 
 /**
- * 冻结契约的生产入口。基线没有后台调度/控制层，适配器只转发到现有 SearchActions 同步：
- * 条件、前台、来源开关与重建均被忽略，因此新需求测试在基线上是红的。
- * 后续生产实现可替换这里返回的会话，而不用改测试断言。
+ * 冻结契约的生产入口。优先通过反射接入生产包
+ * `io.github.djasdh.hermes_go.offline.indexing.IndexSession`：
+ * 构造 `(SearchActions, List<String>)`，方法 `setForeground(Boolean)`、
+ * `setSourceEnabled(String, Boolean)`、`requestRebuild(String)`、
+ * `step(charging, batteryLow, thermalStatus, maxShards): Map<String, Any?>`、`close()`。
+ * 生产类尚不存在时回落到基线适配器（只转发到现有 SearchActions 同步），保持基线可编译红测。
  */
 internal object BackgroundIndexingSessions {
+    private const val PRODUCTION_CLASS =
+        "io.github.djasdh.hermes_go.offline.indexing.IndexSession"
+
+    /** 与 SearchActions 默认的可自动索引来源顺序一致；annotation 不由后台自动建库。 */
+    private val DEFAULT_SOURCES = listOf(
+        "image", "video", "audio", "contact", "calendar", "notification",
+    )
+
     fun open(
         world: IndexWorld,
         stateStore: SearchStateStore = FileSearchStateStore(world.stateFile),
-    ): BackgroundIndexingSession = BaselineSearchActionsSession(world, stateStore)
+    ): BackgroundIndexingSession {
+        val actions = world.actions(stateStore = stateStore, autoIndexLimit = 0)
+        val production = openProduction(actions)
+        return production ?: BaselineSearchActionsSession(world, actions)
+    }
+
+    private fun openProduction(actions: SearchActions): BackgroundIndexingSession? {
+        val clazz = try {
+            Class.forName(PRODUCTION_CLASS, true, BackgroundIndexingSessions::class.java.classLoader)
+        } catch (_: ClassNotFoundException) {
+            return null
+        }
+        val constructor = clazz.declaredConstructors.firstOrNull { candidate ->
+            candidate.parameterCount == 2 &&
+                candidate.parameterTypes[0].isAssignableFrom(SearchActions::class.java) &&
+                List::class.java.isAssignableFrom(candidate.parameterTypes[1])
+        } ?: throw AssertionError(
+            "$PRODUCTION_CLASS 缺少可用的 (SearchActions, List<String>) 构造器：" +
+                clazz.declaredConstructors.joinToString { it.toString() },
+        )
+        constructor.isAccessible = true
+        val instance = try {
+            constructor.newInstance(actions, DEFAULT_SOURCES.toList())
+        } catch (error: java.lang.reflect.InvocationTargetException) {
+            throw error.targetException ?: error
+        }
+        return ReflectiveProductionSession(clazz, instance)
+    }
+}
+
+/**
+ * 把生产 `IndexSession` 的公开方法映射到冻结的 [BackgroundIndexingSession] 契约。
+ * 不在测试里实现生产策略，只负责签名适配与 Map 结果解码。
+ */
+private class ReflectiveProductionSession(
+    private val type: Class<*>,
+    private val target: Any,
+) : BackgroundIndexingSession {
+    private val setForegroundMethod = findMethod("setForeground", 1)
+    private val setSourceEnabledMethod = findMethod("setSourceEnabled", 2)
+    private val requestRebuildMethod = findMethod("requestRebuild", 1)
+    private val stepMethod = findMethod("step", 4)
+    private val closeMethod = findMethod("close", 0)
+
+    override fun setForeground(active: Boolean) {
+        invoke(setForegroundMethod, active)
+    }
+
+    override fun setSourceEnabled(source: String, enabled: Boolean) {
+        invoke(setSourceEnabledMethod, source, enabled)
+    }
+
+    override fun requestRebuild(source: String) {
+        invoke(requestRebuildMethod, source)
+    }
+
+    override fun step(conditions: DeviceConditions, budget: StepBudget): StepReport {
+        val returned = invoke(
+            stepMethod,
+            conditions.charging,
+            conditions.batteryLow,
+            conditions.thermalStatus,
+            budget.maxShards,
+        )
+        val raw = returned as? Map<*, *> ?: throw AssertionError(
+            "$type.name.step 应返回 Map<String, Any?>，实际为 $returned",
+        )
+        return StepReport(
+            pauseReason = parsePauseReason(raw["pauseReason"]),
+            done = raw["done"] as? Boolean ?: false,
+            embedded = (raw["embedded"] as? Number)?.toInt() ?: 0,
+            nextCursor = raw["nextCursor"] as? String,
+            coverage = normalizeCoverage(raw["coverage"]),
+        )
+    }
+
+    override fun close() {
+        invoke(closeMethod)
+    }
+
+    private fun findMethod(name: String, arity: Int): java.lang.reflect.Method {
+        val publicMatch = type.methods.firstOrNull { it.name == name && it.parameterCount == arity }
+        if (publicMatch != null) return publicMatch
+        val declared = type.declaredMethods.firstOrNull { it.name == name && it.parameterCount == arity }
+            ?: throw AssertionError(
+                "${type.name} 缺少方法 $name（参数个数 $arity）；已声明：" +
+                    type.declaredMethods.joinToString { it.name },
+            )
+        declared.isAccessible = true
+        return declared
+    }
+
+    private fun invoke(method: java.lang.reflect.Method, vararg args: Any?): Any? = try {
+        method.invoke(target, *args)
+    } catch (error: java.lang.reflect.InvocationTargetException) {
+        throw error.targetException ?: error
+    }
+
+    private fun parsePauseReason(raw: Any?): IndexPauseReason? {
+        if (raw == null) return null
+        val text = raw.toString().trim()
+        if (text.isEmpty()) return null
+        val normalized = text.lowercase(java.util.Locale.ROOT)
+        return IndexPauseReason.values().firstOrNull { reason ->
+            reason.wire == normalized || reason.name.lowercase(java.util.Locale.ROOT) == normalized
+        } ?: throw AssertionError("IndexSession.step 返回未知 pauseReason：$raw")
+    }
+
+    private fun normalizeCoverage(raw: Any?): Map<String, Map<String, Any?>> {
+        val map = raw as? Map<*, *> ?: return emptyMap()
+        @Suppress("UNCHECKED_CAST")
+        val sourceMap = (map["sources"] as? Map<*, *>) ?: map
+        val result = linkedMapOf<String, Map<String, Any?>>()
+        for ((key, value) in sourceMap) {
+            val source = key as? String ?: continue
+            val sourceValues = value as? Map<*, *> ?: continue
+            val normalized = linkedMapOf<String, Any?>()
+            for ((entryKey, entryValue) in sourceValues) {
+                val name = entryKey as? String ?: continue
+                normalized[name] = entryValue
+            }
+            result[source] = normalized
+        }
+        return result
+    }
 }
 
 private class BaselineSearchActionsSession(
     private val world: IndexWorld,
-    stateStore: SearchStateStore,
+    private val actions: SearchActions,
 ) : BackgroundIndexingSession {
-    private val actions = world.actions(stateStore = stateStore, autoIndexLimit = 0)
-    private var lastReport: StepReport = StepReport(
-        pauseReason = null,
-        done = false,
-        embedded = 0,
-        nextCursor = null,
-        coverage = emptyMap(),
-    )
-
     override fun setForeground(active: Boolean) = Unit
 
     override fun setSourceEnabled(source: String, enabled: Boolean) = Unit
@@ -369,13 +495,12 @@ private class BaselineSearchActionsSession(
         val rawCoverage = result["coverage"] as? Map<String, Any?> ?: emptyMap()
         @Suppress("UNCHECKED_CAST")
         val sources = rawCoverage["sources"] as? Map<String, Map<String, Any?>> ?: emptyMap()
-        lastReport = StepReport(
+        return StepReport(
             pauseReason = null,
             done = result["done"] == true,
             embedded = world.embedCount - before,
             nextCursor = result["next_cursor"] as? String,
             coverage = sources,
         )
-        return lastReport
     }
 }
