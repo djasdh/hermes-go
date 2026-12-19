@@ -19,6 +19,7 @@ dependencies:
   flutter_secure_storage: 11.2.0
   flutter_webrtc: 1.8.0
   flutter_markdown_plus: 1.1.0
+  flutter_svg: 2.3.2
   webview_flutter: 4.14.1
 
 dev_dependencies:
@@ -42,6 +43,7 @@ flutter:
   assets:
     - assets/fonts/OFL.txt
     - assets/licenses/
+    - assets/model_logos/
     - assets/web/motion_canvas/
   fonts:
     - family: JetBrainsMono

@@ -17,6 +17,7 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- WebRTC 语音通话/采集所需权限（运行时仍需用户授权）。 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- Phone tool `intent kind=alarm/timer` (normal permission; some clock apps require it). -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />

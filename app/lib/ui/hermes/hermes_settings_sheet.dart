@@ -9,6 +9,7 @@ import '../../state/interface_settings_state.dart';
 import '../../runtime/hermes_runtime_api.dart';
 import '../common/selective_builder.dart';
 import '../offline/offline_settings_panel.dart';
+import '../permissions/permission_onboarding_page.dart';
 import 'hermes_connection_sheet.dart';
 import 'hermes_model_sheet.dart';
 import 'hermes_runtime_page.dart';
@@ -98,6 +99,25 @@ class _SettingsSheet extends StatelessWidget {
               subtitle: Text('打开系统设置选择默认数字助理，不会自动修改', style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
               trailing: Icon(Icons.open_in_new, size: 16, color: scheme.onSurfaceVariant),
               onTap: () => unawaited(_openAssistantSettings(context)),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: ListTile(
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+              leading: Icon(Icons.admin_panel_settings_outlined, size: 20, color: scheme.onSurfaceVariant),
+              title: const Text('权限与设备能力', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+              subtitle: Text('管理通知、麦克风、相机和手机操控权限', style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
+              trailing: Icon(Icons.chevron_right, size: 18, color: scheme.onSurfaceVariant),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) =>
+                        PermissionOnboardingPage(initialStage: 1, onFinished: () => Navigator.of(context).pop()),
+                  ),
+                );
+              },
             ),
           ),
         ],
