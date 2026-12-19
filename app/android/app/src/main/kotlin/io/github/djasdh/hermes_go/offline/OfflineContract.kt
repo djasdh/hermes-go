@@ -524,9 +524,16 @@ internal object OfflineContract {
             paused -> false
             else -> runningRaw ?: false
         }
+        val waitReasons = setOf("thermal", "low_battery", "charging", "queued", "foreground")
+        val rawWaitReason = ((input["waitReason"] as? String) ?: (input["wait_reason"] as? String))
+            ?.trim()
+            ?.takeIf { it in waitReasons }
+        val active = input["active"] as? Boolean ?: running
 
         input["state"] = state
         input["running"] = running
+        input["active"] = active
+        input["waitReason"] = if (running) null else rawWaitReason
         input["paused"] = paused
         input["pending_model"] = pendingModel
         input["sources"] = rows

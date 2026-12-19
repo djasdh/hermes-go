@@ -87,6 +87,7 @@ internal const val JOB_ID_RETRY = 0x49445834
 internal const val JOB_ID_CONTINUE = 0x49445835
 internal const val WAKE_LOCK_TIMEOUT_MS = 10 * 60_000L
 private const val EXECUTION_BUDGET_MS = 8 * 60_000L
+private const val POWER_WAIT_RETRY_MS = 60_000L
 private const val TASK_VERSION = "1"
 private const val MAX_FAILURES = 100
 private const val DISCOVERY_PAGE_LIMIT = 100
@@ -644,6 +645,7 @@ private data class IndexDeviceSnapshot(
     val charging: Boolean,
     val batteryLow: Boolean,
     val thermalStatus: Int,
+    val percent: Int = -1,
 )
 
 private fun readDeviceConditions(context: Context): IndexDeviceSnapshot {
@@ -660,7 +662,12 @@ private fun readDeviceConditions(context: Context): IndexDeviceSnapshot {
         plugged != 0
     val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
     val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
-    val percentLow = level >= 0 && scale > 0 && level * 100 / scale <= 15
+    val percent = if (level >= 0 && scale > 0) {
+        (level * 100 / scale).coerceIn(0, 100)
+    } else {
+        -1
+    }
+    val percentLow = percent in 0..15
     val batteryLow = runCatching { power?.isPowerSaveMode == true }.getOrDefault(false) ||
         batteryIntent?.getBooleanExtra("battery_low", false) == true ||
         percentLow
@@ -669,30 +676,39 @@ private fun readDeviceConditions(context: Context): IndexDeviceSnapshot {
     } else {
         0
     }
-    return IndexDeviceSnapshot(charging, batteryLow, thermal)
+    return IndexDeviceSnapshot(charging, batteryLow, thermal, percent)
 }
+
+private fun powerWaitReason(state: IndexState, snapshot: IndexDeviceSnapshot): String? =
+    IndexPowerPolicy.waitReason(
+        manual = state.manualRun,
+        chargingOnly = state.chargingOnly,
+        lowBatteryPause = state.lowBatteryPause,
+        thermalPause = state.thermalPause,
+        charging = snapshot.charging,
+        batteryLow = snapshot.batteryLow,
+        thermalStatus = snapshot.thermalStatus,
+        percent = snapshot.percent,
+    )
 
 /** 将用户策略映射为交给 IndexSession/Worker 的约束；用户主动同步不要求充电。 */
 private fun effectiveConditions(
     state: IndexState,
     snapshot: IndexDeviceSnapshot,
 ): IndexDeviceSnapshot {
+    val reason = powerWaitReason(state, snapshot)
     val charging = when {
         state.manualRun -> true
         !state.chargingOnly -> true
         else -> snapshot.charging
     }
-    val batteryLow = state.lowBatteryPause && snapshot.batteryLow
+    val batteryLow = reason == "low_battery"
     val thermal = if (state.thermalPause) snapshot.thermalStatus else 0
-    return IndexDeviceSnapshot(charging, batteryLow, thermal)
+    return IndexDeviceSnapshot(charging, batteryLow, thermal, snapshot.percent)
 }
 
-private fun conditionsAllowWork(state: IndexState, snapshot: IndexDeviceSnapshot): Boolean {
-    val effective = effectiveConditions(state, snapshot)
-    return effective.charging &&
-        !effective.batteryLow &&
-        effective.thermalStatus in 0..1
-}
+private fun conditionsAllowWork(state: IndexState, snapshot: IndexDeviceSnapshot): Boolean =
+    powerWaitReason(state, snapshot) == null
 
 private fun <T> withWakeLock(scoped: ScopedContext, block: () -> T): T {
     val power = scoped.getSystemService(PowerManager::class.java)
@@ -750,6 +766,35 @@ private fun isWorkerRunning(key: String): Boolean = synchronized(workerLock) {
 
 internal fun workerActiveFor(scoped: ScopedContext): Boolean = isWorkerRunning(rootKey(scoped))
 
+private fun recordWorkerFailure(
+    scoped: ScopedContext,
+    ctrl: RootController,
+    error: Throwable,
+    sourceHint: String? = null,
+) {
+    if (!scoped.filesRoot.exists()) return
+    val message = (error.message ?: error.javaClass.simpleName)
+        .take(200).ifBlank { "后台索引失败" }
+    val code = (error as? PhoneActionException)?.code ?: "ERROR"
+    val updated = ctrl.mutate { state ->
+        val source = sourceHint ?: effectiveSources(state).firstOrNull() ?: "image"
+        recordFailure(state, source, message, code, retryable = true)
+        state.consecutiveErrors = (state.consecutiveErrors + 1).coerceAtMost(20)
+    }
+    if (updated.active && !updated.paused && !ctrl.stopRequested) {
+        scheduleRetryJob(scoped, ctrl, backoffDelay(updated.consecutiveErrors))
+    }
+}
+
+private fun schedulePowerWaitRetry(scoped: ScopedContext, ctrl: RootController) {
+    if (!scoped.filesRoot.exists() || ctrl.stopRequested) return
+    val state = ctrl.read()
+    if (!state.active || state.paused) return
+    powerWaitReason(state, readDeviceConditions(scoped)) ?: return
+    // 条件等待期间降低唤醒频率，由充电/亮屏广播与延迟任务共同恢复，避免忙循环。
+    scheduleContinueJob(scoped, ctrl, state.manualRun, POWER_WAIT_RETRY_MS)
+}
+
 internal fun ensureWorker(scoped: ScopedContext) {
     val key = rootKey(scoped)
     if (!scoped.filesRoot.exists()) return
@@ -767,22 +812,26 @@ internal fun ensureWorker(scoped: ScopedContext) {
     ctrl.pendingWake = false
     Thread({
         var more = false
+        var failed = false
         try {
             more = withWakeLock(scoped) {
                 driveWorker(scoped, ctrl, SystemClock.elapsedRealtime() + EXECUTION_BUDGET_MS)
             }
-        } catch (_: Throwable) {
-            // 后台线程不崩溃宿主；失败信息由步骤持久化并交给退避重试。
+        } catch (error: Throwable) {
+            failed = true
+            recordWorkerFailure(scoped, ctrl, error)
         } finally {
             synchronized(workerLock) { workerRunning.remove(key) }
         }
         val pending = ctrl.pendingWake
         ctrl.pendingWake = false
+        val state = ctrl.read()
         if (more || pending) {
-            val state = ctrl.read()
             if (state.active && !state.paused && !ctrl.stopRequested) {
                 scheduleContinueJob(scoped, ctrl, state.manualRun, 0L)
             }
+        } else if (!failed && state.active && !state.paused && !ctrl.stopRequested) {
+            schedulePowerWaitRetry(scoped, ctrl)
         }
     }, "hermes-offline-index-$key".take(48)).apply { isDaemon = true }.start()
 }
@@ -832,7 +881,7 @@ private fun driveWorker(
             var requestBeforeStep = 0L
             val report = synchronized(ctrl.operationLock) {
                 val latest = ctrl.read()
-                val latestConditions = effectiveConditions(latest, conditions)
+                val latestConditions = effectiveConditions(latest, readDeviceConditions(scoped))
                 if (latest.paused ||
                     ctrl.stopRequested ||
                     ctrl.generation != generation ||
@@ -1336,6 +1385,15 @@ private fun buildStatus(scoped: ScopedContext, ctrl: RootController): Map<String
         workingNow -> "running"
         else -> "idle"
     }
+    val policyWait = powerWaitReason(state, conditions)
+    val waitReason: String? = when {
+        !state.active || state.paused -> null
+        topState == "running" -> null
+        policyWait != null -> policyWait
+        foreground -> "foreground"
+        pendingModel || allDenied -> null
+        else -> "queued"
+    }
     val sourceRows = ArrayList<Map<String, Any?>>(ALL_SOURCES.size)
     var totalCompleted = 0L
     var totalCount = 0L
@@ -1391,6 +1449,8 @@ private fun buildStatus(scoped: ScopedContext, ctrl: RootController): Map<String
         "version" to state.taskVersion,
         "state" to topState,
         "running" to (topState == "running"),
+        "active" to state.active,
+        "waitReason" to waitReason,
         "paused" to state.paused,
         "pending_model" to pendingModel,
         "completed" to totalCompleted,
@@ -1475,7 +1535,10 @@ private fun ensureObserver(scoped: ScopedContext) {
 }
 
 private fun applyJobConstraints(builder: JobInfo.Builder, state: IndexState, manual: Boolean) {
-    if (!manual && state.chargingOnly) builder.setRequiresCharging(true)
+    // 手动任务不被系统 charge/batteryNotLow 约束卡住（真实机 USB 充电 21% 时系统仍可能
+    // 残留 battery_low=true）；运行前由 IndexPowerPolicy 在 worker 内做真实策略检查。
+    if (manual) return
+    if (state.chargingOnly) builder.setRequiresCharging(true)
     if (state.lowBatteryPause) builder.setRequiresBatteryNotLow(true)
 }
 
@@ -1721,6 +1784,7 @@ object IndexJobs {
         }
         ctrl.pendingWake = false
         var more = false
+        var failed = false
         try {
             ctrl.stopRequested = false
             val initial = ctrl.read()
@@ -1739,17 +1803,28 @@ object IndexJobs {
             more = withWakeLock(scoped) {
                 driveWorker(scoped, ctrl, SystemClock.elapsedRealtime() + EXECUTION_BUDGET_MS)
             }
+        } catch (error: Throwable) {
+            failed = true
+            recordWorkerFailure(scoped, ctrl, error)
         } finally {
             synchronized(workerLock) { workerRunning.remove(key) }
             val pending = ctrl.pendingWake
             ctrl.pendingWake = false
+            val state = ctrl.read()
             if (more || pending) {
-                val state = ctrl.read()
                 if (state.active && !state.paused && !ctrl.stopRequested) {
                     scheduleContinueJob(scoped, ctrl, state.manualRun, 0L)
                 }
+            } else if (!failed && state.active && !state.paused && !ctrl.stopRequested) {
+                schedulePowerWaitRetry(scoped, ctrl)
             }
         }
+    }
+
+    internal fun onJobError(scoped: ScopedContext, error: Throwable) {
+        if (!scoped.filesRoot.exists()) return
+        val ctrl = controller(scoped)
+        recordWorkerFailure(scoped, ctrl, error)
     }
 
     internal fun onJobStopped(scoped: ScopedContext) {

@@ -220,8 +220,9 @@ class IndexJobsJobService : JobService() {
         Thread({
             try {
                 IndexJobs.onJobStart(scoped, generation, autoCompensation)
-            } catch (_: Throwable) {
-                // 失败由状态/失败列表记录，不向系统抛未捕获异常。
+            } catch (error: Throwable) {
+                // 向状态/失败列表记录，不向系统抛未捕获异常。
+                IndexJobs.onJobError(scoped, error)
             } finally {
                 jobFinished(params, false)
             }
