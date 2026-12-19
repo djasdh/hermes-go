@@ -230,6 +230,21 @@ private class IndexState(
     val failures: MutableList<FailureItem> = mutableListOf(),
 )
 
+internal data class IndexNotificationSnapshot(
+    val active: Boolean,
+    val paused: Boolean,
+    val indexed: Long,
+    val total: Long,
+) {
+    val indeterminate: Boolean get() = total <= 0L
+    val percent: Int
+        get() = if (total <= 0L) {
+            0
+        } else {
+            ((indexed.coerceIn(0L, total) * 100L) / total).toInt().coerceIn(0, 100)
+        }
+}
+
 private class DiscoveryRun(
     var cursor: String? = null,
     var count: Long = 0L,
@@ -258,14 +273,18 @@ private class RootController(val stateFile: File) {
         loaded
     }
 
-    fun mutate(block: (IndexState) -> Unit): IndexState = synchronized(lock) {
-        val state = cached ?: loadState(stateFile).also {
-            cached = it
-            if (it.clearGeneration > generation) generation = it.clearGeneration
+    fun mutate(block: (IndexState) -> Unit): IndexState {
+        val state = synchronized(lock) {
+            val loaded = cached ?: loadState(stateFile).also {
+                cached = it
+                if (it.clearGeneration > generation) generation = it.clearGeneration
+            }
+            block(loaded)
+            saveState(stateFile, loaded)
+            loaded
         }
-        block(state)
-        saveState(stateFile, state)
-        state
+        scoped?.let { IndexWorkNotifications.onStateChanged(it) }
+        return state
     }
 
     fun markDiscoveryDirty(sources: Collection<String>? = null) {
@@ -813,6 +832,7 @@ internal fun ensureWorker(scoped: ScopedContext) {
     Thread({
         var more = false
         var failed = false
+        val workToken = IndexWorkNotifications.acquireWork(scoped)
         try {
             more = withWakeLock(scoped) {
                 driveWorker(scoped, ctrl, SystemClock.elapsedRealtime() + EXECUTION_BUDGET_MS)
@@ -822,6 +842,7 @@ internal fun ensureWorker(scoped: ScopedContext) {
             recordWorkerFailure(scoped, ctrl, error)
         } finally {
             synchronized(workerLock) { workerRunning.remove(key) }
+            IndexWorkNotifications.releaseWork(workToken, scoped)
         }
         val pending = ctrl.pendingWake
         ctrl.pendingWake = false
@@ -1508,6 +1529,15 @@ private fun ensureObserver(scoped: ScopedContext) {
                         if (!current.paused) {
                             if (!current.active) current.manualRun = false
                             current.active = true
+                            current.requestGeneration += 1
+                            ctrl.stopRequested = false
+                        }
+                    }
+                } else if (state.active) {
+                    ctrl.mutate { current ->
+                        if (!current.paused) {
+                            current.requestGeneration += 1
+                            ctrl.stopRequested = false
                         }
                     }
                 }
@@ -1567,6 +1597,12 @@ private fun scheduleRunJob(
     if (!scoped.filesRoot.exists()) return
     val state = ctrl.read()
     if (state.paused) return
+    if (workerActiveFor(scoped)) {
+        // 同一来源事件在 worker 运行期间到达时，不重排正在执行的 Job（避免系统 onStopJob
+        // 中断当前 worker），只唤醒它在收尾时继续处理新一轮变更。
+        ctrl.pendingWake = true
+        return
+    }
     val manual = forceManual ?: state.manualRun
     runCatching {
         val scheduler = scoped.getSystemService(JobScheduler::class.java) ?: return
@@ -1785,6 +1821,7 @@ object IndexJobs {
         ctrl.pendingWake = false
         var more = false
         var failed = false
+        var workToken: Any? = null
         try {
             ctrl.stopRequested = false
             val initial = ctrl.read()
@@ -1800,6 +1837,7 @@ object IndexJobs {
                 }
                 ctrl.markDiscoveryDirty(ALL_SOURCES)
             }
+            workToken = IndexWorkNotifications.acquireWork(scoped)
             more = withWakeLock(scoped) {
                 driveWorker(scoped, ctrl, SystemClock.elapsedRealtime() + EXECUTION_BUDGET_MS)
             }
@@ -1808,6 +1846,7 @@ object IndexJobs {
             recordWorkerFailure(scoped, ctrl, error)
         } finally {
             synchronized(workerLock) { workerRunning.remove(key) }
+            IndexWorkNotifications.releaseWork(workToken, scoped)
             val pending = ctrl.pendingWake
             ctrl.pendingWake = false
             val state = ctrl.read()
@@ -1837,17 +1876,21 @@ object IndexJobs {
         if (!scoped.filesRoot.exists()) return
         val ctrl = controller(scoped)
         ctrl.stopRequested = true
+        IndexWorkNotifications.cancelAll(scoped)
         val state = ctrl.read()
         if (state.active && !state.paused) {
             scheduleRunJob(scoped, ctrl, forceManual = state.manualRun)
         }
     }
 
-    internal fun notificationText(scoped: ScopedContext): String {
-        if (!scoped.filesRoot.exists()) return "离线索引"
+    internal fun isPaused(scoped: ScopedContext): Boolean =
+        scoped.filesRoot.exists() && controller(scoped).read().paused
+
+    internal fun notificationSnapshot(scoped: ScopedContext): IndexNotificationSnapshot {
+        if (!scoped.filesRoot.exists()) {
+            return IndexNotificationSnapshot(active = false, paused = false, indexed = 0L, total = 0L)
+        }
         val state = controller(scoped).read()
-        if (state.paused) return "离线索引已暂停"
-        if (!state.active) return "离线索引空闲"
         var total = 0L
         var indexed = 0L
         for (source in ALL_SOURCES) {
@@ -1856,9 +1899,12 @@ object IndexJobs {
             total += sourceTotal
             indexed += sourceIndexed.coerceAtMost(sourceTotal)
         }
-        if (total <= 0L) return "离线索引准备中"
-        val percent = (indexed * 100.0 / total.toDouble()).toInt().coerceIn(0, 100)
-        return "离线索引 $percent% · $indexed/$total"
+        return IndexNotificationSnapshot(
+            active = state.active,
+            paused = state.paused,
+            indexed = indexed.coerceAtLeast(0L),
+            total = total.coerceAtLeast(0L),
+        )
     }
 
     internal fun onSystemWake(context: Context) {
@@ -1910,7 +1956,13 @@ object IndexJobs {
         ctrl.stopRequested = true
         cancelJobs(scoped)
         signalSessionsForegroundAsync(true)
+        IndexWorkNotifications.cancelAll(scoped)
         return buildStatus(scoped, ctrl)
+    }
+
+    internal fun pauseFromNotification(context: Context) {
+        val scoped = wrapContext(context)
+        runCatching { call(scoped, "index.pause", emptyMap()) }
     }
 
     private fun resume(scoped: ScopedContext, ctrl: RootController): Map<String, Any?> {
@@ -2033,6 +2085,7 @@ object IndexJobs {
         }
         ctrl.clearDiscovery()
         cancelJobs(scoped)
+        IndexWorkNotifications.cancelAll(scoped)
         synchronized(ctrl.operationLock) {
             val session = indexSession(scoped)
             try {
