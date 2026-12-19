@@ -22,7 +22,7 @@ function worker(session: string, turn: string, done: () => void) {
     stdio: ['pipe', 'pipe', 'ignore'],
     env: launch.env,
   })
-  let pending: ServerRequest | undefined
+  let pending: Pick<ServerRequest, 'respond'> | undefined
   let closed = false
   const timer = setTimeout(() => close(true), 600_000)
   timer.unref()
@@ -33,7 +33,7 @@ function worker(session: string, turn: string, done: () => void) {
     done()
     child.stdin.end()
     if (pending) child.kill()
-    if (failed) pending?.respond({ ok: false, error: '手机执行器不可用' })
+    pending?.respond({ ok: false, error: failed ? '手机执行器不可用' : '手机调用已取消' })
     pending = undefined
   }
   child.on('error', () => close(true))
@@ -48,7 +48,7 @@ function worker(session: string, turn: string, done: () => void) {
       pending = undefined
     } catch { close(true) }
   })
-  return { turn, close, send(request: ServerRequest, payload: Record<string, unknown>) {
+  return { turn, close, send(request: Pick<ServerRequest, 'respond'>, payload: Record<string, unknown>) {
     if (pending) return request.respond({ ok: false, error: '当前手机调用尚未完成' })
     timer.refresh()
     pending = request
@@ -138,10 +138,21 @@ export class RemotePhone {
       request.fail(-32602, '手机调用参数无效')
       return
     }
+    this.dispatch(session, payload.turn, payload, request)
+  }
+
+  // Live 使用独立的执行器实例，不能替换后台代理正在使用的工作进程。
+  execute(session: string, turn: string, name: string, args: Record<string, unknown>, call: string) {
+    return new Promise<Record<string, unknown>>(resolve => {
+      this.dispatch(session, turn, { name, args, call }, { respond: resolve })
+    })
+  }
+
+  private dispatch(session: string, turn: string, payload: Record<string, unknown>, request: Pick<ServerRequest, 'respond'>) {
     let active = this.workers.get(session)
-    if (!active || active.turn !== payload.turn) {
+    if (!active || active.turn !== turn) {
       active?.close(true)
-      active = worker(session, payload.turn, () => this.workers.delete(session))
+      active = worker(session, turn, () => this.workers.delete(session))
       this.workers.set(session, active)
     }
     active.send(request, payload)

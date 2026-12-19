@@ -7,7 +7,7 @@ import { DesktopInteractions, type DesktopServerRequest } from './desktop-intera
 import { DesktopJournal } from './desktop-journal.ts'
 import { DesktopLeases } from './desktop-leases.ts'
 import { DesktopLive } from './desktop-live.ts'
-import { livePolicy } from './live/policy.ts'
+import { phonePolicy } from './live/phone.ts'
 import { openAIRealtimeHttp } from './live-openai.ts'
 import { LiveSettingsStore } from './live-settings.ts'
 import { DesktopState } from './desktop-state.ts'
@@ -242,7 +242,11 @@ export class DesktopRuntime {
     const session_id = session.session_id
     const target = { session_id, profile }
     const settings = this.liveSettings.runtime()
-    const policy = livePolicy([], false, settings.voiceOnly)
+    const catalog = settings.phoneControl || settings.screenImages
+      ? await new RemotePhone().catalog({ timeoutMs: 4000 }).catch(() => null) : null
+    if (epoch !== this.epoch || !this.leases.has(profile, session_id)) throw new BridgeError('CLOSED', '会话已切换')
+    if (this.live) throw new BridgeError('LIVE_BUSY', '已有进行中的 Live 通话')
+    const policy = phonePolicy(settings, catalog?.tools)
     const call: DesktopLive = new DesktopLive({
       ...target, epoch, emit: this.emit, settings, policy,
       state: () => {

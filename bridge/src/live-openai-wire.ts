@@ -9,11 +9,13 @@
  */
 
 import { livePolicy, type LivePolicy } from './live/policy.ts'
+import type { LivePhone } from './live/phone.ts'
 
 type JsonObject = Record<string, unknown>
 
 export interface OpenAIRealtimeWireOptions {
   policy?: LivePolicy
+  phone?: Pick<LivePhone, 'invoke'>
   dialect?: 'openai' | 'aliyun'
   voice?: string
 }
@@ -80,6 +82,7 @@ export class OpenAIRealtimeWire {
   private readonly dialect: 'openai' | 'aliyun'
   private readonly voice: string
   private readonly policy: LivePolicy
+  private readonly phone?: OpenAIRealtimeWireOptions['phone']
 
   private history: unknown = []
   private started = false
@@ -117,6 +120,7 @@ export class OpenAIRealtimeWire {
     this.dialect = options.dialect ?? 'openai'
     this.voice = options.voice ?? 'Tina'
     this.policy = options.policy ?? livePolicy()
+    this.phone = options.phone
   }
 
   /** 建连前调用；只记录历史，等标准 `session.created` 时再写入会话。 */
@@ -776,7 +780,8 @@ export class OpenAIRealtimeWire {
     itemId: string
     name: string
   }): void {
-    if (!this.policy.tools.length || (input.name && input.name !== 'hermes_delegate')) {
+    const name = input.name || 'hermes_delegate'
+    if (!this.policy.tools.some(tool => tool.name === name)) {
       return
     }
 
@@ -794,6 +799,22 @@ export class OpenAIRealtimeWire {
       return
     }
 
+    if (name !== 'hermes_delegate') {
+      const phone = this.phone
+      if (!phone || !input.callId) return
+      this.seenCallIds.add(input.callId)
+      if (input.itemId) this.seenItemIds.add(input.itemId)
+      let args: unknown
+      try { args = JSON.parse(input.arguments) } catch { args = null }
+      void phone.invoke(name, args).then(({ output, image }) => {
+        const frames: JsonObject[] = [{ type: 'conversation.item.create', item: {
+          type: 'function_call_output', call_id: input.callId, output,
+        } }]
+        if (image && this.policy.images) frames.push(this.imageFrame(image))
+        this.requestReply([...frames, { type: 'response.create' }])
+      })
+      return
+    }
     const request = this.readRequest(input.arguments)
 
     if (request === null) {
@@ -953,6 +974,11 @@ export class OpenAIRealtimeWire {
     for (const frame of frames) {
       this.sendEvent(frame)
     }
+  }
+
+  private imageFrame(image: string): JsonObject {
+    return { type: 'conversation.item.create', item: { type: 'message', role: 'user',
+      content: [{ type: 'input_image', image_url: image }] } }
   }
 
   private systemMessageFrame(content: string): JsonObject {

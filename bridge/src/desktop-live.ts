@@ -7,6 +7,7 @@ import { OpenAIRealtimeWire } from './live-openai-wire.ts'
 import { realtimeTarget } from './live-openai.ts'
 import type { LiveSettings } from './live-settings.ts'
 import type { LivePolicy } from './live/policy.ts'
+import { LivePhone } from './live/phone.ts'
 import { BridgeError, isRecord } from './protocol.ts'
 
 type Fields = Record<string, unknown>
@@ -33,6 +34,7 @@ export class DesktopLive implements LiveMedia {
   readonly http: LiveMedia['http']
   private hook?: ReturnType<typeof createLiveHook>
   private wire?: OpenAIRealtimeWire
+  private phone?: LivePhone
   private forward?: (event: Signal) => void
   private waiting?: { type: string; resolve(value: string): void; reject(error: Error): void }
   private timeout?: NodeJS.Timeout
@@ -61,10 +63,14 @@ export class DesktopLive implements LiveMedia {
     withLiveMedia(this, () => {
       if (this.host.settings.provider !== 'gateway') {
         const target = realtimeTarget(this.host.settings)
+        const policy = this.host.policy
+        if (policy?.tools.some(t => t.name.startsWith('phone_'))) {
+          this.phone = new LivePhone(this.host.session_id, policy, () => !this.ended && !this.mediaClosed && !state().busy)
+        }
         this.wire = new OpenAIRealtimeWire(
           frame => this.media('send', { text: frame }),
           frame => this.forward?.({ type: 'message', text: frame }),
-          { dialect: target.dialect, voice: target.voice, policy: this.host.policy },
+          { dialect: target.dialect, voice: target.voice, policy, phone: this.phone },
         )
         this.wire.seed(seedHistory())
       }
@@ -80,6 +86,7 @@ export class DesktopLive implements LiveMedia {
         },
         onSubmit: async (text, context) => {
           if (this.ended) return
+          this.phone?.release()
           const result = await this.host.request('prompt.submit', { text, surface: 'voice-live', voice_context: context })
           if (this.ended) return
           if (!isRecord(result) || result.ok === false || !['started', 'queued'].includes(String(result.status))) {
@@ -123,7 +130,10 @@ export class DesktopLive implements LiveMedia {
     })
   }
 
-  update(busy: boolean) { this.hook?.update(busy) }
+  update(busy: boolean) {
+    if (busy) this.phone?.release()
+    this.hook?.update(busy)
+  }
   toggleMute() { this.hook?.toggleMute() }
   stopTurn() { this.hook?.stopTurn() }
 
@@ -193,6 +203,7 @@ export class DesktopLive implements LiveMedia {
 
   close() {
     if (this.mediaClosed) return
+    this.phone?.close()
     clearTimeout(this.timeout)
     this.waiting?.reject(new BridgeError('CLOSED', 'Live 已挂断'))
     this.waiting = undefined
