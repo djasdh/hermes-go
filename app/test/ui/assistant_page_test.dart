@@ -758,4 +758,174 @@ void main() {
     expect(audioCalls.where((call) => call.method == 'stop'), hasLength(1));
     expect(host.disposed, 1);
   });
+
+  testWidgets('首次使用等待真实麦克风权限和冷启动超过250ms，不提前开麦也不超时中止', (tester) async {
+    final runtime = _FakeRuntime();
+    final controller = HermesChatController(client: runtime);
+    addTearDown(() async {
+      controller.dispose();
+      await runtime.close();
+    });
+    await controller.initialize();
+    expect(await controller.ensureSession(), 'chat-1');
+
+    const liveAudio = MethodChannel('hermes/live');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final audioCalls = <MethodCall>[];
+    final permissionAndColdStart = Completer<Object?>();
+    messenger.setMockMethodCallHandler(liveAudio, (call) async {
+      audioCalls.add(call);
+      switch (call.method) {
+        case 'start':
+          return permissionAndColdStart.future;
+        case 'stop':
+          return null;
+        default:
+          return const {'ok': true};
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(liveAudio, null));
+
+    final host = _FakeMediaHost();
+    final live = LiveBinding(controller, client: runtime, mediaHostFactory: () => host);
+    addTearDown(live.dispose);
+    await tester.pumpWidget(_app(HermesAssistantPage(live: live, onExit: () {})));
+    await tester.pump();
+
+    await tester.tap(find.byKey(const ValueKey('assistant-live-start')));
+    await tester.pump();
+    // 真实系统权限对话框可能停留很久：超过旧 250ms 超时仍必须继续等待，不启动 RPC/不静默停止服务。
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(audioCalls.where((call) => call.method == 'start'), hasLength(1));
+    expect(audioCalls.where((call) => call.method == 'stop'), isEmpty);
+    expect(audioCalls.where((call) => call.method == 'cancel'), isEmpty);
+    expect(runtime.liveParams('desktop.live.start'), isEmpty);
+    expect(find.text('开始 Live'), findsOneWidget);
+
+    permissionAndColdStart.complete(const {'ok': true});
+    await tester.pumpAndSettle();
+    expect(runtime.liveParams('desktop.live.start'), hasLength(1));
+    expect(audioCalls.where((call) => call.method == 'start'), hasLength(1));
+    runtime.emitLive(status: 'listening', caption: '首次授权成功');
+    await tester.pump();
+    expect(find.text('聆听中'), findsOneWidget);
+    expect(find.text('首次授权成功'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+    await _pumpFrames(tester);
+    expect(runtime.liveParams('desktop.live.end'), hasLength(1));
+    expect(audioCalls.where((call) => call.method == 'stop'), hasLength(1));
+  });
+
+  testWidgets('首次麦克风权限被拒绝显示可读错误且可再次请求重试', (tester) async {
+    final runtime = _FakeRuntime();
+    final controller = HermesChatController(client: runtime);
+    addTearDown(() async {
+      controller.dispose();
+      await runtime.close();
+    });
+    await controller.initialize();
+    expect(await controller.ensureSession(), 'chat-1');
+
+    const liveAudio = MethodChannel('hermes/live');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final audioCalls = <MethodCall>[];
+    var starts = 0;
+    messenger.setMockMethodCallHandler(liveAudio, (call) async {
+      audioCalls.add(call);
+      if (call.method == 'start') {
+        starts++;
+        if (starts == 1) {
+          throw PlatformException(
+            code: 'LIVE_AUDIO_PERMISSION_DENIED',
+            message: '需要麦克风权限才能使用 Live',
+          );
+        }
+        return const {'ok': true};
+      }
+      return call.method == 'stop' ? null : const {'ok': true};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(liveAudio, null));
+
+    final host = _FakeMediaHost();
+    final live = LiveBinding(controller, client: runtime, mediaHostFactory: () => host);
+    addTearDown(live.dispose);
+    await tester.pumpWidget(_app(HermesAssistantPage(live: live, onExit: () {})));
+    await tester.pump();
+
+    await tester.tap(find.byKey(const ValueKey('assistant-live-start')));
+    await tester.pumpAndSettle();
+    expect(find.text('需要麦克风权限才能使用 Live'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+    expect(runtime.liveParams('desktop.live.start'), isEmpty);
+    expect(audioCalls.where((call) => call.method == 'stop'), isEmpty);
+
+    await tester.tap(find.byKey(const ValueKey('assistant-live-start')));
+    await tester.pumpAndSettle();
+    expect(runtime.liveParams('desktop.live.start'), hasLength(1));
+    expect(audioCalls.where((call) => call.method == 'start'), hasLength(2));
+    runtime.emitLive(status: 'listening', caption: '授权后重试成功');
+    await tester.pump();
+    expect(find.text('聆听中'), findsOneWidget);
+    expect(find.text('授权后重试成功'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('assistant-live-end')));
+    await tester.pumpAndSettle();
+    expect(runtime.liveParams('desktop.live.end'), hasLength(1));
+    expect(audioCalls.where((call) => call.method == 'stop'), hasLength(1));
+  });
+
+  testWidgets('权限对话框/冷启动未完成时退出页面会取消启动且不误开通话或残留服务', (tester) async {
+    final runtime = _FakeRuntime();
+    final controller = HermesChatController(client: runtime);
+    addTearDown(() async {
+      controller.dispose();
+      await runtime.close();
+    });
+    await controller.initialize();
+    expect(await controller.ensureSession(), 'chat-1');
+
+    const liveAudio = MethodChannel('hermes/live');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final audioCalls = <MethodCall>[];
+    final pendingStart = Completer<Object?>();
+    messenger.setMockMethodCallHandler(liveAudio, (call) async {
+      audioCalls.add(call);
+      switch (call.method) {
+        case 'start':
+          return pendingStart.future;
+        case 'stop':
+          return null;
+        default:
+          return const {'ok': true};
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(liveAudio, null));
+
+    final host = _FakeMediaHost();
+    final live = LiveBinding(controller, client: runtime, mediaHostFactory: () => host);
+    addTearDown(live.dispose);
+    await tester.pumpWidget(_app(HermesAssistantPage(live: live, onExit: () {})));
+    await tester.pump();
+
+    await tester.tap(find.byKey(const ValueKey('assistant-live-start')));
+    await tester.pump();
+    expect(audioCalls.where((call) => call.method == 'start'), hasLength(1));
+
+    // 用户还在看权限对话框/服务冷启动时退出页面：立即发 cancel，不等待启动完成。
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    expect(audioCalls.where((call) => call.method == 'cancel'), hasLength(1));
+    expect(host.disposed, 1);
+    expect(runtime.liveParams('desktop.live.start'), isEmpty);
+    expect(runtime.liveParams('desktop.live.end'), isEmpty);
+
+    // 模拟取消后原生仍迟到返回成功：Flutter 必须自行补 stop，且绝不发起 Live 会话。
+    pendingStart.complete(const {'ok': true});
+    await _pumpFrames(tester);
+    expect(runtime.liveParams('desktop.live.start'), isEmpty);
+    expect(runtime.liveParams('desktop.live.end'), isEmpty);
+    expect(audioCalls.where((call) => call.method == 'stop'), hasLength(1));
+    expect(host.disposed, 1);
+  });
 }

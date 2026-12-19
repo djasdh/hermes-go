@@ -3,6 +3,8 @@ package io.github.djasdh.hermes_go.runtime
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -131,5 +133,28 @@ class HermesLiveAudioDeviceTest : InstrumentationTestCase() {
                 manager.activeNotifications.none { it.id == HermesLiveAudioService.NOTIFICATION_ID },
             )
         }
+    }
+
+    fun testMissingRecordAudioPermissionFailsWithoutStartingForeground() {
+        val denying = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun checkSelfPermission(permission: String): Int =
+                if (permission == Manifest.permission.RECORD_AUDIO) PackageManager.PERMISSION_DENIED
+                else super.checkSelfPermission(permission)
+        }
+        val error = AtomicReference<Throwable?>(null)
+        val done = CountDownLatch(1)
+        instrumentation.runOnMainSync {
+            HermesLiveAudioService.start(denying, "live-denied", "default", "call-denied") { failure ->
+                error.set(failure)
+                done.countDown()
+            }
+        }
+        assertTrue("未授权启动应立刻返回失败", done.await(2, TimeUnit.SECONDS))
+        assertTrue("未授权必须返回 SecurityException：${error.get()}", error.get() is SecurityException)
+        assertTrue(
+            "未授权不得留下前台通知",
+            manager.activeNotifications.none { it.id == HermesLiveAudioService.NOTIFICATION_ID },
+        )
     }
 }

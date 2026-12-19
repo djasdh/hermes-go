@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -79,6 +80,7 @@ class LiveBinding extends ChangeNotifier {
     busy = false;
     error = null;
     unawaited(_stopAudio());
+    if (starting) _cancelAudioStart();
     // 启动请求还在途时由 _run 在拿到 callId 后补挂断，保证只挂断一次且不遗漏。
     if (target != null && !starting) unawaited(_hangUp(target));
   }
@@ -109,23 +111,39 @@ class LiveBinding extends ChangeNotifier {
     if (target['callId'] != null) 'callId': target['callId'],
   };
 
-  /// 原生通道缺失/测试宿主不回复时快速退化；真实设备上服务回调在主线程立即返回。
-  static const _audioTimeout = Duration(milliseconds: 250);
+  /// 测试宿主没有原生实现时直接按“无插件”退化，避免未 mock 的通道永不回复；
+  /// 真实设备不设超时，系统权限对话框和冷启动可以一直等待用户/服务完成。
+  bool get _skipUnmockedTestChannel {
+    if (!Platform.environment.containsKey('FLUTTER_TEST')) return false;
+    try {
+      final dynamic messenger = ServicesBinding.instance.defaultBinaryMessenger;
+      return messenger.checkMockMessageHandler(_liveAudio.name, null) == true;
+    } on Object {
+      return false;
+    }
+  }
+
+  Future<Object?> _invokeAudio(String method, [Map<String, Object?>? arguments]) async {
+    if (_skipUnmockedTestChannel) return null;
+    return _liveAudio.invokeMethod<Object?>(method, arguments);
+  }
+
+  void _cancelAudioStart() {
+    if (_skipUnmockedTestChannel) return;
+    unawaited(_liveAudio.invokeMethod<Object?>('cancel').then<void>((_) {}, onError: (Object _) {}));
+  }
 
   Future<void> _startAudio(Map<String, Object?> target) async {
     try {
-      final result = await _liveAudio.invokeMethod<Object?>('start', _audioTarget(target)).timeout(_audioTimeout);
+      final result = await _invokeAudio('start', _audioTarget(target));
       if (result == null) return;
       if (result == false || (result is Map && result['ok'] == false)) {
         final detail = result is Map ? result['error'] ?? result['reason'] : null;
         throw _LiveAudioException(detail is String && detail.trim().isNotEmpty ? detail.trim() : '无法启动 Live 后台麦克风服务');
       }
       _audioStarted = true;
-    } on TimeoutException {
-      // 无原生实现（测试宿主/不支持平台）：不阻塞通话状态；真实设备极端超时也补发一次清理。
-      unawaited(_liveAudio.invokeMethod<Object?>('stop').then<void>((_) {}, onError: (Object _) {}));
     } on MissingPluginException {
-      // 同上。
+      // 非 Android 或测试环境没有原生音频服务。
     } on PlatformException catch (failure) {
       throw _LiveAudioException(failure.message?.trim().isNotEmpty == true ? failure.message!.trim() : failure.code);
     }
@@ -134,9 +152,7 @@ class LiveBinding extends ChangeNotifier {
   Future<void> _updateAudioTarget(Map<String, Object?> target) => _audioOp(() async {
     if (!_audioStarted) return;
     try {
-      await _liveAudio.invokeMethod<Object?>('update', _audioTarget(target)).timeout(_audioTimeout);
-    } on TimeoutException {
-      // 同上。
+      await _invokeAudio('update', _audioTarget(target));
     } on MissingPluginException {
       // 同上。
     } on PlatformException {
@@ -148,9 +164,7 @@ class LiveBinding extends ChangeNotifier {
     if (!_audioStarted) return;
     _audioStarted = false;
     try {
-      await _liveAudio.invokeMethod<Object?>('stop').timeout(_audioTimeout);
-    } on TimeoutException {
-      // 同上。
+      await _invokeAudio('stop');
     } on MissingPluginException {
       // 同上。
     } on PlatformException {

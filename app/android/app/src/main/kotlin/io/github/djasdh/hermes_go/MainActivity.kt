@@ -34,11 +34,38 @@ import io.github.djasdh.hermes_go.runtime.HermesRuntimeService
 import io.github.djasdh.hermes_go.theme.DynamicColorPlugin
 import java.lang.ref.WeakReference
 import java.util.TimeZone
+import java.util.concurrent.atomic.AtomicBoolean
+
+private class PendingLiveAudioStart(
+    val sessionId: String?,
+    val profile: String?,
+    val callId: String?,
+    val requestCode: Int,
+    private val result: MethodChannel.Result,
+) {
+    private val replied = AtomicBoolean(false)
+
+    val done: Boolean get() = replied.get()
+
+    fun success() {
+        if (replied.compareAndSet(false, true)) {
+            runCatching { result.success(mapOf("ok" to true)) }
+        }
+    }
+
+    fun error(code: String, message: String) {
+        if (replied.compareAndSet(false, true)) {
+            runCatching { result.error(code, message, null) }
+        }
+    }
+}
 
 class MainActivity : FlutterActivity() {
     private var appChannel: MethodChannel? = null
     private var liveChannel: MethodChannel? = null
     private var assistantChannel: MethodChannel? = null
+    private var pendingLiveAudioStart: PendingLiveAudioStart? = null
+    private var liveAudioRequestSeq = 0
     private val assistantBridge = HermesAssistantBridge()
     private var visible = false
     private var chatImagePicker: ChatImagePicker? = null
@@ -297,29 +324,7 @@ class MainActivity : FlutterActivity() {
         liveChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hermes/live")
         liveChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
-                "start" -> {
-                    val replied = java.util.concurrent.atomic.AtomicBoolean(false)
-                    fun reply(error: Throwable?) {
-                        if (!replied.compareAndSet(false, true)) return
-                        if (error == null) {
-                            result.success(mapOf("ok" to true))
-                        } else {
-                            result.error(
-                                "LIVE_AUDIO_START_FAILED",
-                                error.message?.takeIf { it.isNotBlank() }
-                                    ?: getString(R.string.live_audio_start_failed),
-                                null,
-                            )
-                        }
-                    }
-                    HermesLiveAudioService.start(
-                        this,
-                        call.argument<String>("session_id"),
-                        call.argument<String>("profile"),
-                        call.argument<String>("callId"),
-                        ::reply,
-                    )
-                }
+                "start" -> startLiveAudio(call, result)
                 "update" -> {
                     HermesLiveAudioService.updateTarget(
                         call.argument<String>("session_id"),
@@ -328,7 +333,8 @@ class MainActivity : FlutterActivity() {
                     )
                     result.success(mapOf("ok" to true))
                 }
-                "stop" -> {
+                "stop", "cancel" -> {
+                    cancelPendingLiveAudioStart()
                     HermesLiveAudioService.stop(this)
                     result.success(mapOf("ok" to true))
                 }
@@ -348,6 +354,58 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    /**
+     * 首次使用 Live：在前台 Activity 请求真实 RECORD_AUDIO 权限，等待用户响应后再启动
+     * 麦克风前台服务。权限对话框/服务冷启动期间不设超时；`stop`/`cancel` 会取消待启动请求，
+     * 退出页面后即使系统稍后返回授权结果也不会误启动服务或通话。
+     */
+    private fun startLiveAudio(call: io.flutter.plugin.common.MethodCall, result: MethodChannel.Result) {
+        pendingLiveAudioStart?.error("LIVE_AUDIO_START_CANCELLED", "Live 启动被新的请求替换")
+        pendingLiveAudioStart = null
+        val requestCode = LIVE_AUDIO_PERMISSION_BASE + (++liveAudioRequestSeq % 1000)
+        val request = PendingLiveAudioStart(
+            call.argument<String>("session_id"),
+            call.argument<String>("profile"),
+            call.argument<String>("callId"),
+            requestCode,
+            result,
+        )
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            startLiveAudioService(request)
+            return
+        }
+        pendingLiveAudioStart = request
+        try {
+            requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), requestCode)
+        } catch (error: Throwable) {
+            if (pendingLiveAudioStart === request) pendingLiveAudioStart = null
+            request.error(
+                "LIVE_AUDIO_START_FAILED",
+                error.message?.takeIf { it.isNotBlank() } ?: getString(R.string.live_audio_start_failed),
+            )
+        }
+    }
+
+    private fun startLiveAudioService(request: PendingLiveAudioStart) {
+        HermesLiveAudioService.start(this, request.sessionId, request.profile, request.callId) { error ->
+            if (request.done) return@start
+            if (error == null) {
+                request.success()
+            } else {
+                request.error(
+                    "LIVE_AUDIO_START_FAILED",
+                    error.message?.takeIf { it.isNotBlank() } ?: getString(R.string.live_audio_start_failed),
+                )
+            }
+        }
+    }
+
+    private fun cancelPendingLiveAudioStart() {
+        val pending = pendingLiveAudioStart ?: return
+        pendingLiveAudioStart = null
+        pending.error("LIVE_AUDIO_START_CANCELLED", "Live 已停止")
     }
 
     /** 打开系统“默认数字助理”设置页；只提供入口，不自动设置默认项。 */
@@ -373,6 +431,15 @@ class MainActivity : FlutterActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         offlineManagement?.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val pending = pendingLiveAudioStart ?: return
+        if (pending.requestCode != requestCode) return
+        pendingLiveAudioStart = null
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            startLiveAudioService(pending)
+        } else {
+            pending.error("LIVE_AUDIO_PERMISSION_DENIED", getString(R.string.live_audio_permission_missing))
+        }
     }
 
     override fun onTrimMemory(level: Int) {
@@ -383,6 +450,7 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         offlineManagement?.dispose()
         offlineManagement = null
+        cancelPendingLiveAudioStart()
         runCatching { HermesLiveAudioService.stop(this) }
         liveChannel?.setMethodCallHandler(null)
         liveChannel = null
@@ -406,6 +474,8 @@ class MainActivity : FlutterActivity() {
     private var framesActive = false
 
     companion object {
+        private const val LIVE_AUDIO_PERMISSION_BASE = 4732
+
         /** 设置 → 性能 → 刷新率; the Flutter side owns the stored choice. */
         private var refreshMode = "auto"
 
