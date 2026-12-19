@@ -146,57 +146,63 @@ class ModelDownloader(
 
         val partial = partialFile(descriptor)
         val meta = metaFile(descriptor)
-        val selectionDeadline = System.nanoTime() +
+        // 单轮并行探测：同一截止时间/总窗口内一次完成实测吞吐与可达性确认，结果保留给后续故障切换。
+        val probeDeadline = System.nanoTime() +
             TimeUnit.MILLISECONDS.toNanos(policy.probeWindowMs.coerceAtLeast(1L))
-        val responsive = probeResponsiveSources(descriptor.sources, selectionDeadline)
-        if (responsive.isEmpty()) {
+        val hits = probeDownloadCandidates(descriptor.sources, descriptor, probeDeadline)
+        if (hits.isEmpty()) {
             throw ModelManagementException(
                 ModelManagementErrorCode.NO_SOURCE_AVAILABLE,
                 "所有模型下载源均不可响应",
             )
         }
 
-        val domestic = responsive.filter { it.source.domestic }
-        val others = responsive.filter { !it.source.domestic }
-        val groups = buildList {
-            if (domestic.isNotEmpty()) add(domestic)
-            if (others.isNotEmpty()) add(others)
+        val domesticCount = descriptor.sources.count { it.domestic }
+        val otherCount = descriptor.sources.size - domesticCount
+        val domesticHits = hits.filter { it.source.domestic }
+        val otherHits = hits.filter { !it.source.domestic }
+        val domestic = if (domesticCount > 1) {
+            domesticHits.sortedWith(
+                compareByDescending<DownloadCandidate> { it.bytesPerSecond }
+                    .thenBy { it.index },
+            )
+        } else {
+            domesticHits.sortedBy { it.index }
         }
+        val others = if (otherCount > 1) {
+            otherHits.sortedWith(
+                compareByDescending<DownloadCandidate> { it.bytesPerSecond }
+                    .thenBy { it.index },
+            )
+        } else {
+            otherHits.sortedBy { it.index }
+        }
+        val orderedSources = domestic.map { it.source } + others.map { it.source }
 
         var lastError: ModelManagementException? = null
         var triedAnyCandidate = false
-        for (group in groups) {
+        for (source in orderedSources) {
             if (shouldStop()) throw downloadFailed("下载已停止")
-            val ordered = if (group.size == 1) {
-                listOf(group.single().source)
-            } else {
-                probeThroughputGroup(group, descriptor, selectionDeadline)
-            }
-            if (ordered.isEmpty()) continue
             triedAnyCandidate = true
-
-            for (source in ordered) {
-                if (shouldStop()) throw downloadFailed("下载已停止")
-                try {
-                    fetchToPartial(descriptor, source, partial, meta, onProgress, shouldStop)
-                    return verifyAndInstall(descriptor, partial, meta, onProgress)
-                } catch (error: ModelManagementException) {
-                    // 暂停/取消必须立刻停下，绝不因本地停止错误切换来源。
-                    if (shouldStop()) throw error
-                    if (error.code == ModelManagementErrorCode.CHECKSUM_MISMATCH ||
-                        error.code == ModelManagementErrorCode.SIZE_MISMATCH
-                    ) {
-                        discardCacheFiles(partial, meta)
-                    }
-                    if (error.code == ModelManagementErrorCode.DOWNLOAD_FAILED ||
-                        error.code == ModelManagementErrorCode.CHECKSUM_MISMATCH ||
-                        error.code == ModelManagementErrorCode.SIZE_MISMATCH
-                    ) {
-                        lastError = error
-                        continue
-                    }
-                    throw error
+            try {
+                fetchToPartial(descriptor, source, partial, meta, onProgress, shouldStop)
+                return verifyAndInstall(descriptor, partial, meta, onProgress)
+            } catch (error: ModelManagementException) {
+                // 暂停/取消必须立刻停下，绝不因本地停止错误切换来源。
+                if (shouldStop()) throw error
+                if (error.code == ModelManagementErrorCode.CHECKSUM_MISMATCH ||
+                    error.code == ModelManagementErrorCode.SIZE_MISMATCH
+                ) {
+                    discardCacheFiles(partial, meta)
                 }
+                if (error.code == ModelManagementErrorCode.DOWNLOAD_FAILED ||
+                    error.code == ModelManagementErrorCode.CHECKSUM_MISMATCH ||
+                    error.code == ModelManagementErrorCode.SIZE_MISMATCH
+                ) {
+                    lastError = error
+                    continue
+                }
+                throw error
             }
         }
 
@@ -210,40 +216,63 @@ class ModelDownloader(
         throw downloadFailed("所有模型下载源均失败")
     }
 
-    private fun probeThroughputGroup(
-        group: List<ProbeHit>,
+    private fun probeDownloadCandidates(
+        sources: List<ModelSource>,
         descriptor: ModelDescriptor,
         deadline: Long,
-    ): List<ModelSource> {
-        if (group.size <= 1) return group.map { it.source }
-        val sortedGroup = group.sortedWith(
-            compareBy<ProbeHit> { it.latencyNanos }.thenBy { it.index },
+    ): List<DownloadCandidate> {
+        if (sources.isEmpty()) return emptyList()
+        val domesticCount = sources.count { it.domestic }
+        val otherCount = sources.size - domesticCount
+        val orderedSources = sources.withIndex().sortedWith(
+            compareBy<IndexedValue<ModelSource>> { if (it.value.domestic) 0 else 1 }
+                .thenBy { it.index },
         )
-        val workers = minOf(sortedGroup.size, policy.maxConcurrentProbes.coerceAtLeast(1))
+        val workers = minOf(sources.size, policy.maxConcurrentProbes.coerceAtLeast(1))
         val activeConnections: MutableSet<HttpURLConnection> =
             Collections.newSetFromMap(ConcurrentHashMap())
         val executor = Executors.newFixedThreadPool(workers) { runnable ->
-            Thread(runnable, "model-throughput-probe").apply { isDaemon = true }
+            Thread(runnable, "model-download-probe").apply { isDaemon = true }
         }
-        val completion = ExecutorCompletionService<ThroughputHit?>(executor)
-        val futures = ArrayList<Future<ThroughputHit?>>(sortedGroup.size)
-        val hits = ArrayList<ThroughputHit>()
+        val completion = ExecutorCompletionService<DownloadCandidate?>(executor)
+        val futures = ArrayList<Future<DownloadCandidate?>>(sources.size)
+        val hits = ArrayList<DownloadCandidate>()
 
         try {
-            sortedGroup.forEachIndexed { order, hit ->
+            orderedSources.forEach { indexed ->
+                val index = indexed.index
+                val source = indexed.value
+                val useThroughput = if (source.domestic) domesticCount > 1 else otherCount > 1
                 futures += completion.submit(Callable {
-                    probeThroughput(
-                        index = hit.index,
-                        order = order,
-                        source = hit.source,
-                        descriptor = descriptor,
-                        deadline = deadline,
-                        activeConnections = activeConnections,
-                    )
+                    if (useThroughput) {
+                        probeThroughput(
+                            index = index,
+                            source = source,
+                            descriptor = descriptor,
+                            deadline = deadline,
+                            activeConnections = activeConnections,
+                        )?.let { hit ->
+                            DownloadCandidate(
+                                index = hit.index,
+                                source = hit.source,
+                                bytesPerSecond = hit.bytesPerSecond,
+                                latencyNanos = 0L,
+                            )
+                        }
+                    } else {
+                        probeSource(index, source, deadline, activeConnections)?.let { hit ->
+                            DownloadCandidate(
+                                index = hit.index,
+                                source = hit.source,
+                                bytesPerSecond = 0.0,
+                                latencyNanos = hit.latencyNanos,
+                            )
+                        }
+                    }
                 })
             }
 
-            var pending = sortedGroup.size
+            var pending = orderedSources.size
             while (pending > 0) {
                 val remaining = deadline - System.nanoTime()
                 if (remaining <= 0L) break
@@ -268,17 +297,11 @@ class ModelDownloader(
             }
             executor.shutdownNow()
         }
-
-        if (hits.isEmpty()) return emptyList()
-        return hits.sortedWith(
-            compareByDescending<ThroughputHit> { it.bytesPerSecond }
-                .thenBy { it.index },
-        ).map { it.source }
+        return hits
     }
 
     private fun probeThroughput(
         index: Int,
-        order: Int,
         source: ModelSource,
         descriptor: ModelDescriptor,
         deadline: Long,
@@ -365,7 +388,7 @@ class ModelDownloader(
                 val elapsedNanos = (System.nanoTime() - started).coerceAtLeast(1L)
                 val bytesPerSecond = totalBytes.toDouble() /
                     (elapsedNanos.toDouble() / 1_000_000_000.0)
-                return ThroughputHit(index, order, source, bytesPerSecond)
+                return ThroughputHit(index, source, bytesPerSecond)
             } catch (_: Throwable) {
                 return null
             } finally {
@@ -421,6 +444,7 @@ class ModelDownloader(
                     continue
                 }
                 if (status in 200..299) {
+                    if (isHtmlContentType(connection.contentType)) return null
                     return ProbeHit(index, source, System.nanoTime() - started)
                 }
                 return null
@@ -998,9 +1022,15 @@ class ModelDownloader(
 
     private data class ThroughputHit(
         val index: Int,
-        val order: Int,
         val source: ModelSource,
         val bytesPerSecond: Double,
+    )
+
+    private data class DownloadCandidate(
+        val index: Int,
+        val source: ModelSource,
+        val bytesPerSecond: Double,
+        val latencyNanos: Long,
     )
 
     private class HtmlResponseException : RuntimeException("HTML response")
