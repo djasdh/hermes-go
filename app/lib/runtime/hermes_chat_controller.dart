@@ -250,6 +250,11 @@ class HermesChatController extends ChangeNotifier {
   /// Transient anti-double-submit UI guard; never mirrors chat state.
   bool submittingPrompt = false;
 
+  /// Backend ASR push-to-talk state. Transcripts are delivered by the Gateway
+  /// as voice.partial / voice.transcript events.
+  bool voiceRecording = false;
+  String voiceDraft = '';
+
   // Models / provider credentials.
   List<HermesModelProvider> modelProviders = const [];
   String? currentModel;
@@ -463,6 +468,43 @@ class HermesChatController extends ChangeNotifier {
   Future<void>? _initializeFuture;
 
   Future<void> initialize() => _initializeFuture ??= _initialize();
+
+  Future<void> startVoiceRecording() async {
+    final sessionId = _sessionId;
+    if (sessionId == null || sessionId.isEmpty) {
+      error = '请先建立对话后再使用语音输入';
+      _notify();
+      return;
+    }
+    if (voiceRecording) return;
+    try {
+      await _gatewayRequest('voice.record', {'action': 'start', 'session_id': sessionId, ..._profileFields()});
+      voiceRecording = true;
+      voiceDraft = '';
+      error = null;
+      _notify();
+    } catch (failure) {
+      error = _describe(failure);
+      voiceRecording = false;
+      _notify();
+    }
+  }
+
+  Future<void> stopVoiceRecording() async {
+    if (!voiceRecording) return;
+    try {
+      await _gatewayRequest('voice.record', {
+        'action': 'stop',
+        if (_sessionId != null) 'session_id': _sessionId,
+        ..._profileFields(),
+      });
+    } catch (failure) {
+      error = _describe(failure);
+    } finally {
+      voiceRecording = false;
+      _notify();
+    }
+  }
 
   Future<void> _initialize() async {
     if (_initialized) return;
@@ -769,6 +811,48 @@ class HermesChatController extends ChangeNotifier {
       error = _describe(failure);
       final trimmed = raw.trim();
       if (trimmed.isNotEmpty) prefillText = raw;
+    } finally {
+      submittingPrompt = false;
+      sendingImages = false;
+      _notify();
+    }
+  }
+
+  /// Adds a message to the currently running turn by interrupting that turn
+  /// and immediately submitting a replacement turn on the same session. The
+  /// gateway therefore sees the previous transcript and the new instruction
+  /// together, instead of processing the message as a later queued turn.
+  Future<void> mergeMessage(String raw, {String? display}) async {
+    final text = raw.trim();
+    final images = List<HermesPendingImage>.of(pendingImages);
+    if (text.isEmpty && images.isEmpty) return;
+    if (!turnRunning || sessionBusy || submittingPrompt) return;
+    final activeSessionId = _sessionId;
+    final generation = _executionGeneration;
+    if (activeSessionId == null || generation == null) return;
+    final promptText = text.isNotEmpty ? text : '请结合上一条消息和这张图片继续回答。';
+    error = null;
+    submittingPrompt = true;
+    if (images.isNotEmpty) sendingImages = true;
+    _notify();
+    try {
+      await _ensureConnected();
+      if (_sessionId != activeSessionId) return;
+      await _gatewayRequest('session.interrupt', {'session_id': activeSessionId, 'execution_generation': generation});
+      final attachments = await _attachImagesForSubmit(activeSessionId, images);
+      if (_sessionId != activeSessionId) return;
+      await _gatewayRequest('prompt.submit', {
+        'session_id': activeSessionId,
+        'text': promptText,
+        if (attachments.isNotEmpty) 'attachments': attachments,
+      }, display: display);
+      if (images.isNotEmpty) {
+        final sentIds = images.map((image) => image.id).toSet();
+        pendingImages = List.unmodifiable(pendingImages.where((image) => !sentIds.contains(image.id)));
+      }
+    } catch (failure) {
+      error = _describe(failure);
+      if (text.isNotEmpty) prefillText = raw;
     } finally {
       submittingPrompt = false;
       sendingImages = false;
@@ -2403,6 +2487,11 @@ class HermesChatController extends ChangeNotifier {
   }
 
   void _onEvent(Map<Object?, Object?> event) {
+    final eventType = _text(event['type']);
+    if (eventType == 'voice.partial' || eventType == 'voice.transcript') {
+      _handleVoiceEvent(eventType!, _map(event['payload']).isNotEmpty ? _map(event['payload']) : event);
+      return;
+    }
     switch (_text(event['type'])) {
       case 'focus':
         final id = _text(event['session_id']);
@@ -2433,6 +2522,10 @@ class HermesChatController extends ChangeNotifier {
 
   void _handleBridgeEvent(String name, Map<Object?, Object?> data) {
     switch (name) {
+      case 'voice.partial':
+      case 'voice.transcript':
+        _handleVoiceEvent(name, data);
+        return;
       case 'desktop.changed':
         _applyDesktopChanged(data);
         return;
@@ -2453,6 +2546,13 @@ class HermesChatController extends ChangeNotifier {
       default:
         return;
     }
+  }
+
+  void _handleVoiceEvent(String name, Map<Object?, Object?> data) {
+    final text = _text(data['text']) ?? _text(data['transcript']);
+    if (text != null) voiceDraft = text;
+    if (name == 'voice.transcript') voiceRecording = false;
+    _notify();
   }
 
   // --------------------------------------------------------- desktop state

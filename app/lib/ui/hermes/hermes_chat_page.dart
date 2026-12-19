@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../../pet/mini_pet_avatar.dart';
 import '../../pet/pet_controller.dart';
 import '../../pet/pet_theme.dart';
 import '../../pet/pet_view.dart';
@@ -256,6 +257,13 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     }
     _trackPendingUploads();
     _scheduleResourceSync();
+    final voiceText = _controller.voiceDraft.trim();
+    if (voiceText.isNotEmpty && voiceText != _composer.text) {
+      _composer.value = TextEditingValue(
+        text: voiceText,
+        selection: TextSelection.collapsed(offset: voiceText.length),
+      );
+    }
     if (!_modelsPreloadRequested &&
         _controller.status.connection == 'connected' &&
         !_controller.modelsLoaded &&
@@ -274,6 +282,34 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
       _composerFocus.requestFocus();
       setState(() {});
     });
+  }
+
+  void _toggleVoiceInput() {
+    if (_controller.voiceRecording) {
+      unawaited(_controller.stopVoiceRecording());
+    } else {
+      FocusManager.instance.primaryFocus?.unfocus();
+      unawaited(_startVoiceInput());
+    }
+  }
+
+  Future<void> _startVoiceInput() async {
+    try {
+      final status = await _imageChannel.invokeMapMethod<Object?, Object?>('permissionStatus') ?? const {};
+      if (status['microphone'] != true) {
+        await _imageChannel.invokeMethod<bool>('requestPermission', {'permission': 'microphone'});
+        if (!mounted) return;
+        _showSnackBar('请在系统弹窗中允许麦克风权限，然后再次点击语音输入');
+        return;
+      }
+    } on PlatformException {
+      if (mounted) _showSnackBar('无法申请麦克风权限，请到系统设置中允许 Hermes 使用麦克风');
+      return;
+    } on MissingPluginException {
+      if (mounted) _showSnackBar('当前平台不支持麦克风权限申请');
+      return;
+    }
+    await _controller.startVoiceRecording();
   }
 
   void _handleEmptyRuntimeAction() {
@@ -348,7 +384,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
         return;
       }
       _composer.clear();
-      await _controller.queueMessage(prompt, display: shown);
+      await _controller.mergeMessage(prompt, display: shown);
       return;
     }
     _composer.clear();
@@ -1030,8 +1066,48 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     );
   }
 
+  ({MiniPetActivity activity, String? toolName}) _miniPetActivity() {
+    final controller = _controller;
+    if (controller.turnRunning) {
+      final messages = controller.messages;
+      var turnStart = 0;
+      for (var i = messages.length - 1; i >= 0; i--) {
+        final message = messages[i];
+        if (message.role == HermesChatRole.user && !message.queued) {
+          turnStart = i + 1;
+          break;
+        }
+      }
+      HermesChatMessage? runningTool;
+      for (var i = turnStart; i < messages.length; i++) {
+        final message = messages[i];
+        if (message.role == HermesChatRole.tool && message.running) runningTool = message;
+      }
+      if (runningTool != null) {
+        return (activity: MiniPetActivity.tool, toolName: runningTool.toolName ?? 'tool');
+      }
+      HermesChatMessage? lastProcess;
+      for (var i = messages.length - 1; i >= turnStart; i--) {
+        final message = messages[i];
+        if (message.role == HermesChatRole.user && message.queued) continue;
+        if (message.role == HermesChatRole.tool) {
+          lastProcess = message;
+          break;
+        }
+        if (message.role == HermesChatRole.assistant || message.role == HermesChatRole.error) break;
+        // notice / command 卡片不是模型推理步骤，继续往前找最近的过程消息。
+      }
+      if (lastProcess != null && lastProcess.failed) {
+        return (activity: MiniPetActivity.toolFailed, toolName: lastProcess.toolName ?? 'tool');
+      }
+      return (activity: MiniPetActivity.thinking, toolName: null);
+    }
+    return (activity: MiniPetActivity.idle, toolName: null);
+  }
+
   Widget _topBar(BuildContext context, PetPalette palette) {
     final scheme = Theme.of(context).colorScheme;
+    final miniPet = _miniPetActivity();
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 8, 14, 6),
       child: Row(
@@ -1042,7 +1118,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
             onTap: () => unawaited(showHermesHistorySheet(context, _controller)),
           ),
           const SizedBox(width: 12),
-          _MiniPetAvatar(palette: palette),
+          MiniPetAvatar(palette: palette, activity: miniPet.activity, toolName: miniPet.toolName),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
@@ -1278,7 +1354,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                 if (showStop)
                   _StopButton(size: 44, onTap: () => unawaited(_controller.stopTurn()))
                 else
-                  _MicButton(onTap: () => _composerFocus.requestFocus()),
+                  _MicButton(onTap: _toggleVoiceInput, active: _controller.voiceRecording),
               ],
             ),
           ),
@@ -1337,8 +1413,12 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                 const Spacer(),
                 IconButton(
                   tooltip: '语音输入',
-                  onPressed: () => _composerFocus.requestFocus(),
-                  icon: Icon(Icons.mic_none_rounded, size: 23, color: scheme.onSurfaceVariant),
+                  onPressed: _toggleVoiceInput,
+                  icon: Icon(
+                    _controller.voiceRecording ? Icons.stop_circle_outlined : Icons.mic_none_rounded,
+                    size: 23,
+                    color: _controller.voiceRecording ? scheme.error : scheme.onSurfaceVariant,
+                  ),
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
                   visualDensity: VisualDensity.compact,
@@ -2168,52 +2248,6 @@ class _LiveMascotGlow extends StatelessWidget {
   }
 }
 
-class _MiniPetAvatar extends StatelessWidget {
-  const _MiniPetAvatar({required this.palette});
-
-  final PetPalette palette;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    Widget eye() => Container(
-      width: 5,
-      height: 13,
-      decoration: BoxDecoration(color: palette.eye, borderRadius: BorderRadius.circular(2.5)),
-    );
-    return Transform.rotate(
-      angle: -0.1,
-      child: Container(
-        width: 38,
-        height: 38,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(12),
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [palette.a, palette.b, palette.c],
-            stops: const [0, 0.55, 1],
-          ),
-          border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.6), width: 0.5),
-          boxShadow: [
-            BoxShadow(
-              color: palette.shadow.withValues(alpha: palette.isDark ? 0.35 : 0.22),
-              blurRadius: 10,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [eye(), const SizedBox(width: 5), eye()]),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _ComposerPlusButton extends StatelessWidget {
   const _ComposerPlusButton({required this.onTap});
 
@@ -2234,9 +2268,10 @@ class _ComposerPlusButton extends StatelessWidget {
 }
 
 class _MicButton extends StatelessWidget {
-  const _MicButton({required this.onTap});
+  const _MicButton({required this.onTap, this.active = false});
 
   final VoidCallback onTap;
+  final bool active;
 
   @override
   Widget build(BuildContext context) {
@@ -2245,7 +2280,7 @@ class _MicButton extends StatelessWidget {
       button: true,
       label: '语音输入',
       child: Material(
-        color: scheme.primaryContainer,
+        color: active ? scheme.errorContainer : scheme.primaryContainer,
         shape: const CircleBorder(),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
@@ -2253,7 +2288,11 @@ class _MicButton extends StatelessWidget {
           child: SizedBox(
             width: 44,
             height: 44,
-            child: Icon(Icons.mic_none_rounded, size: 22, color: scheme.onPrimaryContainer),
+            child: Icon(
+              active ? Icons.stop_circle_outlined : Icons.mic_none_rounded,
+              size: 22,
+              color: active ? scheme.onErrorContainer : scheme.onPrimaryContainer,
+            ),
           ),
         ),
       ),

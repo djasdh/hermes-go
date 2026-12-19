@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -82,13 +83,7 @@ class _HermesCodeBlockBuilder extends MarkdownElementBuilder {
           children: [
             SizedBox(
               width: gutterWidth,
-              child: Text(
-                '${i + 1}',
-                textAlign: TextAlign.right,
-                softWrap: false,
-                maxLines: 1,
-                style: lineNumberStyle,
-              ),
+              child: Text('${i + 1}', textAlign: TextAlign.right, softWrap: false, maxLines: 1, style: lineNumberStyle),
             ),
             gap,
             codeChild,
@@ -145,18 +140,18 @@ class HermesMarkdown extends StatelessWidget {
     );
     final fs = base.fontSize ?? 15.5;
     final cellBase = base.copyWith(fontSize: fs - 1, height: 1.45);
-    final codeBase = TextStyle(
-      fontFamily: 'JetBrainsMono',
-      fontSize: fs - 2,
-      height: 1.5,
-      color: scheme.onSurface,
-    );
+    final codeBase = TextStyle(fontFamily: 'JetBrainsMono', fontSize: fs - 2, height: 1.5, color: scheme.onSurface);
     final h1 = base.copyWith(fontSize: fs + 8, fontWeight: FontWeight.w700, height: 1.3);
     final h2 = base.copyWith(fontSize: fs + 5, fontWeight: FontWeight.w700, height: 1.3);
     final h3 = base.copyWith(fontSize: fs + 3, fontWeight: FontWeight.w700, height: 1.35);
     final h4 = base.copyWith(fontSize: fs + 1, fontWeight: FontWeight.w700, height: 1.4);
     final h5 = base.copyWith(fontSize: fs, fontWeight: FontWeight.w700, height: 1.4);
-    final h6 = base.copyWith(fontSize: fs - 1, fontWeight: FontWeight.w700, height: 1.4, color: scheme.onSurfaceVariant);
+    final h6 = base.copyWith(
+      fontSize: fs - 1,
+      fontWeight: FontWeight.w700,
+      height: 1.4,
+      color: scheme.onSurfaceVariant,
+    );
     final rule = BorderSide(color: scheme.outlineVariant, width: 1);
 
     final styleSheet = MarkdownStyleSheet(
@@ -170,10 +165,7 @@ class HermesMarkdown extends StatelessWidget {
       em: base.copyWith(fontStyle: FontStyle.italic),
       strong: base.copyWith(fontWeight: FontWeight.w700),
       del: base.copyWith(decoration: TextDecoration.lineThrough),
-      code: codeBase.copyWith(
-        fontSize: fs - 1.5,
-        backgroundColor: scheme.surfaceContainerHighest,
-      ),
+      code: codeBase.copyWith(fontSize: fs - 1.5, backgroundColor: scheme.surfaceContainerHighest),
       h1: h1,
       h2: h2,
       h3: h3,
@@ -219,9 +211,7 @@ class HermesMarkdown extends StatelessWidget {
     if (wrapCodeBlocks || showCodeLineNumbers) {
       builders['pre'] = _HermesCodeBlockBuilder(
         codeStyle: codeBase,
-        lineNumberStyle: codeBase.copyWith(
-          color: scheme.onSurfaceVariant.withValues(alpha: 0.55),
-        ),
+        lineNumberStyle: codeBase.copyWith(color: scheme.onSurfaceVariant.withValues(alpha: 0.55)),
         wrap: wrapCodeBlocks,
         showLineNumbers: showCodeLineNumbers,
         selectable: selectable,
@@ -229,18 +219,405 @@ class HermesMarkdown extends StatelessWidget {
       );
     }
 
+    final prepared = _promoteHermesMedia(_promoteBareImageUrls(text));
     return MarkdownBody(
-      data: text,
+      data: prepared,
       selectable: selectable,
       styleSheet: styleSheet,
       builders: builders,
+      imageBuilder: (uri, title, alt) => _HermesImage(uri: uri, alt: alt),
       onTapLink: (label, href, title) {
         if (href == null || href.isEmpty) return;
         unawaited(Clipboard.setData(ClipboardData(text: href)));
-        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-          SnackBar(content: Text('已复制链接：$href'), behavior: SnackBarBehavior.floating),
-        );
+        ScaffoldMessenger.maybeOf(context)
+            ?.showSnackBar(SnackBar(content: Text('已复制链接：$href'), behavior: SnackBarBehavior.floating));
       },
     );
   }
+}
+
+final RegExp _hermesMediaMarkdown = RegExp(r'\[([^\]\n]*)\]\(\s*#media(?:-image)?:([^\s)]+)\s*\)');
+final RegExp _hermesMediaLine = RegExp(r'(?<![\w])MEDIA:(/[^\s\n<>]+)', multiLine: true);
+
+String _promoteHermesMedia(String source) {
+  var result = source.replaceAllMapped(_hermesMediaMarkdown, (match) {
+    final label = match.group(1) ?? '图片';
+    final encoded = match.group(2)!;
+    final decoded = Uri.decodeComponent(encoded);
+    if (!_looksLikeImagePath(decoded)) return match.group(0)!;
+    return '![$label](hermes-media:$encoded)';
+  });
+  result = result.replaceAllMapped(_hermesMediaLine, (match) {
+    final path = match.group(1)!;
+    if (!_looksLikeImagePath(path)) return match.group(0)!;
+    return '![${path.split('/').last}](hermes-media:${Uri.encodeComponent(path)})';
+  });
+  return result;
+}
+
+bool _looksLikeImagePath(String path) =>
+    RegExp(r'\.(?:png|jpe?g|gif|webp|bmp)(?:$|[?#])', caseSensitive: false).hasMatch(path);
+
+final RegExp _bareImageUrl = RegExp(
+  r'(?<![\[(])(https?://\S+?\.(?:png|jpe?g|gif|webp)(?:\?\S*)?)(?!\S*\])',
+  caseSensitive: false,
+);
+
+/// Markdown treats a bare URL as a link. Local agents commonly return image
+/// search results that way, so promote obvious image URLs to image syntax.
+/// Existing Markdown image/link syntax is left untouched.
+String _promoteBareImageUrls(String source) {
+  final lines = source.split('\n');
+  for (var i = 0; i < lines.length; i++) {
+    final trimmed = lines[i].trimLeft();
+    if (trimmed.startsWith('```')) continue;
+    lines[i] = lines[i].replaceAllMapped(_bareImageUrl, (match) {
+      final url = match.group(1)!;
+      final start = match.start;
+      final before = lines[i].substring(0, start);
+      if (before.endsWith('](') || before.endsWith('![') || before.endsWith(']')) return url;
+      return '![$url]($url)';
+    });
+  }
+  return lines.join('\n');
+}
+
+class _HermesImage extends StatelessWidget {
+  const _HermesImage({required this.uri, this.alt});
+
+  final Uri uri;
+  final String? alt;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    if (uri.scheme == 'hermes-media') {
+      return _HermesLocalMediaImage(uri: uri, alt: alt);
+    }
+    if (uri.scheme != 'http' && uri.scheme != 'https') {
+      return _imageError(context, '图片地址不可由手机直接读取');
+    }
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 360),
+      child: _InlineInteractiveImage(
+        image: NetworkImage(uri.toString()),
+        source: uri.toString(),
+        semanticLabel: alt,
+        loadingColor: scheme.primary,
+      ),
+    );
+  }
+
+  Widget _imageError(BuildContext context, String message) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      constraints: const BoxConstraints(minHeight: 64),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.broken_image_outlined, color: scheme.onSurfaceVariant),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(message, style: TextStyle(color: scheme.onSurfaceVariant)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HermesLocalMediaImage extends StatefulWidget {
+  const _HermesLocalMediaImage({required this.uri, this.alt});
+
+  final Uri uri;
+  final String? alt;
+
+  @override
+  State<_HermesLocalMediaImage> createState() => _HermesLocalMediaImageState();
+}
+
+class _HermesLocalMediaImageState extends State<_HermesLocalMediaImage> {
+  Future<File?>? _file;
+
+  @override
+  void initState() {
+    super.initState();
+    _file = _resolve();
+  }
+
+  Future<File?> _resolve() async {
+    final raw = widget.uri.toString().substring('hermes-media:'.length);
+    final guestPath = Uri.decodeComponent(raw);
+    if (!guestPath.startsWith('/')) return null;
+    if (guestPath.startsWith('/data/')) return File(guestPath);
+    final storage = await const MethodChannel('hermes/app').invokeMethod<String>('getStorageDir');
+    if (storage == null || storage.isEmpty) return null;
+    if (guestPath == '/root' || guestPath.startsWith('/root/')) {
+      final suffix = guestPath == '/root' ? '' : guestPath.substring('/root'.length);
+      return File('$storage/hermes/home$suffix');
+    }
+    if (guestPath == '/tmp' || guestPath.startsWith('/tmp/')) {
+      final suffix = guestPath == '/tmp' ? '' : guestPath.substring('/tmp'.length);
+      // PRoot binds /tmp to <app cache>/hermes-proot, while getStorageDir
+      // returns <app files>. The cache directory is their sibling.
+      final filesDir = Directory(storage);
+      return File('${filesDir.parent.path}/cache/hermes-proot$suffix');
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<File?>(
+      future: _file,
+      builder: (context, snapshot) {
+        final file = snapshot.data;
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const SizedBox(height: 120, child: Center(child: CircularProgressIndicator()));
+        }
+        if (file == null) return const SizedBox.shrink();
+        return _InlineInteractiveImage(image: FileImage(file), source: file.path, semanticLabel: widget.alt);
+      },
+    );
+  }
+}
+
+class _InlineInteractiveImage extends StatelessWidget {
+  const _InlineInteractiveImage({required this.image, required this.source, this.semanticLabel, this.loadingColor});
+
+  final ImageProvider image;
+  final String source;
+  final String? semanticLabel;
+  final Color? loadingColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: () => _openImageViewer(context),
+      onLongPress: () => _showImageActions(context),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: Image(
+          image: image,
+          width: double.infinity,
+          fit: BoxFit.contain,
+          semanticLabel: semanticLabel,
+          loadingBuilder: (context, child, progress) {
+            if (progress == null) return child;
+            final total = progress.expectedTotalBytes;
+            final value = total == null ? null : progress.cumulativeBytesLoaded / total;
+            return SizedBox(
+              height: 120,
+              child: Center(
+                child: CircularProgressIndicator(value: value, color: loadingColor),
+              ),
+            );
+          },
+          errorBuilder: (_, error, stack) =>
+              const SizedBox(height: 80, child: Center(child: Icon(Icons.broken_image_outlined))),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openImageViewer(BuildContext context, {bool annotate = false}) async {
+    _clearChatInputFocus(context);
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.black87,
+      builder: (_) =>
+          _HermesImageViewer(image: image, source: source, semanticLabel: semanticLabel, annotate: annotate),
+    );
+    if (!context.mounted) return;
+    _clearChatInputFocus(context);
+  }
+
+  Future<void> _showImageActions(BuildContext context) async {
+    _clearChatInputFocus(context);
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.open_in_full),
+              title: const Text('打开图片'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _openImageViewer(context);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.copy),
+              title: const Text('复制图片地址'),
+              onTap: () {
+                unawaited(Clipboard.setData(ClipboardData(text: source)));
+                Navigator.pop(sheetContext);
+                ScaffoldMessenger.maybeOf(context)
+                    ?.showSnackBar(const SnackBar(content: Text('图片地址已复制'), behavior: SnackBarBehavior.floating));
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('打开并标注'),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                _openImageViewer(context, annotate: true);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!context.mounted) return;
+    _clearChatInputFocus(context);
+  }
+
+  void _clearChatInputFocus(BuildContext context) {
+    FocusScope.of(context).unfocus(disposition: UnfocusDisposition.scope);
+    FocusManager.instance.primaryFocus?.unfocus(disposition: UnfocusDisposition.scope);
+  }
+}
+
+class _HermesImageViewer extends StatefulWidget {
+  const _HermesImageViewer({required this.image, required this.source, this.semanticLabel, this.annotate = false});
+
+  final ImageProvider image;
+  final String source;
+  final String? semanticLabel;
+  final bool annotate;
+
+  @override
+  State<_HermesImageViewer> createState() => _HermesImageViewerState();
+}
+
+class _HermesImageViewerState extends State<_HermesImageViewer> {
+  final _transformation = TransformationController();
+  final _strokes = <List<Offset>>[];
+  bool _annotating = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _annotating = widget.annotate;
+  }
+
+  @override
+  void dispose() {
+    _transformation.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Dialog.fullscreen(
+      backgroundColor: Colors.black,
+      child: SafeArea(
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            InteractiveViewer(
+              transformationController: _transformation,
+              minScale: 0.5,
+              maxScale: 6,
+              panEnabled: !_annotating,
+              scaleEnabled: !_annotating,
+              child: Center(
+                child: Image(
+                  image: widget.image,
+                  fit: BoxFit.contain,
+                  semanticLabel: widget.semanticLabel,
+                  errorBuilder: (_, error, stack) =>
+                      const Icon(Icons.broken_image_outlined, color: Colors.white70, size: 64),
+                ),
+              ),
+            ),
+            if (_annotating)
+              GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onPanStart: (details) => setState(() => _strokes.add([details.localPosition])),
+                onPanUpdate: (details) => setState(() => _strokes.last.add(details.localPosition)),
+                child: CustomPaint(painter: _AnnotationPainter(_strokes)),
+              ),
+            Positioned(
+              top: 8,
+              left: 8,
+              right: 8,
+              child: Row(
+                children: [
+                  IconButton(
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close, color: Colors.white),
+                  ),
+                  const Spacer(),
+                  if (_annotating)
+                    IconButton(
+                      tooltip: '清除标注',
+                      onPressed: () => setState(_strokes.clear),
+                      icon: const Icon(Icons.delete_outline, color: Colors.white),
+                    ),
+                  IconButton(
+                    tooltip: _annotating ? '完成标注' : '标注',
+                    onPressed: () => setState(() => _annotating = !_annotating),
+                    icon: Icon(_annotating ? Icons.check : Icons.edit_outlined, color: scheme.primary),
+                  ),
+                  IconButton(
+                    tooltip: '复制图片地址',
+                    onPressed: () {
+                      unawaited(Clipboard.setData(ClipboardData(text: widget.source)));
+                      ScaffoldMessenger.maybeOf(context)
+                          ?.showSnackBar(const SnackBar(content: Text('图片地址已复制'), behavior: SnackBarBehavior.floating));
+                    },
+                    icon: const Icon(Icons.copy, color: Colors.white),
+                  ),
+                ],
+              ),
+            ),
+            if (_annotating)
+              const Positioned(
+                bottom: 24,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: Text('手指拖动进行标注', style: TextStyle(color: Colors.white70)),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AnnotationPainter extends CustomPainter {
+  const _AnnotationPainter(this.strokes);
+
+  final List<List<Offset>> strokes;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Colors.redAccent
+      ..strokeWidth = 4
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+    for (final stroke in strokes) {
+      for (var i = 1; i < stroke.length; i++) {
+        canvas.drawLine(stroke[i - 1], stroke[i], paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _AnnotationPainter oldDelegate) => oldDelegate.strokes != strokes;
 }

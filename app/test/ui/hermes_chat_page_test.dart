@@ -108,4 +108,60 @@ void main() {
     await tester.pump(const Duration(milliseconds: 80));
     expect((scroll.offset - beforeUpdate).abs(), lessThan(1));
   });
+
+  testWidgets('top-bar mini pet follows thinking, tools and completion', (tester) async {
+    tester.view.physicalSize = const Size(1170, 2532);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+
+    final runtime = _FakeRuntime();
+    final controller = _TestController(client: runtime);
+    final live = LiveBinding(controller, client: runtime);
+    addTearDown(() {
+      live.dispose();
+      controller.dispose();
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: buildLightTheme(accent: AppAccent.rhine),
+          home: HermesChatPage(live: live),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.byKey(const ValueKey('hermes-mini-pet-idle')), findsOneWidget);
+
+    controller.turnRunning = true;
+    controller.emit();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 420));
+    expect(find.byKey(const ValueKey('hermes-mini-pet-thinking')), findsOneWidget);
+
+    final tool = HermesChatMessage(id: 1, role: HermesChatRole.tool, toolName: 'terminal', running: true);
+    controller.messages.add(tool);
+    controller.emit();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 280));
+    expect(find.byKey(const ValueKey('hermes-mini-pet-tool')), findsOneWidget);
+
+    tool.running = false;
+    controller.emit();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 260));
+    expect(find.byKey(const ValueKey('hermes-mini-pet-thinking')), findsOneWidget);
+
+    controller.turnRunning = false;
+    controller.emit();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(find.byKey(const ValueKey('hermes-mini-pet-completed')), findsOneWidget);
+
+    await tester.pump(const Duration(milliseconds: 560));
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.pump(const Duration(milliseconds: 520));
+    expect(find.byKey(const ValueKey('hermes-mini-pet-idle')), findsOneWidget);
+  });
 }

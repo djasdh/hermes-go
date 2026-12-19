@@ -306,6 +306,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+
     /** 打开系统“默认数字助理”设置页；只提供入口，不自动设置默认项。 */
     private fun openAssistantSettings(): Boolean {
         // AOSP 的 ASSISTANT 角色 requestable=false，createRequestRoleIntent 会被

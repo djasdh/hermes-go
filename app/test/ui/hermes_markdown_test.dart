@@ -49,11 +49,7 @@ void main() {
   });
 
   testWidgets('default code block keeps horizontal scroll behavior without line numbers', (tester) async {
-    await tester.pumpWidget(
-      _wrapMarkdown(
-        const HermesMarkdown('```dart\nfinal value = 42;\nfinal next = 7;\n```'),
-      ),
-    );
+    await tester.pumpWidget(_wrapMarkdown(const HermesMarkdown('```dart\nfinal value = 42;\nfinal next = 7;\n```')));
     await tester.pump();
 
     expect(tester.takeException(), isNull);
@@ -69,11 +65,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     final longLine = 'final veryLongIdentifier = "${'x' * 240}";';
-    await tester.pumpWidget(
-      _wrapMarkdown(
-        HermesMarkdown('```dart\n$longLine\n```', wrapCodeBlocks: true),
-      ),
-    );
+    await tester.pumpWidget(_wrapMarkdown(HermesMarkdown('```dart\n$longLine\n```', wrapCodeBlocks: true)));
     await tester.pump();
 
     expect(tester.takeException(), isNull);
@@ -112,11 +104,7 @@ void main() {
     final longLine = 'final wrapped = "${'y' * 220}";';
     await tester.pumpWidget(
       _wrapMarkdown(
-        HermesMarkdown(
-          '```dart\n$longLine\nfinal tail = true;\n```',
-          wrapCodeBlocks: true,
-          showCodeLineNumbers: true,
-        ),
+        HermesMarkdown('```dart\n$longLine\nfinal tail = true;\n```', wrapCodeBlocks: true, showCodeLineNumbers: true),
         theme: buildDarkTheme(accent: AppAccent.rhine),
       ),
     );
@@ -128,5 +116,69 @@ void main() {
     expect(find.text('3'), findsNothing);
     expect(find.textContaining('final wrapped', findRichText: true), findsWidgets);
     expect(find.textContaining('final tail = true;', findRichText: true), findsWidgets);
+  });
+
+  testWidgets('bare direct image URL is promoted to an inline image', (tester) async {
+    await tester.pumpWidget(_wrapMarkdown(const HermesMarkdown('图片来源：https://cdn.example.com/cat.jpg')));
+    await tester.pump();
+
+    expect(tester.takeException(), isNull);
+    expect(find.byType(Image), findsOneWidget);
+  });
+
+  testWidgets('standard markdown image is rendered inline', (tester) async {
+    await tester.pumpWidget(_wrapMarkdown(const HermesMarkdown('![一只猫](https://cdn.example.com/cat.webp)')));
+    await tester.pump();
+
+    expect(tester.takeException(), isNull);
+    expect(find.byType(Image), findsOneWidget);
+  });
+
+  testWidgets('Hermes local media link is converted to an inline image loader', (tester) async {
+    await tester.pumpWidget(
+      _wrapMarkdown(const HermesMarkdown('[Image: cat.png](#media:%2Froot%2Fworkspace%2Fcat.png)')),
+    );
+    await tester.pump();
+
+    expect(tester.takeException(), isNull);
+    expect(
+      find.byWidgetPredicate((widget) => widget.runtimeType.toString() == '_HermesLocalMediaImage'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('raw MEDIA image path is converted to an inline image loader', (tester) async {
+    await tester.pumpWidget(_wrapMarkdown(const HermesMarkdown('生成完成：MEDIA:/root/workspace/cat.webp')));
+    await tester.pump();
+
+    expect(tester.takeException(), isNull);
+    expect(
+      find.byWidgetPredicate((widget) => widget.runtimeType.toString() == '_HermesLocalMediaImage'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('tapping an inline image opens the zoom viewer', (tester) async {
+    await tester.pumpWidget(_wrapMarkdown(const HermesMarkdown('![一只猫](https://cdn.example.com/cat.webp)')));
+    await tester.pump();
+
+    await tester.tap(find.byType(Image));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    expect(find.byTooltip('关闭'), findsOneWidget);
+    expect(find.byTooltip('标注'), findsOneWidget);
+  });
+
+  testWidgets('long pressing an inline image shows image actions', (tester) async {
+    await tester.pumpWidget(_wrapMarkdown(const HermesMarkdown('![一只猫](https://cdn.example.com/cat.webp)')));
+    await tester.pump();
+
+    await tester.longPress(find.byType(Image));
+    await tester.pumpAndSettle();
+
+    expect(find.text('打开图片'), findsOneWidget);
+    expect(find.text('复制图片地址'), findsOneWidget);
+    expect(find.text('打开并标注'), findsOneWidget);
   });
 }
