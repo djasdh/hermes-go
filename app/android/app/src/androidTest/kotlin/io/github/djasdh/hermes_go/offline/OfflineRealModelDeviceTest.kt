@@ -208,6 +208,41 @@ class OfflineRealModelDeviceTest : InstrumentationTestCase() {
         )?.use { it.count } ?: 0
     }
 
+    /**
+     * 实际 MediaStore 图片的 source_id 格式由 MediaLibrary/MediaIds 固定为
+     * `image:<volume>:<MediaStore _id>`（API 29+ volume 来自 MediaStore.getExternalVolumeNames()，
+     * 模拟器通常为 `external_primary`）。这里直接查询真实 MediaStore 卷与数字 ID，避免硬编码卷名。
+     */
+    private fun resolveFixtureSourceId(uri: Uri, name: String): String {
+        val numericId = ContentUris.parseId(uri)
+        val volumes = if (Build.VERSION.SDK_INT >= 29) {
+            MediaStore.getExternalVolumeNames(targetContext).ifEmpty { setOf("external_primary") }.sorted()
+        } else {
+            listOf("external")
+        }
+        for (volume in volumes) {
+            val collection = MediaStore.Images.Media.getContentUri(volume)
+            val id = targetContext.contentResolver.query(
+                collection,
+                arrayOf(MediaStore.Images.Media._ID),
+                "${MediaStore.Images.Media._ID} = ? AND ${MediaStore.Images.Media.DISPLAY_NAME} = ?",
+                arrayOf(numericId.toString(), name),
+                null,
+            )?.use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else null }
+            if (id == numericId) {
+                val sourceId = "image:$volume:$id"
+                assertTrue(
+                    "source_id 格式必须为 image:<volume>:<id>，实际 $sourceId",
+                    Regex("^image:[^:]+:\\d+$").matches(sourceId),
+                )
+                return sourceId
+            }
+        }
+        throw AssertionError(
+            "无法在真实 MediaStore 外部卷中定位合成图片 name=$name id=$numericId volumes=$volumes",
+        )
+    }
+
     private fun awaitMediaFixtures(prefix: String, expected: Int, timeoutMs: Long) {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (true) {
@@ -223,30 +258,35 @@ class OfflineRealModelDeviceTest : InstrumentationTestCase() {
     private data class VectorProbe(
         val imageCount: Long,
         val distinctImageSources: Long,
+        val imageSourceIds: Set<String>,
         val databaseBytes: Long,
     )
 
-    /** 独立探针：直接打开持久化 phone-vectors.db 统计 source_type='image' 的向量，不经过 OfflineManagement 接口。 */
+    /**
+     * 独立只读探针：以 SQLiteDatabase.OPEN_READONLY 直接读取持久化 phone-vectors.db，
+     * 不经过 OfflineManagement 接口，也不修改运行中的向量库。
+     * 图片向量必须具有 source_type='image'、正维度与非空向量 BLOB 才计入精确集合。
+     */
     private fun probePersistedImageVectors(): VectorProbe {
         val databaseFile = targetContext.getDatabasePath("phone-vectors.db")
         if (!databaseFile.isFile || databaseFile.length() <= 0L) {
-            return VectorProbe(0L, 0L, 0L)
+            return VectorProbe(0L, 0L, emptySet(), 0L)
         }
         val database = try {
             SQLiteDatabase.openDatabase(
                 databaseFile.absolutePath,
                 null,
-                SQLiteDatabase.OPEN_READWRITE,
+                SQLiteDatabase.OPEN_READONLY,
             )
         } catch (error: Throwable) {
-            throw AssertionError("无法打开持久化向量库 ${databaseFile.absolutePath}：${error.message}", error)
+            throw AssertionError("无法只读打开持久化向量库 ${databaseFile.absolutePath}：${error.message}", error)
         }
         database.use { db ->
             val hasVectorsTable = db.rawQuery(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='vectors' LIMIT 1",
                 null,
             ).use { it.moveToFirst() }
-            if (!hasVectorsTable) return VectorProbe(0L, 0L, databaseFile.length())
+            if (!hasVectorsTable) return VectorProbe(0L, 0L, emptySet(), databaseFile.length())
             val count = db.rawQuery(
                 "SELECT COUNT(*) FROM vectors WHERE source_type = ?",
                 arrayOf("image"),
@@ -261,7 +301,18 @@ class OfflineRealModelDeviceTest : InstrumentationTestCase() {
                 assertTrue(cursor.moveToFirst())
                 cursor.getLong(0)
             }
-            return VectorProbe(count, distinctSources, databaseFile.length())
+            val sourceIds = LinkedHashSet<String>()
+            db.rawQuery(
+                "SELECT DISTINCT source_id FROM vectors " +
+                    "WHERE source_type = ? AND dimensions > 0 AND length(vector) > 0",
+                arrayOf("image"),
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val sourceId = cursor.getString(0)
+                    if (!sourceId.isNullOrBlank()) sourceIds.add(sourceId)
+                }
+            }
+            return VectorProbe(count, distinctSources, sourceIds, databaseFile.length())
         }
     }
 
@@ -275,11 +326,42 @@ class OfflineRealModelDeviceTest : InstrumentationTestCase() {
         while (true) {
             val probe = probePersistedImageVectors()
             if (probe.imageCount >= minCount) {
-                diagnostics.append("$description=image=${probe.imageCount},distinct=${probe.distinctImageSources},bytes=${probe.databaseBytes}\n")
+                diagnostics.append(
+                    "$description=image=${probe.imageCount},distinct=${probe.distinctImageSources}," +
+                        "nonempty_source_ids=${probe.imageSourceIds.size},bytes=${probe.databaseBytes}\n",
+                )
                 return probe
             }
             if (SystemClock.elapsedRealtime() >= deadline) {
                 val detail = "等待 $description 超时（${timeoutMs}ms）：需要图片向量 >= $minCount，实际 $probe"
+                diagnostics.append("$description=TIMEOUT $detail\n")
+                throw AssertionError(detail)
+            }
+            Thread.sleep(250)
+        }
+    }
+
+    private fun awaitFixtureSourceIds(
+        expectedSourceIds: Set<String>,
+        timeoutMs: Long,
+        description: String,
+        diagnostics: StringBuilder,
+    ): VectorProbe {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (true) {
+            val probe = probePersistedImageVectors()
+            val missing = expectedSourceIds - probe.imageSourceIds
+            if (missing.isEmpty()) {
+                diagnostics.append(
+                    "$description=exact_source_ids_ok,expected=${expectedSourceIds.size}," +
+                        "persisted_fixture_ids=${expectedSourceIds.intersect(probe.imageSourceIds).size}," +
+                        "total_image=${probe.imageCount},distinct=${probe.distinctImageSources}\n",
+                )
+                return probe
+            }
+            if (SystemClock.elapsedRealtime() >= deadline) {
+                val detail = "等待 $description 超时（${timeoutMs}ms）：缺少持久化 source_id=$missing；" +
+                    "期望=$expectedSourceIds；实际非空图片 source_id=${probe.imageSourceIds}"
                 diagnostics.append("$description=TIMEOUT $detail\n")
                 throw AssertionError(detail)
             }
@@ -484,6 +566,7 @@ class OfflineRealModelDeviceTest : InstrumentationTestCase() {
         val modelFile = modelFile()
         val prefix = "offline-real-model-$runToken-"
         val fixtures = ArrayList<Uri>()
+        val expectedInitialSourceIds = ArrayList<String>(6)
         var manager: Any? = null
         val diagnostics = StringBuilder()
         diagnostics.append("status=running\n")
@@ -515,11 +598,15 @@ class OfflineRealModelDeviceTest : InstrumentationTestCase() {
                 ),
             )
             for (index in 0 until 6) {
-                fixtures.add(insertSyntheticImage("$prefix$index.png", syntheticPng(index)))
+                val name = "$prefix$index.png"
+                val uri = insertSyntheticImage(name, syntheticPng(index))
+                fixtures.add(uri)
+                expectedInitialSourceIds.add(resolveFixtureSourceId(uri, name))
             }
             awaitMediaFixtures(prefix, 6, 15_000)
             diagnostics.append("fixtures_inserted=6\n")
             diagnostics.append("fixtures_visible=${mediaFixtureCount(prefix)}\n")
+            diagnostics.append("expected_initial_source_ids=${expectedInitialSourceIds.joinToString(",")}\n")
 
             callStatus(manager, "index.sync", mapOf("sources" to listOf("image"), "limit" to 1))
             sendHome(diagnostics)
@@ -532,6 +619,13 @@ class OfflineRealModelDeviceTest : InstrumentationTestCase() {
                 diagnostics,
             )
             assertTrue("Home 后持久化图片向量未增长", firstGrowth.imageCount > baseline.imageCount)
+            val firstFixtureMatches = expectedInitialSourceIds.toSet().intersect(firstGrowth.imageSourceIds)
+            diagnostics.append("after_home_first_fixture_matches=${firstFixtureMatches.joinToString(",")}\n")
+            assertTrue(
+                "Home 后首条增长必须来自本次 6 张合成图片的 source_id（实际增长来源=" +
+                    "${(firstGrowth.imageSourceIds - baseline.imageSourceIds)}，期望 fixture=${expectedInitialSourceIds}）",
+                firstFixtureMatches.isNotEmpty(),
+            )
 
             val paused = callStatus(manager, "index.pause")
             assertTrue("index.pause 后 paused 应为 true", requireBool(paused, "paused", "index.pause"))
@@ -542,6 +636,11 @@ class OfflineRealModelDeviceTest : InstrumentationTestCase() {
             val pausedLater = probePersistedImageVectors()
             diagnostics.append("paused_after_wait_image_vectors=${pausedLater.imageCount}\n")
             assertEquals("暂停期间持久化图片向量不应继续增长", pausedProbe.imageCount, pausedLater.imageCount)
+            assertEquals(
+                "暂停期间持久化图片来源不应变化",
+                pausedProbe.imageSourceIds,
+                pausedLater.imageSourceIds,
+            )
 
             val resumed = callStatus(manager, "index.resume")
             assertFalse("index.resume 后 paused 应为 false", requireBool(resumed, "paused", "index.resume"))
@@ -554,6 +653,17 @@ class OfflineRealModelDeviceTest : InstrumentationTestCase() {
             )
             assertTrue("恢复后 6 张系统图片向量应全部持久化，实际 $allSix", allSix.imageCount >= baseline.imageCount + 6L)
             assertTrue("恢复后应有至少 6 个独立图片来源，实际 $allSix", allSix.distinctImageSources >= 6L)
+            val allSixExact = awaitFixtureSourceIds(
+                expectedInitialSourceIds.toSet(),
+                120_000,
+                "resume_exact_six_fixture_source_ids",
+                diagnostics,
+            )
+            assertTrue(
+                "恢复后 6 张 fixture 的 source_id 必须都有持久化向量：缺少=" +
+                    "${expectedInitialSourceIds.toSet() - allSixExact.imageSourceIds}",
+                allSixExact.imageSourceIds.containsAll(expectedInitialSourceIds),
+            )
             diagnostics.append("all_six_verified=true\n")
 
             callStatus(
@@ -565,7 +675,11 @@ class OfflineRealModelDeviceTest : InstrumentationTestCase() {
                     "batch_size" to 1,
                 ),
             )
-            fixtures.add(insertSyntheticImage("$prefix" + "incremental.png", syntheticPng(6)))
+            val incrementalName = "${prefix}incremental.png"
+            val incrementalUri = insertSyntheticImage(incrementalName, syntheticPng(6))
+            fixtures.add(incrementalUri)
+            val incrementalSourceId = resolveFixtureSourceId(incrementalUri, incrementalName)
+            diagnostics.append("expected_incremental_source_id=$incrementalSourceId\n")
             awaitMediaFixtures(prefix, 7, 15_000)
             val seven = awaitPersistedImageVectors(
                 baseline.imageCount + 7L,
@@ -574,9 +688,23 @@ class OfflineRealModelDeviceTest : InstrumentationTestCase() {
                 diagnostics,
             )
             assertTrue("自动增量未产生第 7 条图片向量，实际 $seven", seven.imageCount >= baseline.imageCount + 7L)
+            val expectedAllSourceIds = expectedInitialSourceIds + incrementalSourceId
+            val sevenExact = awaitFixtureSourceIds(
+                expectedAllSourceIds.toSet(),
+                120_000,
+                "incremental_exact_seven_fixture_source_ids",
+                diagnostics,
+            )
+            assertTrue(
+                "自动增量第 7 张 fixture 的 source_id 必须有持久化向量：期望=$incrementalSourceId，实际=${sevenExact.imageSourceIds}",
+                sevenExact.imageSourceIds.contains(incrementalSourceId),
+            )
             val finalProbe = probePersistedImageVectors()
+            val persistedFixtureIds = expectedAllSourceIds.filter { it in finalProbe.imageSourceIds }
             diagnostics.append("final_image_vectors=${finalProbe.imageCount}\n")
             diagnostics.append("final_distinct_sources=${finalProbe.distinctImageSources}\n")
+            diagnostics.append("final_fixture_source_ids_persisted=${persistedFixtureIds.joinToString(",")}\n")
+            diagnostics.append("final_fixture_source_ids_missing=${(expectedAllSourceIds.toSet() - finalProbe.imageSourceIds).joinToString(",")}\n")
             diagnostics.append("final_database_bytes=${finalProbe.databaseBytes}\n")
             assertTrue("持久化数据库文件应非空", finalProbe.databaseBytes > 0L)
             diagnostics.append("status=ok\n")
