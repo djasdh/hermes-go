@@ -2,4 +2,11 @@
 <!-- Strings of the Android digital assistant entry (assistant/). -->
 <resources>
     <string name="assistant_label">Hermes Go 数字助理</string>
+    <string name="live_audio_channel_name">Live 语音</string>
+    <string name="live_audio_channel_description">后台保持 Live 语音与麦克风收音</string>
+    <string name="live_audio_notification_title">Hermes Go · Live 语音</string>
+    <string name="live_audio_notification_text">Live 语音通话进行中</string>
+    <string name="live_audio_hangup">挂断</string>
+    <string name="live_audio_permission_missing">需要麦克风权限才能使用 Live</string>
+    <string name="live_audio_start_failed">无法启动 Live 麦克风前台服务</string>
 </resources>

@@ -28,6 +28,7 @@ import io.github.djasdh.hermes_go.performance.PerformancePlugin
 import io.github.djasdh.hermes_go.phone.PhoneControl
 import io.github.djasdh.hermes_go.phone.PhonePlugin
 import io.github.djasdh.hermes_go.phone.background.BackgroundControl
+import io.github.djasdh.hermes_go.runtime.HermesLiveAudioService
 import io.github.djasdh.hermes_go.runtime.HermesRuntimePlugin
 import io.github.djasdh.hermes_go.runtime.HermesRuntimeService
 import io.github.djasdh.hermes_go.theme.DynamicColorPlugin
@@ -36,6 +37,7 @@ import java.util.TimeZone
 
 class MainActivity : FlutterActivity() {
     private var appChannel: MethodChannel? = null
+    private var liveChannel: MethodChannel? = null
     private var assistantChannel: MethodChannel? = null
     private val assistantBridge = HermesAssistantBridge()
     private var visible = false
@@ -291,6 +293,48 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        // Live 后台收音前台服务：启动结果回传 Dart，失败时由 Dart 展示错误/清理。
+        liveChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hermes/live")
+        liveChannel!!.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> {
+                    val replied = java.util.concurrent.atomic.AtomicBoolean(false)
+                    fun reply(error: Throwable?) {
+                        if (!replied.compareAndSet(false, true)) return
+                        if (error == null) {
+                            result.success(mapOf("ok" to true))
+                        } else {
+                            result.error(
+                                "LIVE_AUDIO_START_FAILED",
+                                error.message?.takeIf { it.isNotBlank() }
+                                    ?: getString(R.string.live_audio_start_failed),
+                                null,
+                            )
+                        }
+                    }
+                    HermesLiveAudioService.start(
+                        this,
+                        call.argument<String>("session_id"),
+                        call.argument<String>("profile"),
+                        call.argument<String>("callId"),
+                        ::reply,
+                    )
+                }
+                "update" -> {
+                    HermesLiveAudioService.updateTarget(
+                        call.argument<String>("session_id"),
+                        call.argument<String>("profile"),
+                        call.argument<String>("callId"),
+                    )
+                    result.success(mapOf("ok" to true))
+                }
+                "stop" -> {
+                    HermesLiveAudioService.stop(this)
+                    result.success(mapOf("ok" to true))
+                }
+                else -> result.notImplemented()
+            }
+        }
         // 数字助理独立界面：复用当前 Flutter 引擎，由 Dart 打开独立 route。
         assistantChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hermes/assistant")
         assistantBridge.attach(assistantChannel!!)
@@ -339,6 +383,9 @@ class MainActivity : FlutterActivity() {
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         offlineManagement?.dispose()
         offlineManagement = null
+        runCatching { HermesLiveAudioService.stop(this) }
+        liveChannel?.setMethodCallHandler(null)
+        liveChannel = null
         appChannel?.setMethodCallHandler(null)
         appChannel = null
         assistantChannel?.setMethodCallHandler(null)

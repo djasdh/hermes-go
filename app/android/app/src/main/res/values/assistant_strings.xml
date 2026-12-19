@@ -2,4 +2,11 @@
 <!-- Strings of the Android digital assistant entry (assistant/). English here, Chinese in values-zh/. -->
 <resources>
     <string name="assistant_label">Hermes Go Assistant</string>
+    <string name="live_audio_channel_name">Live voice</string>
+    <string name="live_audio_channel_description">Keep Live voice and microphone active in the background</string>
+    <string name="live_audio_notification_title">Hermes Go · Live</string>
+    <string name="live_audio_notification_text">Live voice call in progress</string>
+    <string name="live_audio_hangup">Hang up</string>
+    <string name="live_audio_permission_missing">Microphone permission is required for Live</string>
+    <string name="live_audio_start_failed">Could not start the Live microphone service</string>
 </resources>
