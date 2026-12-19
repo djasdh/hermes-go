@@ -73,6 +73,7 @@ class PhoneToolSchemaTest {
             "tap", "type", "scroll", "key", "tap_xy", "handoff", "calendar_list", "run",
             "media", "video", "audio", "contacts", "notifications", "embedding", "vectors",
             "vision", "annotation", "resources", "search",
+            "models", "permissions", "index",
         ), listed.map { (it as Map<*, *>)["name"] })
         for (tool in listed) {
             val schema = (tool as Map<*, *>)["inputSchema"] as Map<*, *>
@@ -81,7 +82,7 @@ class PhoneToolSchemaTest {
         val json = Json.write(listed)
         assertFalse(json.contains("\"minimum\""))
         assertFalse(json.contains("\"maximum\""))
-        assertEquals(28, PhoneToolCatalog.tools.size)
+        assertEquals(31, PhoneToolCatalog.tools.size)
         val tap = PhoneToolCatalog.tools.single { it.name == PhoneToolCatalog.TAP_XY }
         assertEquals(listOf("observation", "x", "y"), tap.required)
         assertEquals(listOf("observation", "x", "y", "action", "x2", "y2", "duration_ms"), tap.properties.keys.toList())
