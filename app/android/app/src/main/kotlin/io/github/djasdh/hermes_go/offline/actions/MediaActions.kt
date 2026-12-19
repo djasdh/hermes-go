@@ -129,7 +129,7 @@ class MediaActions private constructor(
             "audio 输入必须是音频片段资源，收到 kind=${arg.kind}"
         }
         val audioRef = decodeAudioRef(arg.ref)
-        val item = resolveOriginalMedia(audioRef.sourceRef, setOf(MediaItemType.VIDEO))
+        val item = resolveOriginalMedia(audioRef.sourceRef, setOf(MediaItemType.VIDEO, AUDIO_TYPE))
         requireTokenVersion(arg, audioRef.sourceVersion)
         requireCurrentVersion(item, audioRef.sourceVersion)
         checkVersionAgainst(arg, versionOf(item))
@@ -227,8 +227,12 @@ class MediaActions private constructor(
             refs.isPrefix(PREFIX_AUDIO_SEGMENT, ref) -> derivedAudioSegmentGet(arg)
             else -> {
                 val parsed = parseMediaRef(ref)
-                require(parsed.type == MediaItemType.IMAGE || parsed.type == MediaItemType.VIDEO) {
-                    "media.get 只接受图片或视频引用"
+                require(
+                    parsed.type == MediaItemType.IMAGE ||
+                        parsed.type == MediaItemType.VIDEO ||
+                        parsed.type == AUDIO_TYPE,
+                ) {
+                    "media.get 只接受图片、视频或独立音频引用"
                 }
                 arg.kind?.let { require(it == parsed.type) { "资源类型应为 ${parsed.type}，收到 $it" } }
                 val item = resolveFullMedia(parsed, arg)
@@ -314,7 +318,7 @@ class MediaActions private constructor(
         require(arg.kind == null || arg.kind == "audio") {
             "资源类型应为 audio，收到 ${arg.kind}"
         }
-        val item = resolveOriginalMedia(audioRef.sourceRef, setOf(MediaItemType.VIDEO))
+        val item = resolveOriginalMedia(audioRef.sourceRef, setOf(MediaItemType.VIDEO, AUDIO_TYPE))
         requireTokenVersion(arg, audioRef.sourceVersion)
         requireCurrentVersion(item, audioRef.sourceVersion)
         checkVersionAgainst(arg, versionOf(item))
@@ -567,7 +571,7 @@ class MediaActions private constructor(
     // ---------- audio ----------
 
     private fun handleAudioTracks(args: Map<String, Any?>): Map<String, Any?> {
-        val source = resolveVideoSource(args.resourceArg())
+        val source = resolveAudioSource(args.resourceArg())
         val limit = pageLimit(args)
         val offset = offsetCursor(args.stringArg("cursor"))
         val tracks = backend.audioTracks(source.item.uri)
@@ -575,9 +579,9 @@ class MediaActions private constructor(
     }
 
     private fun handleAudioExtract(args: Map<String, Any?>): Map<String, Any?> {
-        val source = resolveVideoSource(args.resourceArg())
-        val info = backend.videoInfo(source.item.uri)
-        val range = resolveAudioRange(source, info, args)
+        val source = resolveAudioSource(args.resourceArg())
+        val durationMs = audioDurationMs(source)
+        val range = resolveAudioRange(source, durationMs, args)
         val sampleRate = args.intArg("sample_rate") ?: DEFAULT_SAMPLE_RATE
         require(sampleRate in MIN_SAMPLE_RATE..MAX_SAMPLE_RATE) {
             "sample_rate 必须在 $MIN_SAMPLE_RATE..$MAX_SAMPLE_RATE 之间"
@@ -624,9 +628,9 @@ class MediaActions private constructor(
     }
 
     private fun handleAudioSegments(args: Map<String, Any?>): Map<String, Any?> {
-        val source = resolveVideoSource(args.resourceArg())
-        val info = backend.videoInfo(source.item.uri)
-        val range = resolveAudioRange(source, info, args)
+        val source = resolveAudioSource(args.resourceArg())
+        val durationMs = audioDurationMs(source)
+        val range = resolveAudioRange(source, durationMs, args)
         val sampleRate = args.intArg("sample_rate") ?: DEFAULT_SAMPLE_RATE
         require(sampleRate in MIN_SAMPLE_RATE..MAX_SAMPLE_RATE) {
             "sample_rate 必须在 $MIN_SAMPLE_RATE..$MAX_SAMPLE_RATE 之间"
@@ -721,7 +725,7 @@ class MediaActions private constructor(
         val parts = ref.split(':', limit = 3)
         require(parts.size == 3) { "无效的媒体引用：$ref" }
         val type = parts[0]
-        require(type == MediaItemType.IMAGE || type == MediaItemType.VIDEO) {
+        require(type == MediaItemType.IMAGE || type == MediaItemType.VIDEO || type == AUDIO_TYPE) {
             "不支持的媒体引用类型：$type"
         }
         val volume = parts[1]
@@ -732,11 +736,19 @@ class MediaActions private constructor(
     }
 
     private fun canonicalRef(parsed: ParsedMediaId): String =
-        MediaIds.encode(parsed.type, parsed.volume, parsed.numericId)
+        if (parsed.type == AUDIO_TYPE) {
+            "$AUDIO_TYPE:${parsed.volume}:${parsed.numericId}"
+        } else {
+            MediaIds.encode(parsed.type, parsed.volume, parsed.numericId)
+        }
 
     private fun resolveFullMedia(parsed: ParsedMediaId, arg: ResourceArg): MediaItem {
         val canonical = canonicalRef(parsed)
-        val item = backend.getMedia(canonical)
+        val item = if (parsed.type == AUDIO_TYPE) {
+            backend.getStandaloneAudio(canonical, arg.version)
+        } else {
+            backend.getMedia(canonical)
+        }
         require(item.type == parsed.type) { "媒体类型与引用不一致" }
         require(item.id == canonical) { "媒体引用不一致" }
         checkVersionAgainst(arg, versionOf(item))
@@ -748,9 +760,45 @@ class MediaActions private constructor(
         require(parsed.type in allowedTypes) {
             "资源类型应为 $allowedTypes，收到 ${parsed.type}"
         }
-        val item = backend.getMedia(canonicalRef(parsed))
+        val canonical = canonicalRef(parsed)
+        val item = if (parsed.type == AUDIO_TYPE) {
+            backend.getStandaloneAudio(canonical, null)
+        } else {
+            backend.getMedia(canonical)
+        }
         require(item.type == parsed.type) { "媒体类型与引用不一致" }
         return item
+    }
+
+    private fun resolveAudioSource(arg: ResourceArg): VideoSource {
+        val ref = arg.ref
+        if (refs.isPrefix(PREFIX_AUDIO_SEGMENT, ref)) {
+            require(arg.kind == null || arg.kind == "audio") {
+                "音频操作需要音频资源，收到 kind=${arg.kind}"
+            }
+            val parsed = decodeAudioRef(ref)
+            val item = resolveOriginalMedia(parsed.sourceRef, setOf(MediaItemType.VIDEO, AUDIO_TYPE))
+            requireTokenVersion(arg, parsed.sourceVersion)
+            requireCurrentVersion(item, parsed.sourceVersion)
+            checkVersionAgainst(arg, versionOf(item))
+            return VideoSource(item, item.id, 0L, null, versionOf(item))
+        }
+        val parsed = parseMediaRef(ref)
+        if (parsed.type == AUDIO_TYPE) {
+            require(arg.kind == null || arg.kind == "audio") {
+                "音频操作需要音频资源，收到 kind=${arg.kind}"
+            }
+            val item = resolveFullMedia(parsed, arg)
+            return VideoSource(item, item.id, 0L, null, versionOf(item))
+        }
+        return resolveVideoSource(arg)
+    }
+
+    private fun audioDurationMs(source: VideoSource): Long {
+        if (source.item.type == AUDIO_TYPE) {
+            source.item.durationMs?.takeIf { it > 0L }?.let { return it }
+        }
+        return backend.videoInfo(source.item.uri).durationMs
     }
 
     private fun resolveVideoSource(arg: ResourceArg): VideoSource {
@@ -1118,13 +1166,13 @@ class MediaActions private constructor(
 
     private fun resolveAudioRange(
         source: VideoSource,
-        info: VideoInfo,
+        durationMs: Long,
         args: Map<String, Any?>,
     ): AbsoluteRange {
         val sourceStartAbs = source.startMs
-        val sourceEndAbs = source.endMs ?: info.durationMs
-        require(sourceStartAbs >= 0 && sourceEndAbs > sourceStartAbs) { "视频区间无效" }
-        require(sourceEndAbs <= info.durationMs) { "视频片段超出当前媒体时长" }
+        val sourceEndAbs = source.endMs ?: durationMs
+        require(sourceStartAbs >= 0 && sourceEndAbs > sourceStartAbs) { "音频区间无效" }
+        require(sourceEndAbs <= durationMs) { "音频片段超出当前媒体时长" }
         val sourceDuration = sourceEndAbs - sourceStartAbs
         val startRel = args.longArg("start_ms") ?: 0L
         val endRel = args.longArg("end_ms") ?: sourceDuration
@@ -1329,6 +1377,7 @@ class MediaActions private constructor(
         const val PREFIX_THUMBNAIL = "thumb"
         const val PREFIX_VIDEO_SEGMENT = "vseg"
         const val PREFIX_AUDIO_SEGMENT = "aseg"
+        const val AUDIO_TYPE = "audio"
         const val FRAME_MODE_SINGLE = "single"
         const val FRAME_MODE_EXTRACT = "extract"
     }

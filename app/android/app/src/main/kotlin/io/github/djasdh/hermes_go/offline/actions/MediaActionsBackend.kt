@@ -18,7 +18,9 @@ import io.github.djasdh.hermes_go.offline.media.MediaDecodeException
 import io.github.djasdh.hermes_go.offline.media.MediaItem
 import io.github.djasdh.hermes_go.offline.media.MediaLibrary
 import io.github.djasdh.hermes_go.offline.media.MediaPage
+import io.github.djasdh.hermes_go.offline.media.MediaInvalidArgumentException
 import io.github.djasdh.hermes_go.offline.media.MediaQuery
+import io.github.djasdh.hermes_go.offline.media.MediaStoreAudioSourceAdapter
 import io.github.djasdh.hermes_go.offline.media.MediaThumbnail
 import java.io.ByteArrayOutputStream
 import java.security.SecureRandom
@@ -47,6 +49,10 @@ internal interface MediaActionsBackend {
 
     fun getMedia(id: String): MediaItem
 
+    /** 回查独立音频当前元数据；不存在/无权限/版本变化分别抛结构化错误。 */
+    fun getStandaloneAudio(ref: String, expectedVersion: String?): MediaItem =
+        throw MediaInvalidArgumentException("独立音频来源不可用：$ref")
+
     fun readMedia(item: MediaItem, maxBytes: Int): ByteArray
 
     fun thumbnail(itemId: String, width: Int, height: Int, mimeType: String): MediaThumbnail
@@ -70,6 +76,7 @@ internal class AndroidMediaActionsBackend(context: Context) : MediaActionsBacken
     private val library by lazy { MediaLibrary(appContext) }
     private val frames by lazy { VideoFrames() }
     private val audio by lazy { VideoAudioExtractor(appContext) }
+    private val standaloneAudio by lazy { MediaStoreAudioSourceAdapter(appContext) }
 
     override val deviceToken: ByteArray by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         loadOrCreateDeviceToken()
@@ -82,6 +89,28 @@ internal class AndroidMediaActionsBackend(context: Context) : MediaActionsBacken
     override fun queryMedia(query: MediaQuery): MediaPage = library.query(query)
 
     override fun getMedia(id: String): MediaItem = library.get(id)
+
+    override fun getStandaloneAudio(ref: String, expectedVersion: String?): MediaItem {
+        val record = standaloneAudio.requireRecord(ref, expectedVersion)
+        return MediaItem(
+            id = record.ref,
+            uri = record.uri,
+            type = "audio",
+            displayName = record.displayName,
+            mimeType = record.mimeType,
+            albumId = null,
+            albumName = null,
+            version = record.version,
+            width = null,
+            height = null,
+            rotationDegrees = null,
+            sizeBytes = record.sizeBytes,
+            durationMs = record.durationMs,
+            takenAt = null,
+            addedAt = record.addedAt,
+            modifiedAt = record.modifiedAt,
+        )
+    }
 
     override fun readMedia(item: MediaItem, maxBytes: Int): ByteArray {
         require(maxBytes > 0) { "读取上限必须大于 0" }

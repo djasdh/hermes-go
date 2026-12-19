@@ -1,7 +1,11 @@
 package io.github.djasdh.hermes_go.offline.actions
 
 import android.content.Context
+import io.github.djasdh.hermes_go.offline.media.MediaNotFoundException
+import io.github.djasdh.hermes_go.offline.media.MediaPermissionDeniedException
+import io.github.djasdh.hermes_go.offline.media.MediaStoreAudioSourceAdapter
 import io.github.djasdh.hermes_go.offline.media.ResourceStatus
+import io.github.djasdh.hermes_go.offline.media.StandaloneAudioSourceAdapter
 import io.github.djasdh.hermes_go.offline.vectors.VectorFilter
 import io.github.djasdh.hermes_go.offline.vectors.VectorHit
 import io.github.djasdh.hermes_go.offline.vectors.VectorQuery
@@ -25,6 +29,7 @@ private const val DEFAULT_SYNC_BATCH = 16
 private const val MAX_SYNC_BATCH = 200
 private const val MAX_SEARCH_OFFSET = 1_000_000
 private const val PAGE_REQUEST_CAP = 50
+private const val MAX_AUDIO_RANGE_MS = 120_000L
 private const val STATE_READ_LIMIT_BYTES = 16L * 1024L * 1024L
 
 private val ALL_SOURCES = listOf(
@@ -132,6 +137,7 @@ internal class SourceProgress(
     var itemIndex: Int = 0,
     var childCursor: String? = null,
     var childIndex: Int = 0,
+    var childRangeStartMs: Long? = null,
 )
 
 internal class SearchState(
@@ -199,6 +205,7 @@ internal class FileSearchStateStore(private val file: File) : SearchStateStore {
                 "item_index" to progress.itemIndex,
                 "child_cursor" to progress.childCursor,
                 "child_index" to progress.childIndex,
+                "child_range_start_ms" to progress.childRangeStartMs,
                 "entries" to progress.entries.mapValues { (_, entry) ->
                     linkedMapOf<String, Any?>(
                         "kind" to entry.kind,
@@ -238,6 +245,7 @@ internal class FileSearchStateStore(private val file: File) : SearchStateStore {
                 itemIndex = (map["item_index"] as? Number)?.toInt() ?: 0,
                 childCursor = map["child_cursor"] as? String,
                 childIndex = (map["child_index"] as? Number)?.toInt() ?: 0,
+                childRangeStartMs = (map["child_range_start_ms"] as? Number)?.toLong(),
             )
             val rawEntries = map["entries"] as? Map<*, *>
             if (rawEntries != null) {
@@ -279,6 +287,8 @@ internal class SearchDependencies(
     val release: () -> Unit = {},
     /** 生产默认查询当前 M01 的空间标识；测试替身缺省时使用惰性空间探测。 */
     val currentSpaceId: (() -> String?)? = null,
+    /** 独立 MediaStore.Audio 来源；缺省时 audio 来源保持旧的视频音轨模式。 */
+    val standaloneAudio: StandaloneAudioSourceAdapter? = null,
 )
 
 internal class VectorStoreSearchIndex(private val store: VectorStore) : SearchIndex {
@@ -595,6 +605,7 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
     private fun resetChild(progress: SourceProgress) {
         progress.childCursor = null
         progress.childIndex = 0
+        progress.childRangeStartMs = null
     }
 
     private fun resetIfScopeChanged(
@@ -784,6 +795,7 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
                     probePending = false
                     probeCandidate = null
                 }
+                if (outcome.stopSource) break@itemLoop
                 if (outcome.restartedScan) {
                     restartScan = true
                     break@itemLoop
@@ -884,10 +896,23 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
         var remaining = budget
         var emptyPages = 0
         while (true) {
+            if (source == "audio") {
+                val duration = itemLong(item, "duration_ms", "durationMs")?.takeIf { it > 0L }
+                if (duration != null && (progress.childRangeStartMs ?: 0L) >= duration) {
+                    progress.itemIndex += 1
+                    resetChild(progress)
+                    deps.stateStore.save(state)
+                    return ItemOutcome(consumed, false, probeUsed, candidate)
+                }
+            }
             val child = try {
                 fetchChildPage(source, item, progress, args)
             } catch (e: Exception) {
                 recordFailure(progress, e, stats, source)
+                deps.stateStore.save(state)
+                if (source == "audio") {
+                    return ItemOutcome(consumed, false, probeUsed, candidate, stopSource = true)
+                }
                 progress.itemIndex += 1
                 resetChild(progress)
                 deps.stateStore.save(state)
@@ -901,6 +926,10 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
                 buildChildUnits(source, item, child.items)
             } catch (e: Exception) {
                 recordFailure(progress, e, stats, source)
+                deps.stateStore.save(state)
+                if (source == "audio") {
+                    return ItemOutcome(consumed, false, probeUsed, candidate, stopSource = true)
+                }
                 progress.itemIndex += 1
                 resetChild(progress)
                 deps.stateStore.save(state)
@@ -990,6 +1019,20 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
                         progress.childCursor = next
                         progress.childIndex = 0
                         pageDone = true
+                    } else if (source == "audio" && (itemLong(item, "duration_ms", "durationMs") ?: 0L) > 0L) {
+                        val duration = itemLong(item, "duration_ms", "durationMs")!!
+                        val rangeStart = progress.childRangeStartMs ?: 0L
+                        val rangeEnd = minOf(rangeStart + MAX_AUDIO_RANGE_MS, duration)
+                        if (rangeEnd < duration) {
+                            progress.childRangeStartMs = rangeEnd
+                            progress.childCursor = null
+                            progress.childIndex = 0
+                            pageDone = true
+                        } else {
+                            progress.itemIndex += 1
+                            resetChild(progress)
+                            itemDone = true
+                        }
                     } else {
                         progress.itemIndex += 1
                         resetChild(progress)
@@ -1246,7 +1289,15 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
                 deps.phoneCall("media", callArgs)
             }
 
-            "video", "audio" -> {
+            "video" -> {
+                callArgs["types"] = listOf("video")
+                deps.phoneCall("media", callArgs)
+            }
+
+            "audio" -> {
+                if (deps.standaloneAudio != null) {
+                    return fetchCompositeAudioPage(cursor, limit, args)
+                }
                 callArgs["types"] = listOf("video")
                 deps.phoneCall("media", callArgs)
             }
@@ -1279,6 +1330,134 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
             ?.toString()
             ?.takeIf { it.isNotBlank() }
         return SourcePage(items, nextCursor, permission)
+    }
+
+    private fun fetchVideoAudioPage(cursor: String?, limit: Int, args: Map<String, Any?>): SourcePage {
+        val callArgs = linkedMapOf<String, Any?>(
+            "action" to "list",
+            "limit" to limit,
+            "types" to listOf("video"),
+        )
+        if (cursor != null) callArgs["cursor"] = cursor
+        val result = deps.phoneCall("media", callArgs)
+        val items = extractItems(result, listOf("items"))
+        val nextCursor = nextCursorOf(result)
+        val permission = (result["permission"] ?: result["access"] ?: result["access_status"])
+            ?.toString()
+            ?.takeIf { it.isNotBlank() }
+        return SourcePage(items, nextCursor, permission)
+    }
+
+    private fun fetchCompositeAudioPage(
+        cursor: String?,
+        limit: Int,
+        args: Map<String, Any?>,
+    ): SourcePage {
+        val state = decodeAudioCompositeCursor(cursor)
+        var videoCursor = state.videoCursor
+        var videoDone = state.videoDone
+        var standaloneCursor = state.standaloneCursor
+        var standaloneDone = state.standaloneDone
+        var accessible = state.accessible
+        val items = ArrayList<Map<String, Any?>>()
+        var permission: String? = null
+        var permissionError: Exception? = null
+        if (!videoDone) {
+            try {
+                val page = fetchVideoAudioPage(videoCursor, limit, args)
+                items += page.items
+                accessible = true
+                page.permission?.let { permission = it }
+                videoCursor = page.nextCursor
+                if (videoCursor == null) videoDone = true
+            } catch (e: Exception) {
+                if (isPermissionError(e)) {
+                    videoDone = true
+                    videoCursor = null
+                    permissionError = e
+                } else {
+                    throw e
+                }
+            }
+        }
+        if (!standaloneDone) {
+            try {
+                val page = deps.standaloneAudio!!.listPage(standaloneCursor, limit)
+                items += page.items
+                accessible = true
+                standaloneCursor = page.nextCursor
+                if (standaloneCursor == null) standaloneDone = true
+            } catch (e: Exception) {
+                if (isPermissionError(e)) {
+                    standaloneDone = true
+                    standaloneCursor = null
+                    permissionError = e
+                } else {
+                    throw e
+                }
+            }
+        }
+        if (!accessible && videoDone && standaloneDone && permissionError != null) {
+            throw permissionError
+        }
+        val next = if (videoDone && standaloneDone) {
+            null
+        } else {
+            encodeAudioCompositeCursor(
+                AudioCompositeCursor(
+                    videoCursor = if (videoDone) null else videoCursor,
+                    videoDone = videoDone,
+                    standaloneCursor = if (standaloneDone) null else standaloneCursor,
+                    standaloneDone = standaloneDone,
+                    accessible = accessible,
+                ),
+            )
+        }
+        return SourcePage(items, next, permission)
+    }
+
+    private fun encodeAudioCompositeCursor(state: AudioCompositeCursor): String {
+        val payload = linkedMapOf<String, Any?>(
+            "v" to 1,
+            "vc" to state.videoCursor,
+            "vd" to state.videoDone,
+            "sc" to state.standaloneCursor,
+            "sd" to state.standaloneDone,
+            "ok" to state.accessible,
+        )
+        val bytes = Json.write(payload).toByteArray(Charsets.UTF_8)
+        return "audio2:" + Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
+
+    private fun decodeAudioCompositeCursor(cursor: String?): AudioCompositeCursor {
+        if (cursor == null) return AudioCompositeCursor()
+        if (!cursor.startsWith("audio2:")) throw IllegalArgumentException("无效的音频游标")
+        val payload = cursor.removePrefix("audio2:")
+        val bytes = try {
+            Base64.getUrlDecoder().decode(payload)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("无效的音频游标")
+        }
+        val decoded = try {
+            Json.parse(String(bytes, Charsets.UTF_8))
+        } catch (_: Exception) {
+            throw IllegalArgumentException("无效的音频游标")
+        }
+        val map = decoded as? Map<*, *> ?: throw IllegalArgumentException("无效的音频游标")
+        if ((map["v"] as? Number)?.toInt() != 1) throw IllegalArgumentException("无效的音频游标")
+        return AudioCompositeCursor(
+            videoCursor = map["vc"] as? String,
+            videoDone = map["vd"] as? Boolean ?: false,
+            standaloneCursor = map["sc"] as? String,
+            standaloneDone = map["sd"] as? Boolean ?: false,
+            accessible = map["ok"] as? Boolean ?: false,
+        )
+    }
+
+    private fun isPermissionError(error: Throwable): Boolean {
+        if (error is SecurityException || error is MediaPermissionDeniedException) return true
+        val code = extractErrorCode(error) ?: return false
+        return isPermissionCode(code)
     }
 
     private fun simpleUnitFor(source: String, item: Map<String, Any?>): IndexUnit {
@@ -1376,8 +1555,12 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
                         ?.toInt()?.coerceAtLeast(1) ?: 4),
                 )
                 callArgs["chunk_duration_ms"] = callArgs["duration_ms"]
-                val duration = itemLong(item, "duration_ms")
-                if (duration != null && duration > 0) callArgs["end_ms"] = minOf(duration, 120_000L)
+                val rangeStart = (progress.childRangeStartMs ?: 0L).coerceAtLeast(0L)
+                callArgs["start_ms"] = rangeStart
+                val duration = itemLong(item, "duration_ms", "durationMs")?.takeIf { it > 0L }
+                if (duration != null) {
+                    callArgs["end_ms"] = minOf(rangeStart + MAX_AUDIO_RANGE_MS, duration)
+                }
                 progress.childCursor?.let { callArgs["cursor"] = it }
                 deps.phoneCall("audio", callArgs)
             }
@@ -2046,6 +2229,14 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
 
     private data class QueryVector(val spaceId: String, val vector: FloatArray)
 
+    private data class AudioCompositeCursor(
+        val videoCursor: String? = null,
+        val videoDone: Boolean = false,
+        val standaloneCursor: String? = null,
+        val standaloneDone: Boolean = false,
+        val accessible: Boolean = false,
+    )
+
     private data class SearchPage(
         val items: List<Map<String, Any?>>,
         val nextCursor: String?,
@@ -2084,6 +2275,7 @@ class SearchActions internal constructor(private val deps: SearchDependencies) {
         val restartedScan: Boolean,
         val probeAttempted: Boolean,
         val probeCandidate: IndexUnit? = null,
+        val stopSource: Boolean = false,
     )
 
     private class SourceStats {
@@ -2303,6 +2495,7 @@ private fun defaultDependencies(context: Context): SearchDependencies {
     )
     val store = VectorStore(databaseFile)
     val vectorActions = VectorActions(context)
+    val standaloneAudio = MediaStoreAudioSourceAdapter(context)
     val spaceProvider = {
         runCatching {
             vectorActions.call("embedding", mapOf("action" to "info"))["space_id"] as? String
@@ -2316,6 +2509,7 @@ private fun defaultDependencies(context: Context): SearchDependencies {
         stateStore = FileSearchStateStore(stateFile),
         clock = { System.currentTimeMillis() },
         currentSpaceId = spaceProvider,
+        standaloneAudio = standaloneAudio,
     )
 }
 
@@ -2326,6 +2520,9 @@ private fun extractErrorCode(error: Throwable): String? = when (error) {
     is PhoneActionException -> error.code
     is VectorActionException -> error.code
     is SecurityException -> "PERMISSION_DENIED"
+    is MediaPermissionDeniedException -> "PERMISSION_DENIED"
+    is MediaNotFoundException -> "NOT_FOUND"
+    is MediaStaleException -> "CHANGED"
     else -> null
 }
 
