@@ -19,7 +19,7 @@ Flutter 的 `PhonePanel` 通过 `PhoneChannel` 查询和更新本机配置。And
 
 ### Python 原子调用
 
-本机插件 1.2.0、远端插件 2.2.0 在 Hermes 1.0.4 的 `execute_code` 内提供以下调用方式。需要同时启用代码执行和手机工具，远端需部署完整新版插件并连接手机。`hermes_phone` 是会话内生成的模块，不是系统 Python 包。
+本机插件 1.3.0、远端插件 2.3.0 在 Hermes 1.0.4 的 `execute_code` 内提供以下调用方式。需要同时启用代码执行和手机工具，远端需部署完整新版插件并连接手机。`hermes_phone` 是会话内生成的模块，不是系统 Python 包。
 
 ```python
 from hermes_phone import phone, PhoneError

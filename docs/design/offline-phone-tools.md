@@ -2,6 +2,28 @@
 
 Android 负责访问手机、校验权限和版本、运行本地 CPU 模型、保存索引和执行操作。Agent 自行决定查询、组合、循环、分支和解释结果。手机能力由普通 Hermes 工具和官方 `execute_code` 共用。使用远端 Gateway 时，脚本及其读到的数据会经过已连接的远端；离线推理在手机上完成。
 
+## 在手机上准备离线检索
+
+从首页「更多 → 设置 → 离线」进入：
+
+1. **离线模型**：检索需要 EmbeddingGemma 2 740M；图片描述、文字识别和表情包理解另需 Gemma 4 E2B IT。两者均为 Apache-2.0。可以选择本地文件导入，或点击下载。默认在 5 秒预算内探测候选地址，优先国内来源；自定义 HTTPS 地址也必须提供同一版本的权重。下载或导入时须为临时文件和最终文件预留空间，按目录固定的大小与 SHA-256 校验。参见[下载源实测](../../tooling/offline_sources/README.md)。
+2. **来源权限**：按需要授权。部分照片访问只覆盖已选资源；通知监听需在系统设置中开启。授权不足时无法访问的资源不等同于已删除。
+3. **检索索引**：选择来源，按需调整自动同步、充电、低电量和温度策略。点击「同步」可主动启动。切换应用或息屏后允许继续建库；系统调度、温度、剩余电量和厂商后台限制可能延后执行。暂停后使用「继续」，重建会重新计算选定来源。
+4. **本地存储**：查看分类占用。通知历史、图像标注和临时缓存可以分别清理；模型与索引分别在对应页面管理。
+
+```python
+from hermes_phone import phone
+
+print(phone.models.info('embedding'))
+print(phone.permissions.list().items)
+print(phone.index.status())
+images = next(s for s in phone.index.sources() if s.id == 'image')
+job = images.sync()  # 等价于 phone.index.sync(sources=['image'])
+print(job.state)     # 本次回执；再次读取进度须调用 phone.index.status()
+```
+
+`job.pause()` 和 `job.resume()` 控制同一个后台任务。`phone.index.failures()` 查询失败记录。`phone.index.rebuild(sources=['image'])` 请求重建。后台任务不依赖当前 Agent 会话存活。
+
 ## 从一个对象开始
 
 ```python
@@ -31,6 +53,8 @@ for video in phone.media.iter(types=['video'], limit=10):
 
 | Python 入口 | 操作 |
 | --- | --- |
+| `models`、`permissions` | `list / info`；`list`。授权及模型安装在手机端操作 |
+| `index` | `status / sources / sync / pause / resume / rebuild / failures` |
 | `media` | `access / albums / list / images / videos / get / thumbnail / read`，原件读取最多 2 MiB |
 | `video`、`audio` | `info / frame / frames / segment / audio`；`tracks / extract / segments`，音频单次区间最多 120 秒 |
 | `calendar`、`contacts` | `events / get / attendees / reminders`；`list / get / find_by_email / find_by_phone / photo` |
@@ -75,8 +99,8 @@ print(updated.revision, updated.index_status)
 
 ## 部署与数据
 
-- [插件和执行链](phone-control.md)：本机 1.2.0、[远端](remote-blackbox-test.md) 2.2.0。注册表是 `tools/hermes_mcp/phone.py` 及 `phone_*.py`；`tooling/phone_catalog.py` 在构建时派生 Android 分组目录。远端目录独立携带 `sdk.version=1`，仅为已授权工具生成方法。
-- [M01–M10](offline-search-contracts.md)：Android 私有 `files/models/embeddinggemma-2-740m-litert-lm.litertlm` 用于嵌入。视觉识别在同目录选择可读的视觉候选文件，按文件名排序，排除上述嵌入文件。权重需另行准备，App 不联网获取。
+- [插件和执行链](phone-control.md)：本机 1.3.0、[远端](remote-blackbox-test.md) 2.3.0。注册表是 `tools/hermes_mcp/phone.py` 及 `phone_*.py`；`tooling/phone_catalog.py` 在构建时派生 Android 分组目录。远端目录独立携带 `sdk.version=1`，仅为已授权工具生成方法。
+- [M01–M10](offline-search-contracts.md)：Android 私有 `files/models/embeddinggemma-2-740m-litert-lm.litertlm` 用于嵌入；同目录 `gemma-4-E2B-it.litertlm` 用于视觉理解。已按这些路径安装的权重可直接复用。
 - `phone-vectors.db` 保存 sqlite-vec 精确检索数据及 7 天有效的嵌入引用；`phone-search-index.json` 保存扫描进度。`phone-notifications.db` 保存通知历史，`files/offline/annotations.json` 保存识别基线和显式修正。媒体和联系人回源读取。
 
 ## 复现验证
