@@ -2,9 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../offline/offline_channel.dart';
 
-/// Binary byte formatting used by model sizes, transfer speed and storage rows.
-/// Whole units keep one decimal (e.g. `1.0 GB`, `32.0 MB`, `0 B`) so sizes stay
-/// stable and comparable across the offline pages.
+/// 按二进制单位格式化字节数。整单位保留一位小数。
 String formatBytes(num bytes) {
   if (bytes.isNaN || bytes <= 0) return '0 B';
   const units = <String>['B', 'KB', 'MB', 'GB', 'TB'];

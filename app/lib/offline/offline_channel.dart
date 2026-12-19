@@ -1,15 +1,10 @@
-// Dart side of the `io.github.djasdh.hermes_go/offline` method channel.
-//
-// The frozen wire contract lives in app/test/offline/support.dart: every method
-// returns a Map, list payloads use `items` (index failures and sources use
-// `sources` for progress). The native implementation may be absent on some
-// platforms, so every failure is normalised into an [OfflineException].
+// 离线能力 MethodChannel 适配：统一 Map 返回结构并规整平台异常。
 
 import 'package:flutter/services.dart';
 
 const offlineChannelName = 'io.github.djasdh.hermes_go/offline';
 
-/// Channel shared with the Android host module.
+/// 与 Android 宿主共用的离线通道。
 const MethodChannel offlineMethodChannel = MethodChannel(offlineChannelName);
 
 class OfflineException implements Exception {
@@ -33,7 +28,7 @@ class OfflineException implements Exception {
   String toString() => 'OfflineException($code): $message';
 }
 
-// ── Wire helpers ─────────────────────────────────────────────────────────────
+// ── 参数解析 ─────────────────────────────────────────────────────────────────
 
 Map<String, Object?> _map(Object? value) {
   if (value is! Map) return const <String, Object?>{};
@@ -68,7 +63,7 @@ String? _nonEmpty(Object? value) {
   return trimmed.isEmpty ? null : trimmed;
 }
 
-// ── Models ───────────────────────────────────────────────────────────────────
+// ── 模型 ─────────────────────────────────────────────────────────────────────
 
 class OfflineModel {
   const OfflineModel({
@@ -160,7 +155,7 @@ class OfflineModelTestResult {
   final String? message;
 }
 
-// ── Permissions ──────────────────────────────────────────────────────────────
+// ── 权限 ─────────────────────────────────────────────────────────────────────
 
 class OfflinePermission {
   const OfflinePermission({required this.id, required this.name, required this.status, required this.requestable});
@@ -184,7 +179,7 @@ class OfflinePermission {
   bool get granted => status == 'granted';
 }
 
-// ── Index ────────────────────────────────────────────────────────────────────
+// ── 索引 ─────────────────────────────────────────────────────────────────────
 
 class OfflineIndexPolicy {
   const OfflineIndexPolicy({
@@ -194,8 +189,7 @@ class OfflineIndexPolicy {
     required this.autoSync,
   });
 
-  /// Defaults used when the host omits the policy fields. The host applies the
-  /// same defaults when a field is not supplied to `index.configure`.
+  /// 宿主未提供策略字段时采用的默认值。
   static const defaults = OfflineIndexPolicy(
     chargingOnly: false,
     lowBatteryPause: true,
@@ -353,7 +347,7 @@ class OfflineIndexFailure {
   final int? occurredAt;
 }
 
-// ── Storage ──────────────────────────────────────────────────────────────────
+// ── 存储 ─────────────────────────────────────────────────────────────────────
 
 class OfflineStorageItem {
   const OfflineStorageItem({required this.id, required this.name, required this.bytes, required this.clearable});
@@ -392,7 +386,7 @@ class OfflineStorageSnapshot {
   final int totalBytes;
 }
 
-// ── Channel adapter ──────────────────────────────────────────────────────────
+// ── 通道适配 ─────────────────────────────────────────────────────────────────
 
 class OfflineChannel {
   OfflineChannel({MethodChannel? channel}) : _channel = channel ?? offlineMethodChannel;

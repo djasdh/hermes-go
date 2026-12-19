@@ -113,7 +113,7 @@ class _OfflinePermissionsPageState extends State<OfflinePermissionsPage> {
       'partial' => '部分授权',
       'denied' => '未授权',
       'revoked' => '已撤销',
-      _ => status,
+      _ => '未知状态',
     };
   }
 

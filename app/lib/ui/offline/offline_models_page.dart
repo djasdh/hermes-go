@@ -65,7 +65,7 @@ class _OfflineModelsPageState extends State<OfflineModelsPage> {
       if (!mounted) return;
       final message = describeOfflineError(error);
       if (silent) {
-        // Keep the last snapshot visible during a failed background refresh.
+        // 后台刷新失败时保留上一次快照。
         _syncPollTimer();
       } else {
         setState(() {
@@ -235,13 +235,14 @@ class _OfflineModelsPageState extends State<OfflineModelsPage> {
   String _statusLabel(OfflineModel model) {
     return switch (model.status) {
       'ready' => '已就绪',
-      'not_installed' => '未安装',
+      'not_installed' || 'missing' => '未安装',
       'downloading' => '下载中',
       'paused' => '已暂停',
       'verifying' => '校验中',
       'importing' => '导入中',
+      'invalid' => '文件无效',
       'error' => '错误',
-      _ => model.status,
+      _ => '未知状态',
     };
   }
 
@@ -251,7 +252,7 @@ class _OfflineModelsPageState extends State<OfflineModelsPage> {
       'ready' => scheme.primary,
       'downloading' => scheme.primary,
       'paused' => scheme.tertiary,
-      'error' => scheme.error,
+      'invalid' || 'error' => scheme.error,
       _ => scheme.onSurfaceVariant,
     };
   }

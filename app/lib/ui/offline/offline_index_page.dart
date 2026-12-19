@@ -89,9 +89,18 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
 
   void _syncPollTimer() {
     final status = _status;
-    final active = status != null && status.running && !status.paused;
+    if (status == null) {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+      return;
+    }
+    final waiting =
+        status.state == 'waiting_model' ||
+        status.state == 'permission_denied' ||
+        status.sources.any((source) => source.state == 'waiting_model' || source.state == 'permission_denied');
+    final active = !status.paused && (status.running || waiting);
     if (active) {
-      _pollTimer ??= Timer.periodic(const Duration(seconds: 2), (_) => unawaited(_load(silent: true)));
+      _pollTimer ??= Timer.periodic(const Duration(seconds: 1), (_) => unawaited(_load(silent: true)));
     } else {
       _pollTimer?.cancel();
       _pollTimer = null;
@@ -295,8 +304,33 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
       'running' => '运行中',
       'paused' => '已暂停',
       'idle' => '空闲',
+      'waiting_model' => '等待模型',
+      'permission_denied' => '缺少权限',
       'error' => '错误',
-      _ => status.running ? '运行中' : status.state,
+      _ => status.running ? '运行中' : '未知状态',
+    };
+  }
+
+  String _sourceStateLabel(String state) {
+    return switch (state) {
+      'idle' => '空闲',
+      'ready' => '已就绪',
+      'running' => '运行中',
+      'paused' => '已暂停',
+      'waiting_model' => '等待模型',
+      'permission_denied' => '缺少权限',
+      'error' => '错误',
+      _ => '未知状态',
+    };
+  }
+
+  Color _stateColor(BuildContext context, String state) {
+    final scheme = Theme.of(context).colorScheme;
+    return switch (state) {
+      'error' => scheme.error,
+      'paused' || 'waiting_model' || 'permission_denied' => scheme.tertiary,
+      'running' || 'ready' => scheme.primary,
+      _ => scheme.onSurfaceVariant,
     };
   }
 
@@ -304,7 +338,7 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
     final scheme = Theme.of(context).colorScheme;
     final paused = status.paused;
     final running = status.running;
-    final stateColor = paused ? scheme.tertiary : (status.state == 'error' ? scheme.error : scheme.primary);
+    final stateColor = _stateColor(context, paused ? 'paused' : status.state);
     return Card(
       elevation: 0,
       margin: const EdgeInsets.only(bottom: 12),
@@ -499,7 +533,21 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(source.name, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700)),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              source.name,
+                              style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          OfflineStatusBadge(
+                            label: _sourceStateLabel(source.state),
+                            color: _stateColor(context, source.state),
+                          ),
+                        ],
+                      ),
                       const SizedBox(height: 2),
                       Text(
                         '${source.completed} / ${source.total} · ${formatPercent(source.progress)}',
