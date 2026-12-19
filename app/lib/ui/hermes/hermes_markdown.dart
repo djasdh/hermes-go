@@ -489,6 +489,8 @@ class _HermesVideo extends StatefulWidget {
 class _HermesVideoState extends State<_HermesVideo> {
   late final VideoPlayerController _controller;
   String? _error;
+  bool _controlsVisible = true;
+  bool _fullscreen = false;
 
   @override
   void initState() {
@@ -499,7 +501,10 @@ class _HermesVideoState extends State<_HermesVideo> {
     _controller
         .initialize()
         .then((_) {
-          if (mounted) setState(() {});
+          if (mounted) {
+            _controller.addListener(_videoChanged);
+            setState(() {});
+          }
         })
         .catchError((Object error) {
           if (mounted) setState(() => _error = '视频无法播放：${error.toString()}');
@@ -508,8 +513,57 @@ class _HermesVideoState extends State<_HermesVideo> {
 
   @override
   void dispose() {
+    _controller.removeListener(_videoChanged);
     _controller.dispose();
     super.dispose();
+  }
+
+  void _videoChanged() {
+    if (mounted) setState(() {});
+  }
+
+  String _duration(Duration value) {
+    final hours = value.inHours;
+    final minutes = value.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final seconds = value.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return hours > 0 ? '$hours:$minutes:$seconds' : '$minutes:$seconds';
+  }
+
+  Future<void> _toggleFullscreen() async {
+    if (_fullscreen) {
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
+    setState(() => _fullscreen = true);
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (_) => _HermesFullscreenVideo(controller: _controller, title: widget.alt),
+      ),
+    );
+    if (mounted) setState(() => _fullscreen = false);
+  }
+
+  Future<void> _changeSpeed() async {
+    final speed = await showModalBottomSheet<double>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final value in const [0.5, 1.0, 1.25, 1.5, 2.0])
+              ListTile(
+                title: Text('${value}x'),
+                trailing: _controller.value.playbackSpeed == value ? const Icon(Icons.check) : null,
+                onTap: () => Navigator.pop(sheetContext, value),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (speed != null) await _controller.setPlaybackSpeed(speed);
   }
 
   @override
@@ -521,27 +575,95 @@ class _HermesVideoState extends State<_HermesVideo> {
       return const SizedBox(height: 160, child: Center(child: CircularProgressIndicator()));
     }
     final ratio = _controller.value.aspectRatio == 0 ? 16 / 9 : _controller.value.aspectRatio;
+    final value = _controller.value;
     return GestureDetector(
-      onTap: () => setState(() {
-        if (_controller.value.isPlaying) {
-          _controller.pause();
-        } else {
-          _controller.play();
-        }
-      }),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          AspectRatio(aspectRatio: ratio, child: VideoPlayer(_controller)),
-          if (!_controller.value.isPlaying)
-            const DecoratedBox(
-              decoration: BoxDecoration(color: Colors.black45, shape: BoxShape.circle),
-              child: Padding(
-                padding: EdgeInsets.all(12),
-                child: Icon(Icons.play_arrow_rounded, color: Colors.white, size: 32),
+      onTap: () => setState(() => _controlsVisible = !_controlsVisible),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            AspectRatio(aspectRatio: ratio, child: VideoPlayer(_controller)),
+            if (_controlsVisible)
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Colors.transparent, Colors.black54],
+                      stops: [0.55, 1],
+                    ),
+                  ),
+                  child: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            children: [
+                              Text(
+                                _duration(value.position),
+                                style: const TextStyle(color: Colors.white, fontSize: 11),
+                              ),
+                              Expanded(
+                                child: VideoProgressIndicator(
+                                  _controller,
+                                  allowScrubbing: true,
+                                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                                  colors: const VideoProgressColors(
+                                    playedColor: Colors.white,
+                                    bufferedColor: Colors.white54,
+                                    backgroundColor: Colors.white24,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                _duration(value.duration),
+                                style: const TextStyle(color: Colors.white, fontSize: 11),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              IconButton(
+                                onPressed: () => value.isPlaying ? _controller.pause() : _controller.play(),
+                                icon: Icon(
+                                  value.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                                  color: Colors.white,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              const Spacer(),
+                              TextButton(
+                                onPressed: _changeSpeed,
+                                child: Text('${value.playbackSpeed}x', style: const TextStyle(color: Colors.white)),
+                              ),
+                              IconButton(
+                                onPressed: _toggleFullscreen,
+                                icon: const Icon(Icons.fullscreen_rounded, color: Colors.white),
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               ),
-            ),
-        ],
+            if (!_controlsVisible && !value.isPlaying)
+              const DecoratedBox(
+                decoration: BoxDecoration(color: Colors.black45, shape: BoxShape.circle),
+                child: Padding(
+                  padding: EdgeInsets.all(12),
+                  child: Icon(Icons.play_arrow_rounded, color: Colors.white, size: 32),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -560,6 +682,134 @@ class _HermesVideoState extends State<_HermesVideo> {
             child: Text(message, style: TextStyle(color: scheme.onErrorContainer)),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _HermesFullscreenVideo extends StatefulWidget {
+  const _HermesFullscreenVideo({required this.controller, this.title});
+  final VideoPlayerController controller;
+  final String? title;
+
+  @override
+  State<_HermesFullscreenVideo> createState() => _HermesFullscreenVideoState();
+}
+
+class _HermesFullscreenVideoState extends State<_HermesFullscreenVideo> {
+  bool _controlsVisible = true;
+
+  @override
+  void initState() {
+    super.initState();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    unawaited(
+      SystemChrome.setPreferredOrientations(const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]),
+    );
+    widget.controller.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_changed);
+    unawaited(
+      SystemChrome.setPreferredOrientations(const [DeviceOrientation.portraitUp, DeviceOrientation.portraitDown]),
+    );
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+    super.dispose();
+  }
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  String _duration(Duration value) {
+    final minutes = value.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final seconds = value.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return value.inHours > 0 ? '${value.inHours}:$minutes:$seconds' : '$minutes:$seconds';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final value = widget.controller.value;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: GestureDetector(
+        onTap: () => setState(() => _controlsVisible = !_controlsVisible),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Center(
+              child: AspectRatio(
+                aspectRatio: value.aspectRatio == 0 ? 16 / 9 : value.aspectRatio,
+                child: VideoPlayer(widget.controller),
+              ),
+            ),
+            if (_controlsVisible)
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Colors.black54, Colors.transparent, Colors.black87],
+                      stops: [0, .45, 1],
+                    ),
+                  ),
+                  child: SafeArea(
+                    child: Column(
+                      children: [
+                        Row(
+                          children: [
+                            IconButton(
+                              onPressed: () => Navigator.pop(context),
+                              icon: const Icon(Icons.close, color: Colors.white),
+                            ),
+                            if (widget.title != null) Text(widget.title!, style: const TextStyle(color: Colors.white)),
+                          ],
+                        ),
+                        const Spacer(),
+                        Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Row(
+                            children: [
+                              Text(_duration(value.position), style: const TextStyle(color: Colors.white)),
+                              Expanded(
+                                child: VideoProgressIndicator(
+                                  widget.controller,
+                                  allowScrubbing: true,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                                  colors: const VideoProgressColors(
+                                    playedColor: Colors.white,
+                                    bufferedColor: Colors.white54,
+                                    backgroundColor: Colors.white24,
+                                  ),
+                                ),
+                              ),
+                              Text(_duration(value.duration), style: const TextStyle(color: Colors.white)),
+                              IconButton(
+                                onPressed: () => value.isPlaying ? widget.controller.pause() : widget.controller.play(),
+                                icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow, color: Colors.white),
+                              ),
+                              TextButton(
+                                onPressed: () async {
+                                  await widget.controller.setPlaybackSpeed(
+                                    value.playbackSpeed >= 2 ? .5 : value.playbackSpeed + .5,
+                                  );
+                                  setState(() {});
+                                },
+                                child: Text('${value.playbackSpeed}x', style: const TextStyle(color: Colors.white)),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
