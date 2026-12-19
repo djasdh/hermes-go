@@ -9,6 +9,8 @@
     <!-- 本机 Hermes 运行时：前台服务托管 PRoot + Node Bridge。 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 离线后台索引在息屏期间有限时持有 PARTIAL_WAKE_LOCK。 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- The phone-control shell channel may grant WRITE_SECURE_SETTINGS to this app for A11y recovery. -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <!-- 声音与触感 (feel/FeelPlugin.kt). -->

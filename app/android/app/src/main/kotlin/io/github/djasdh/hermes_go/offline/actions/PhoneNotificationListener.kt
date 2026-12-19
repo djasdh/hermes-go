@@ -4,6 +4,7 @@ import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.NotificationListenerService.RankingMap
 import android.service.notification.StatusBarNotification
+import io.github.djasdh.hermes_go.offline.indexing.IndexNotificationTrigger
 import io.github.djasdh.hermes_go.offline.notifications.NotificationArgumentException
 import io.github.djasdh.hermes_go.offline.notifications.NotificationData
 import io.github.djasdh.hermes_go.offline.notifications.NotificationPermissionException
@@ -40,6 +41,8 @@ class PhoneNotificationListener : NotificationListenerService() {
         } catch (_: Exception) {
             // 采集失败不能拖垮监听服务；覆盖区间和权限状态由 status 明确暴露。
         }
+        // seed/连接后异步合并触发一次通知来源增量；自有通知由 changed 前的包过滤排除。
+        IndexNotificationTrigger.schedule(this)
         instance = this
         connected = true
     }
@@ -51,6 +54,9 @@ class PhoneNotificationListener : NotificationListenerService() {
             val event = NotificationSystem.fromPosted(sbn, now, this)
             val notification = event.notification ?: return
             ingestor.posted(notification, now)
+            if (sbn.packageName != packageName) {
+                IndexNotificationTrigger.schedule(this)
+            }
         } catch (_: Exception) {
             // 单条通知异常不影响后续监听。
         }
@@ -61,6 +67,9 @@ class PhoneNotificationListener : NotificationListenerService() {
         val now = System.currentTimeMillis()
         try {
             ingestor.removed(sbn.key, now)
+            if (sbn.packageName != packageName) {
+                IndexNotificationTrigger.schedule(this)
+            }
         } catch (_: Exception) {
             // 划掉事件记录失败不能中断监听服务；历史已有记录保持原状态。
         }

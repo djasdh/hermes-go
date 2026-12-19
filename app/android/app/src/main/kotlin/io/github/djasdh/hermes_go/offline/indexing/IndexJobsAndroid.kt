@@ -13,7 +13,9 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import io.github.djasdh.hermes_go.MainActivity
 import io.github.djasdh.hermes_go.R
 
@@ -25,6 +27,7 @@ class IndexJobsService : Service() {
     companion object {
         const val ACTION_START = "io.github.djasdh.hermes_go.offline.indexing.START"
         const val ACTION_PAUSE = "io.github.djasdh.hermes_go.offline.indexing.PAUSE"
+        const val ACTION_STOP = "io.github.djasdh.hermes_go.offline.indexing.STOP"
         private const val CHANNEL_ID = "hermes_offline_index"
         private const val NOTIFICATION_ID = 4720
 
@@ -40,20 +43,32 @@ class IndexJobsService : Service() {
         }
     }
 
+    @Volatile
+    private var activeScoped: ScopedContext? = null
+    @Volatile
+    private var timedOut: Boolean = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val scoped = scopedFromIntent(this, intent)
+        activeScoped = scoped
         when (intent?.action) {
-            ACTION_PAUSE -> {
-                runCatching { IndexJobs.call(scoped, "index.pause", emptyMap()) }
-                stopForegroundCompat()
-                stopSelf()
+            ACTION_PAUSE, ACTION_STOP -> {
+                // 通知动作不在主线程等待暂停/停止完成。
+                Thread({
+                    runCatching { IndexJobs.call(scoped, "index.pause", emptyMap()) }
+                    Handler(Looper.getMainLooper()).post {
+                        stopForegroundCompat()
+                        stopSelf()
+                    }
+                }, "hermes-index-notify-control").apply { isDaemon = true }.start()
                 return START_NOT_STICKY
             }
         }
+        timedOut = false
         ensureChannel()
-        val notification = buildNotification(scoped)
+        val notification = buildNotification(scoped, IndexJobs.notificationText(scoped))
         if (!startForegroundCompat(notification)) {
             ensureWorker(scoped)
             stopSelf()
@@ -61,21 +76,53 @@ class IndexJobsService : Service() {
         }
         ensureWorker(scoped)
         Thread({
+            var lastText = IndexJobs.notificationText(scoped)
             try {
-                while (workerActiveFor(scoped)) {
+                while (!timedOut && workerActiveFor(scoped)) {
                     try {
-                        Thread.sleep(500L)
+                        Thread.sleep(1_000L)
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                         break
                     }
+                    if (timedOut) break
+                    val text = IndexJobs.notificationText(scoped)
+                    if (text != lastText) {
+                        lastText = text
+                        runCatching {
+                            getSystemService(NotificationManager::class.java)
+                                ?.notify(NOTIFICATION_ID, buildNotification(scoped, text))
+                        }
+                    }
                 }
             } finally {
-                stopForegroundCompat()
-                stopSelf()
+                if (!timedOut) {
+                    stopForegroundCompat()
+                    stopSelf()
+                }
             }
         }, "hermes-offline-index-service").apply { isDaemon = true }.start()
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleForegroundTimeout()
+    }
+
+    override fun onTimeout(startId: Int) {
+        handleForegroundTimeout()
+    }
+
+    private fun handleForegroundTimeout() {
+        timedOut = true
+        val scoped = activeScoped
+        if (scoped != null) {
+            Thread({
+                runCatching { IndexJobs.onServiceTimeout(scoped) }
+            }, "hermes-index-fgs-timeout").apply { isDaemon = true }.start()
+        }
+        stopForegroundCompat()
+        stopSelf()
     }
 
     private fun ensureChannel() {
@@ -93,7 +140,7 @@ class IndexJobsService : Service() {
         )
     }
 
-    private fun buildNotification(scoped: ScopedContext): Notification {
+    private fun buildNotification(scoped: ScopedContext, text: String): Notification {
         val open = PendingIntent.getActivity(
             this,
             0,
@@ -109,6 +156,14 @@ class IndexJobsService : Service() {
                 .putExtras(scopedExtrasForService(scoped)),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val stop = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, IndexJobsService::class.java)
+                .setAction(ACTION_STOP)
+                .putExtras(scopedExtrasForService(scoped)),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
         } else {
@@ -117,11 +172,12 @@ class IndexJobsService : Service() {
         return builder
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Hermes Go")
-            .setContentText("离线索引正在后台建立")
+            .setContentText(text)
             .setOngoing(true)
             .setShowWhen(false)
             .setContentIntent(open)
             .addAction(0, "暂停", pause)
+            .addAction(0, "停止", stop)
             .build()
     }
 
@@ -161,7 +217,7 @@ class IndexJobsJobService : JobService() {
         val scoped = scopedFromBundle(applicationContext, params.extras)
         Thread({
             try {
-                IndexJobs.onPeriodic(scoped)
+                IndexJobs.onJobStart(scoped)
             } catch (_: Throwable) {
                 // 失败由状态/失败列表记录，不向系统抛未捕获异常。
             } finally {
@@ -171,7 +227,11 @@ class IndexJobsJobService : JobService() {
         return true
     }
 
-    override fun onStopJob(params: JobParameters): Boolean = false
+    override fun onStopJob(params: JobParameters): Boolean {
+        val scoped = scopedFromBundle(applicationContext, params.extras)
+        runCatching { IndexJobs.onJobStopped(scoped) }
+        return true
+    }
 }
 
 /** 重启、包更新、解锁与恢复充电后的补偿入口。 */

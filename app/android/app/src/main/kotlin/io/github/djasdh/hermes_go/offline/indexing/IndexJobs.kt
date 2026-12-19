@@ -1,7 +1,6 @@
 package io.github.djasdh.hermes_go.offline.indexing
 
 import android.Manifest
-import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
@@ -19,6 +18,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
+import android.os.SystemClock
 import android.os.PowerManager
 import android.provider.CalendarContract
 import android.provider.ContactsContract
@@ -40,9 +40,6 @@ import java.nio.file.StandardCopyOption
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledFuture
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 private val ALL_SOURCES = listOf(
@@ -79,8 +76,12 @@ internal const val EXTRA_NO_BACKUP_DIR = "offline_index_no_backup_dir"
 internal const val EXTRA_DATABASE_DIR = "offline_index_database_dir"
 
 internal const val JOB_ID_PERIODIC = 0x49445831
-internal const val JOB_ID_IMMEDIATE = 0x49445832
-private const val COMPENSATION_INTERVAL_MS = 10_000L
+internal const val JOB_ID_AUTO = 0x49445832
+internal const val JOB_ID_MANUAL = 0x49445833
+internal const val JOB_ID_RETRY = 0x49445834
+internal const val JOB_ID_CONTINUE = 0x49445835
+internal const val WAKE_LOCK_TIMEOUT_MS = 10 * 60_000L
+private const val EXECUTION_BUDGET_MS = 8 * 60_000L
 private const val TASK_VERSION = "1"
 private const val MAX_FAILURES = 100
 private const val DISCOVERY_PAGE_LIMIT = 100
@@ -107,14 +108,20 @@ internal class ScopedContext(
         SQLiteDatabase.deleteDatabase(getDatabasePath(name))
 }
 
+private fun normalizeDir(file: File): File = file.absoluteFile.normalize()
+
 private fun wrapContext(context: Context): ScopedContext {
     if (context is ScopedContext) return context
-    val files = context.filesDir
-    val cache = context.cacheDir
-    val noBackup = runCatching { context.noBackupFilesDir }.getOrNull()
-        ?: File(files.absoluteFile.parentFile, "no_backup")
-    val databases = context.getDatabasePath("phone-vectors.db").absoluteFile.parentFile
-        ?: File(files.absoluteFile.parentFile, "databases")
+    val files = normalizeDir(context.filesDir)
+    val cache = normalizeDir(context.cacheDir)
+    val noBackup = normalizeDir(
+        runCatching { context.noBackupFilesDir }.getOrNull()
+            ?: File(files.parentFile, "no_backup"),
+    )
+    val databases = normalizeDir(
+        context.getDatabasePath("phone-vectors.db").absoluteFile.parentFile
+            ?: File(files.parentFile, "databases"),
+    )
     return ScopedContext(context, files, cache, noBackup, databases)
 }
 
@@ -154,12 +161,16 @@ private fun scopedFromValues(
 ): ScopedContext {
     if (files.isNullOrBlank() || databases.isNullOrBlank()) return wrapContext(base)
     val app = base.applicationContext ?: base
-    val filesDir = File(files)
-    val cacheDir = cache?.takeIf { it.isNotBlank() }?.let(::File)
-        ?: File(filesDir.absoluteFile.parentFile, "cache")
-    val noBackupDir = noBackup?.takeIf { it.isNotBlank() }?.let(::File)
-        ?: File(filesDir.absoluteFile.parentFile, "no_backup")
-    return ScopedContext(app, filesDir, cacheDir, noBackupDir, File(databases))
+    val filesDir = normalizeDir(File(files))
+    val cacheDir = normalizeDir(
+        cache?.takeIf { it.isNotBlank() }?.let(::File)
+            ?: File(filesDir.parentFile, "cache"),
+    )
+    val noBackupDir = normalizeDir(
+        noBackup?.takeIf { it.isNotBlank() }?.let(::File)
+            ?: File(filesDir.parentFile, "no_backup"),
+    )
+    return ScopedContext(app, filesDir, cacheDir, noBackupDir, normalizeDir(File(databases)))
 }
 
 private class SourceCoverage(
@@ -189,6 +200,11 @@ private class IndexState(
     var paused: Boolean = false,
     var active: Boolean = false,
     var autoIncremental: Boolean = true,
+    var chargingOnly: Boolean = true,
+    var lowBatteryPause: Boolean = true,
+    var thermalPause: Boolean = true,
+    var manualRun: Boolean = false,
+    var consecutiveErrors: Int = 0,
     var batchSize: Int = 16,
     var limitOverride: Int? = null,
     var requestedSources: List<String>? = null,
@@ -210,7 +226,9 @@ private class RootController(val stateFile: File) {
     val lock = Any()
     val operationLock = Any()
     val discoveryLock = Any()
-    var generation: Long = 0L
+    @Volatile var generation: Long = 0L
+    @Volatile var stopRequested: Boolean = false
+    @Volatile var scoped: ScopedContext? = null
     private var cached: IndexState? = null
     private val discovery = HashMap<String, DiscoveryRun>()
 
@@ -258,22 +276,19 @@ private val foregroundDepth = AtomicInteger(0)
 private val activeSessions = HashMap<String, IndexSession>()
 private val sessionsLock = Any()
 private val observers = HashMap<String, ContentObserver>()
-private val compensationFutures = HashMap<String, ScheduledFuture<*>>()
-private val compensationLock = Any()
-private val compensationExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
-    Thread(runnable, "hermes-offline-index-compensation").apply { isDaemon = true }
-}
 
 private fun rootKey(scoped: ScopedContext): String =
-    File(scoped.filesRoot, "offline-indexing/index-state.json").absolutePath
+    normalizeDir(File(scoped.filesRoot, "offline-indexing/index-state.json")).path
 
 private fun controller(scoped: ScopedContext): RootController {
     val key = rootKey(scoped)
-    synchronized(controllersLock) {
-        return controllers.getOrPut(key) {
+    val ctrl = synchronized(controllersLock) {
+        controllers.getOrPut(key) {
             RootController(File(scoped.filesRoot, "offline-indexing/index-state.json"))
         }
     }
+    if (ctrl.scoped == null) ctrl.scoped = scoped
+    return ctrl
 }
 
 private fun loadState(file: File): IndexState {
@@ -290,6 +305,11 @@ private fun decodeState(root: JSONObject): IndexState {
     state.paused = root.optBoolean("paused", false)
     state.active = root.optBoolean("active", false)
     state.autoIncremental = root.optBoolean("auto_incremental", true)
+    state.chargingOnly = root.optBoolean("charging_only", true)
+    state.lowBatteryPause = root.optBoolean("low_battery_pause", true)
+    state.thermalPause = root.optBoolean("thermal_pause", true)
+    state.manualRun = root.optBoolean("manual_run", false)
+    state.consecutiveErrors = root.optInt("consecutive_errors", 0).coerceIn(0, 20)
     state.batchSize = root.optInt("batch_size", 16).coerceIn(1, 200)
     state.limitOverride = if (root.has("limit_override") && !root.isNull("limit_override")) {
         root.optInt("limit_override", 16).takeIf { it in 1..200 }
@@ -367,6 +387,11 @@ private fun saveState(file: File, state: IndexState) {
     root.put("paused", state.paused)
     root.put("active", state.active)
     root.put("auto_incremental", state.autoIncremental)
+    root.put("charging_only", state.chargingOnly)
+    root.put("low_battery_pause", state.lowBatteryPause)
+    root.put("thermal_pause", state.thermalPause)
+    root.put("manual_run", state.manualRun)
+    root.put("consecutive_errors", state.consecutiveErrors)
     root.put("batch_size", state.batchSize)
     if (state.limitOverride == null) root.put("limit_override", JSONObject.NULL)
     else root.put("limit_override", state.limitOverride)
@@ -576,13 +601,13 @@ private fun readPermissionStates(context: Context): Map<String, String> {
     return result
 }
 
-private data class DeviceConditions(
+private data class IndexDeviceSnapshot(
     val charging: Boolean,
     val batteryLow: Boolean,
     val thermalStatus: Int,
 )
 
-private fun readDeviceConditions(context: Context): DeviceConditions {
+private fun readDeviceConditions(context: Context): IndexDeviceSnapshot {
     val battery = context.getSystemService(BatteryManager::class.java)
     val power = context.getSystemService(PowerManager::class.java)
     val batteryIntent = runCatching {
@@ -605,19 +630,54 @@ private fun readDeviceConditions(context: Context): DeviceConditions {
     } else {
         0
     }
-    return DeviceConditions(charging, batteryLow, thermal)
+    return IndexDeviceSnapshot(charging, batteryLow, thermal)
 }
 
-private fun isLockedOrScreenOff(context: Context): Boolean {
-    val keyguard = context.getSystemService(KeyguardManager::class.java)
-    val power = context.getSystemService(PowerManager::class.java)
-    return keyguard?.isKeyguardLocked == true || power?.isInteractive == false
+/** 将用户策略映射为交给 IndexSession/Worker 的约束；用户主动同步不要求充电。 */
+private fun effectiveConditions(
+    state: IndexState,
+    snapshot: IndexDeviceSnapshot,
+): IndexDeviceSnapshot {
+    val charging = when {
+        state.manualRun -> true
+        !state.chargingOnly -> true
+        else -> snapshot.charging
+    }
+    val batteryLow = state.lowBatteryPause && snapshot.batteryLow
+    val thermal = if (state.thermalPause) snapshot.thermalStatus else 0
+    return IndexDeviceSnapshot(charging, batteryLow, thermal)
 }
 
-private fun conditionsAllowWork(conditions: DeviceConditions): Boolean =
-    conditions.charging &&
-        !conditions.batteryLow &&
-        conditions.thermalStatus in 0..1
+private fun conditionsAllowWork(state: IndexState, snapshot: IndexDeviceSnapshot): Boolean {
+    val effective = effectiveConditions(state, snapshot)
+    return effective.charging &&
+        !effective.batteryLow &&
+        effective.thermalStatus in 0..1
+}
+
+private fun <T> withWakeLock(scoped: ScopedContext, block: () -> T): T {
+    val power = scoped.getSystemService(PowerManager::class.java)
+    val lock = if (power != null) {
+        runCatching {
+            power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "hermes:offline-index").apply {
+                setReferenceCounted(false)
+                acquire(WAKE_LOCK_TIMEOUT_MS)
+            }
+        }.getOrNull()
+    } else null
+    return try {
+        block()
+    } finally {
+        runCatching {
+            if (lock?.isHeld == true) lock.release()
+        }
+    }
+}
+
+private fun backoffDelay(errors: Int): Long {
+    val shift = (errors - 1).coerceIn(0, 5)
+    return (15_000L shl shift).coerceAtMost(15 * 60_000L)
+}
 
 private fun indexSession(context: ScopedContext): IndexSession =
     IndexSession(SearchActions(context), INDEXABLE_SOURCES.toList())
@@ -639,6 +699,12 @@ private fun setSessionsForeground(active: Boolean) {
     }
 }
 
+private fun signalSessionsForegroundAsync(active: Boolean) {
+    val empty = synchronized(sessionsLock) { activeSessions.isEmpty() }
+    if (empty) return
+    Thread({ setSessionsForeground(active) }, "hermes-index-fg-signal").apply { isDaemon = true }.start()
+}
+
 private fun isWorkerRunning(key: String): Boolean = synchronized(workerLock) {
     workerRunning[key] == true
 }
@@ -654,56 +720,52 @@ internal fun ensureWorker(scoped: ScopedContext) {
         if (workerRunning[key] == true) return
         workerRunning[key] = true
     }
+    ctrl.stopRequested = false
     Thread({
+        var more = false
         try {
-            driveWorker(scoped, ctrl)
+            more = withWakeLock(scoped) {
+                driveWorker(scoped, ctrl, SystemClock.elapsedRealtime() + EXECUTION_BUDGET_MS)
+            }
         } catch (_: Throwable) {
-            // 后台线程不崩溃宿主；失败信息在下一轮状态检查中保留。
+            // 后台线程不崩溃宿主；失败信息由步骤持久化并交给退避重试。
         } finally {
             synchronized(workerLock) { workerRunning.remove(key) }
+        }
+        if (more) {
+            val state = ctrl.read()
+            if (state.active && !state.paused) {
+                scheduleContinueJob(scoped, ctrl, state.manualRun, 0L)
+            }
         }
     }, "hermes-offline-index-$key".take(48)).apply { isDaemon = true }.start()
 }
 
-internal fun driveOnCurrentThread(scoped: ScopedContext) {
-    val key = rootKey(scoped)
-    if (!scoped.filesRoot.exists()) return
-    val ctrl = controller(scoped)
-    if (ctrl.read().paused) return
-    synchronized(workerLock) {
-        if (workerRunning[key] == true) {
-            // 另一线程正在驱动同一根目录，等待其结束即可。
-            while (workerRunning[key] == true) {
-                try {
-                    Thread.sleep(150L)
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return
-                }
-            }
-            return
-        }
-        workerRunning[key] = true
-    }
-    try {
-        driveWorker(scoped, ctrl)
-    } finally {
-        synchronized(workerLock) { workerRunning.remove(key) }
-    }
-}
-
-private fun driveWorker(scoped: ScopedContext, ctrl: RootController) {
+private fun driveWorker(
+    scoped: ScopedContext,
+    ctrl: RootController,
+    deadlineElapsedMs: Long,
+): Boolean {
     val key = rootKey(scoped)
     var session: IndexSession? = null
+    var needContinue = false
+    var noProgressSteps = 0
     try {
         while (true) {
             if (!scoped.filesRoot.exists()) break
+            if (ctrl.stopRequested) break
             if (foregroundDepth.get() > 0) break
+            if (SystemClock.elapsedRealtime() >= deadlineElapsedMs) {
+                val latest = ctrl.read()
+                if (latest.active && !latest.paused && conditionsAllowWork(latest, readDeviceConditions(scoped))) {
+                    needContinue = true
+                }
+                break
+            }
             val snapshot = ctrl.read()
             if (snapshot.paused || !snapshot.active) break
-            if (isLockedOrScreenOff(scoped)) break
             val conditions = readDeviceConditions(scoped)
-            if (!conditionsAllowWork(conditions)) break
+            if (!conditionsAllowWork(snapshot, conditions)) break
 
             val permissions = readPermissionStates(scoped)
             val modelAvailable = isEmbeddingModelAvailable(scoped)
@@ -719,9 +781,15 @@ private fun driveWorker(scoped: ScopedContext, ctrl: RootController) {
             val maxShards = snapshot.limitOverride ?: snapshot.batchSize
             val generationBefore = ctrl.generation
             var skippedByPause = false
+            var stepError: Throwable? = null
             val report = synchronized(ctrl.operationLock) {
                 val latest = ctrl.read()
-                if (latest.paused || ctrl.generation != generationBefore) {
+                val latestConditions = effectiveConditions(latest, conditions)
+                if (latest.paused || ctrl.generation != generationBefore ||
+                    !latestConditions.charging ||
+                    latestConditions.batteryLow ||
+                    latestConditions.thermalStatus !in 0..1
+                ) {
                     skippedByPause = true
                     emptyMap()
                 } else {
@@ -734,34 +802,63 @@ private fun driveWorker(scoped: ScopedContext, ctrl: RootController) {
                     active.setForeground(foregroundDepth.get() > 0)
                     try {
                         active.step(
-                            conditions.charging,
-                            conditions.batteryLow,
-                            conditions.thermalStatus,
+                            latestConditions.charging,
+                            latestConditions.batteryLow,
+                            latestConditions.thermalStatus,
                             maxShards,
                         )
                     } catch (error: Throwable) {
-                        sessionFailureReport(error, sources)
+                        stepError = error
+                        emptyMap()
                     }
                 }
             }
             if (skippedByPause) break
+            val failure = stepError
+            if (failure != null) {
+                val source = sources.firstOrNull() ?: "image"
+                val message = (failure.message ?: failure.javaClass.simpleName)
+                    .take(200).ifBlank { "索引步骤失败" }
+                val code = (failure as? PhoneActionException)?.code ?: "ERROR"
+                val updated = ctrl.mutate { state ->
+                    if (ctrl.generation == generationBefore) {
+                        recordFailure(state, source, message, code, true)
+                        state.consecutiveErrors = (state.consecutiveErrors + 1).coerceAtMost(20)
+                    }
+                }
+                scheduleRetryJob(scoped, ctrl, backoffDelay(updated.consecutiveErrors))
+                break
+            }
             val pauseReason = report["pauseReason"] as? String
             val done = report["done"] == true
+            val embedded = (report["embedded"] as? Number)?.toInt() ?: 0
             val coverage = normalizeCoverage(report["coverage"])
             ctrl.mutate { state ->
                 if (ctrl.generation != generationBefore) return@mutate
                 if (coverage.isNotEmpty()) updateCoverage(state, coverage, modelAvailable)
-                if (pauseReason != null) {
-                    state.failures.removeAll { it.code == "PAUSE" }
-                }
+                if (embedded > 0 || done) state.consecutiveErrors = 0
                 if (done && pauseReason == null) {
                     state.active = false
                     state.requestedSources = null
                     state.limitOverride = null
+                    state.manualRun = false
                 }
             }
+            if (embedded > 0 || done) cancelRetryJob(scoped)
             if (pauseReason != null) break
             if (done) break
+            if (embedded == 0) {
+                noProgressSteps++
+                if (noProgressSteps >= 2) {
+                    val updated = ctrl.mutate { state ->
+                        state.consecutiveErrors = (state.consecutiveErrors + 1).coerceAtMost(20)
+                    }
+                    scheduleRetryJob(scoped, ctrl, backoffDelay(updated.consecutiveErrors))
+                    break
+                }
+            } else {
+                noProgressSteps = 0
+            }
         }
     } finally {
         val activeSession = session
@@ -771,6 +868,7 @@ private fun driveWorker(scoped: ScopedContext, ctrl: RootController) {
             runCatching { activeSession.close() }
         }
     }
+    return needContinue
 }
 
 private fun applySessionControls(session: IndexSession, state: IndexState) {
@@ -780,27 +878,6 @@ private fun applySessionControls(session: IndexSession, state: IndexState) {
             (requested == null || source in requested)
         runCatching { session.setSourceEnabled(source, enabled) }
     }
-}
-
-private fun sessionFailureReport(error: Throwable, sources: List<String>): Map<String, Any?> {
-    val message = (error.message ?: error.javaClass.simpleName).take(200).ifBlank { "索引步骤失败" }
-    val cov = linkedMapOf<String, Any?>()
-    for (source in sources) {
-        cov[source] = linkedMapOf<String, Any?>(
-            "status" to "error",
-            "complete" to false,
-            "done" to false,
-            "failures" to 1,
-            "error" to linkedMapOf("code" to "ERROR", "message" to message),
-        )
-    }
-    return linkedMapOf(
-        "pauseReason" to null,
-        "done" to true,
-        "embedded" to 0,
-        "nextCursor" to null,
-        "coverage" to cov,
-    )
 }
 
 private fun normalizeCoverage(raw: Any?): Map<String, Map<String, Any?>> {
@@ -1036,7 +1113,6 @@ private fun buildStatus(scoped: ScopedContext, ctrl: RootController): Map<String
     val permissions = readPermissionStates(scoped)
     val modelAvailable = isEmbeddingModelAvailable(scoped)
     val conditions = readDeviceConditions(scoped)
-    val locked = isLockedOrScreenOff(scoped)
     val foreground = foregroundDepth.get() > 0
     val sources = effectiveSources(state)
     val hasEnabled = sources.isNotEmpty() || state.enabledSources.isNotEmpty()
@@ -1045,8 +1121,7 @@ private fun buildStatus(scoped: ScopedContext, ctrl: RootController): Map<String
         !state.paused &&
         isWorkerRunning(rootKey(scoped)) &&
         modelAvailable &&
-        conditionsAllowWork(conditions) &&
-        !locked &&
+        conditionsAllowWork(state, conditions) &&
         !foreground
     val allDenied = state.active && !state.paused && sources.isNotEmpty() && sources.all { source ->
         val permissionId = SOURCE_PERMISSION[source]
@@ -1120,6 +1195,15 @@ private fun buildStatus(scoped: ScopedContext, ctrl: RootController): Map<String
         "total" to totalCount,
         "progress" to progress.coerceIn(0.0, 1.0),
         "failedCount" to totalFailed,
+        "chargingOnly" to state.chargingOnly,
+        "charging_only" to state.chargingOnly,
+        "lowBatteryPause" to state.lowBatteryPause,
+        "low_battery_pause" to state.lowBatteryPause,
+        "thermalPause" to state.thermalPause,
+        "thermal_pause" to state.thermalPause,
+        "autoSync" to state.autoIncremental,
+        "auto_sync" to state.autoIncremental,
+        "auto_incremental" to state.autoIncremental,
         "sources" to sourceRows,
     )
 }
@@ -1142,134 +1226,155 @@ private fun ensureObserver(scoped: ScopedContext) {
     val key = rootKey(scoped)
     synchronized(observers) {
         if (observers.containsKey(key)) return
-    }
-    val handler = Handler(Looper.getMainLooper())
-    val observer = object : ContentObserver(handler) {
-        override fun onChange(selfChange: Boolean) = onChange(selfChange, null)
+        val handler = Handler(Looper.getMainLooper())
+        val observer = object : ContentObserver(handler) {
+            override fun onChange(selfChange: Boolean) = onChange(selfChange, null)
 
-        override fun onChange(selfChange: Boolean, uri: Uri?) {
-            val files = scoped.filesRoot
-            if (!files.exists()) {
-                runCatching { scoped.contentResolver.unregisterContentObserver(this) }
-                synchronized(observers) { observers.remove(key) }
-                return
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                val files = scoped.filesRoot
+                if (!files.exists()) {
+                    runCatching { scoped.contentResolver.unregisterContentObserver(this) }
+                    synchronized(observers) { observers.remove(key) }
+                    return
+                }
+                val ctrl = controller(scoped)
+                val state = ctrl.read()
+                if (state.paused) return
+                if (!state.autoIncremental && !state.active) return
+                if (state.autoIncremental) {
+                    ctrl.mutate { current ->
+                        if (!current.paused) {
+                            if (!current.active) current.manualRun = false
+                            current.active = true
+                        }
+                    }
+                }
+                ctrl.markDiscoveryDirty(ALL_SOURCES)
+                schedulePeriodic(scoped, ctrl)
+                scheduleRunJob(scoped, ctrl)
             }
-            val ctrl = controller(scoped)
-            val state = ctrl.read()
-            if (state.paused) return
-            if (!state.autoIncremental && !state.active) return
-            if (state.autoIncremental) {
-                ctrl.mutate { it.active = true }
+        }
+        val uris = listOf(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            ContactsContract.Contacts.CONTENT_URI,
+            CalendarContract.Events.CONTENT_URI,
+        )
+        try {
+            for (uri in uris) {
+                scoped.contentResolver.registerContentObserver(uri, true, observer)
             }
-            ctrl.markDiscoveryDirty(ALL_SOURCES)
-            schedulePeriodic(scoped)
-            scheduleCompensation(scoped, ctrl)
-            triggerWork(scoped)
+            observers[key] = observer
+        } catch (_: Throwable) {
+            runCatching { scoped.contentResolver.unregisterContentObserver(observer) }
         }
-    }
-    val uris = listOf(
-        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-        MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-        ContactsContract.Contacts.CONTENT_URI,
-        CalendarContract.Events.CONTENT_URI,
-    )
-    try {
-        for (uri in uris) {
-            scoped.contentResolver.registerContentObserver(uri, true, observer)
-        }
-        synchronized(observers) { observers[key] = observer }
-    } catch (_: Throwable) {
-        runCatching { scoped.contentResolver.unregisterContentObserver(observer) }
     }
 }
 
-internal fun schedulePeriodic(scoped: ScopedContext) {
+private fun applyJobConstraints(builder: JobInfo.Builder, state: IndexState, manual: Boolean) {
+    if (!manual && state.chargingOnly) builder.setRequiresCharging(true)
+    if (state.lowBatteryPause) builder.setRequiresBatteryNotLow(true)
+}
+
+private fun schedulePeriodic(scoped: ScopedContext, ctrl: RootController) {
+    if (!scoped.filesRoot.exists()) return
+    val state = ctrl.read()
+    if (state.paused) return
     runCatching {
         val scheduler = scoped.getSystemService(JobScheduler::class.java) ?: return
         val component = ComponentName(scoped, IndexJobsJobService::class.java)
         val builder = JobInfo.Builder(JOB_ID_PERIODIC, component)
             .setPeriodic(15 * 60 * 1000L)
             .setPersisted(true)
-            .setRequiresCharging(true)
-            .setRequiresBatteryNotLow(true)
+        applyJobConstraints(builder, state, manual = false)
         builder.setExtras(scopedExtras(scoped))
         scheduler.schedule(builder.build())
     }
 }
 
-private fun scheduleImmediateJob(scoped: ScopedContext) {
+private fun scheduleRunJob(
+    scoped: ScopedContext,
+    ctrl: RootController,
+    forceManual: Boolean? = null,
+    latencyMs: Long = 0L,
+) {
+    if (!scoped.filesRoot.exists()) return
+    val state = ctrl.read()
+    if (state.paused) return
+    val manual = forceManual ?: state.manualRun
     runCatching {
         val scheduler = scoped.getSystemService(JobScheduler::class.java) ?: return
         val component = ComponentName(scoped, IndexJobsJobService::class.java)
-        val builder = JobInfo.Builder(JOB_ID_IMMEDIATE, component)
-            .setMinimumLatency(0L)
+        val jobId = if (manual) JOB_ID_MANUAL else JOB_ID_AUTO
+        val builder = JobInfo.Builder(jobId, component)
+            .setMinimumLatency(latencyMs.coerceAtLeast(0L))
             .setPersisted(true)
+            .setBackoffCriteria(15_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+        applyJobConstraints(builder, state, manual)
         builder.setExtras(scopedExtras(scoped))
         scheduler.schedule(builder.build())
+        scheduler.cancel(if (manual) JOB_ID_AUTO else JOB_ID_MANUAL)
+    }
+}
+
+private fun scheduleRetryJob(scoped: ScopedContext, ctrl: RootController, delayMs: Long) {
+    scheduleContinueJob(scoped, ctrl, ctrl.read().manualRun, delayMs.coerceAtLeast(15_000L))
+}
+
+private fun scheduleContinueJob(
+    scoped: ScopedContext,
+    ctrl: RootController,
+    manual: Boolean,
+    delayMs: Long,
+) {
+    if (!scoped.filesRoot.exists()) return
+    val state = ctrl.read()
+    if (state.paused) return
+    runCatching {
+        val scheduler = scoped.getSystemService(JobScheduler::class.java) ?: return
+        val component = ComponentName(scoped, IndexJobsJobService::class.java)
+        val builder = JobInfo.Builder(JOB_ID_CONTINUE, component)
+            .setMinimumLatency(delayMs.coerceAtLeast(0L))
+            .setPersisted(true)
+            .setBackoffCriteria(15_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+        applyJobConstraints(builder, state, manual)
+        builder.setExtras(scopedExtras(scoped))
+        scheduler.schedule(builder.build())
+    }
+}
+
+private fun cancelRetryJob(scoped: ScopedContext) {
+    runCatching {
+        val scheduler = scoped.getSystemService(JobScheduler::class.java) ?: return
+        scheduler.cancel(JOB_ID_CONTINUE)
+        scheduler.cancel(JOB_ID_RETRY)
     }
 }
 
 private fun cancelJobs(scoped: ScopedContext) {
     runCatching {
         val scheduler = scoped.getSystemService(JobScheduler::class.java) ?: return
-        scheduler.cancel(JOB_ID_IMMEDIATE)
+        scheduler.cancel(JOB_ID_AUTO)
+        scheduler.cancel(JOB_ID_MANUAL)
+        scheduler.cancel(JOB_ID_RETRY)
+        scheduler.cancel(JOB_ID_CONTINUE)
         scheduler.cancel(JOB_ID_PERIODIC)
     }
 }
 
-private fun scheduleCompensation(scoped: ScopedContext, ctrl: RootController) {
-    val key = rootKey(scoped)
-    synchronized(compensationLock) {
-        val existing = compensationFutures[key]
-        if (existing != null && !existing.isDone) return
-        if (!scoped.filesRoot.exists()) return
-        val future = compensationExecutor.scheduleWithFixedDelay(
-            {
-                try {
-                    if (!scoped.filesRoot.exists()) {
-                        cancelCompensation(key)
-                        return@scheduleWithFixedDelay
-                    }
-                    val state = ctrl.read()
-                    if (state.paused) return@scheduleWithFixedDelay
-                    if (!state.autoIncremental && !state.active) return@scheduleWithFixedDelay
-                    if (isWorkerRunning(key)) return@scheduleWithFixedDelay
-                    if (state.autoIncremental) {
-                        ctrl.mutate { if (!it.paused && it.autoIncremental) it.active = true }
-                    }
-                    ctrl.markDiscoveryDirty(ALL_SOURCES)
-                    ensureWorker(scoped)
-                } catch (_: Throwable) {
-                    // 补偿失败不影响后续定时检查。
-                }
-            },
-            COMPENSATION_INTERVAL_MS,
-            COMPENSATION_INTERVAL_MS,
-            TimeUnit.MILLISECONDS,
-        )
-        compensationFutures[key] = future
-    }
-}
-
-private fun cancelCompensation(key: String) {
-    synchronized(compensationLock) {
-        compensationFutures.remove(key)?.cancel(false)
-    }
-}
-
-private fun triggerWork(scoped: ScopedContext) {
+private fun startUserWork(scoped: ScopedContext, ctrl: RootController) {
     if (!scoped.filesRoot.exists()) return
-    val startedService = try {
+    val started = try {
         IndexJobsService.start(scoped)
         true
     } catch (_: Throwable) {
         false
     }
-    if (!startedService) {
+    if (!started) {
         ensureWorker(scoped)
+        scheduleRunJob(scoped, ctrl, forceManual = true)
     }
-    scheduleImmediateJob(scoped)
 }
 
 private fun validateResource(
@@ -1304,6 +1409,7 @@ object IndexJobs {
     /**
      * 来源数据可能变化时调用（ContentObserver / 通知监听 / 模型变化等）。
      * 用户暂停时保持暂停；否则按自动增量或未完成同步恢复后台工作。
+     * 后台路径只调度 JobScheduler，不重复拉起前台服务。
      */
     fun changed(context: Context) {
         val scoped = wrapContext(context)
@@ -1314,32 +1420,32 @@ object IndexJobs {
         if (state.paused) return
         if (!state.autoIncremental && !state.active) return
         if (state.autoIncremental) {
-            ctrl.mutate { if (!it.paused) it.active = true }
+            ctrl.mutate { current ->
+                if (!current.paused) {
+                    if (!current.active) current.manualRun = false
+                    current.active = true
+                }
+            }
         }
         ctrl.markDiscoveryDirty(ALL_SOURCES)
-        schedulePeriodic(scoped)
-        scheduleCompensation(scoped, ctrl)
-        triggerWork(scoped)
+        schedulePeriodic(scoped, ctrl)
+        scheduleRunJob(scoped, ctrl)
     }
 
     fun initialize(context: Context) {
         val scoped = wrapContext(context)
         val ctrl = controller(scoped)
         ensureObserver(scoped)
-        schedulePeriodic(scoped)
+        schedulePeriodic(scoped, ctrl)
         val state = ctrl.read()
-        if (state.active || state.autoIncremental) {
-            scheduleCompensation(scoped, ctrl)
-        }
         if (state.active && !state.paused) {
-            triggerWork(scoped)
+            scheduleRunJob(scoped, ctrl, forceManual = state.manualRun)
         }
     }
 
     fun call(context: Context, method: String, args: Map<String, Any?>): Map<String, Any?> {
         val scoped = wrapContext(context)
         val ctrl = controller(scoped)
-        ensureObserver(scoped)
         validateResource(scoped, ctrl, args)
         return when (method) {
             "index.status" -> buildStatus(scoped, ctrl)
@@ -1350,13 +1456,25 @@ object IndexJobs {
                     put("items", status["sources"])
                 }
             }
-            "index.sync" -> sync(scoped, ctrl, args)
+            "index.sync" -> {
+                ensureObserver(scoped)
+                sync(scoped, ctrl, args)
+            }
             "index.pause" -> pause(scoped, ctrl)
-            "index.resume" -> resume(scoped, ctrl)
-            "index.configure" -> configure(scoped, ctrl, args)
+            "index.resume" -> {
+                ensureObserver(scoped)
+                resume(scoped, ctrl)
+            }
+            "index.configure" -> {
+                ensureObserver(scoped)
+                configure(scoped, ctrl, args)
+            }
             "index.failures" -> failuresMap(ctrl.read())
             "index.clear" -> clear(scoped, ctrl)
-            "index.rebuild" -> rebuild(scoped, ctrl, args)
+            "index.rebuild" -> {
+                ensureObserver(scoped)
+                rebuild(scoped, ctrl, args)
+            }
             else -> throw IllegalArgumentException("不支持的索引方法：$method")
         }
     }
@@ -1374,21 +1492,78 @@ object IndexJobs {
             if (remaining <= 0) {
                 foregroundDepth.set(0)
                 setSessionsForeground(false)
+                resumeActiveRoots()
             }
         }
     }
 
-    internal fun onPeriodic(scoped: ScopedContext) {
+    internal fun onJobStart(scoped: ScopedContext) {
+        if (!scoped.filesRoot.exists()) return
+        val key = rootKey(scoped)
+        synchronized(workerLock) {
+            if (workerRunning[key] == true) return
+            workerRunning[key] = true
+        }
+        try {
+            val ctrl = controller(scoped)
+            ctrl.stopRequested = false
+            val initial = ctrl.read()
+            if (initial.paused) return
+            if (!initial.autoIncremental && !initial.active) return
+            if (initial.autoIncremental && !initial.active) {
+                ctrl.mutate { state ->
+                    if (!state.paused) {
+                        state.active = true
+                        state.manualRun = false
+                    }
+                }
+                ctrl.markDiscoveryDirty(ALL_SOURCES)
+            }
+            val more = withWakeLock(scoped) {
+                driveWorker(scoped, ctrl, SystemClock.elapsedRealtime() + EXECUTION_BUDGET_MS)
+            }
+            if (more) {
+                val state = ctrl.read()
+                if (state.active && !state.paused) {
+                    scheduleContinueJob(scoped, ctrl, state.manualRun, 0L)
+                }
+            }
+        } finally {
+            synchronized(workerLock) { workerRunning.remove(key) }
+        }
+    }
+
+    internal fun onJobStopped(scoped: ScopedContext) {
+        if (!scoped.filesRoot.exists()) return
+        controller(scoped).stopRequested = true
+    }
+
+    internal fun onServiceTimeout(scoped: ScopedContext) {
         if (!scoped.filesRoot.exists()) return
         val ctrl = controller(scoped)
+        ctrl.stopRequested = true
         val state = ctrl.read()
-        if (state.paused) return
-        if (!state.autoIncremental && !state.active) return
-        if (state.autoIncremental) {
-            ctrl.mutate { if (!it.paused && it.autoIncremental) it.active = true }
+        if (state.active && !state.paused) {
+            scheduleRunJob(scoped, ctrl, forceManual = state.manualRun)
         }
-        ctrl.markDiscoveryDirty(ALL_SOURCES)
-        driveOnCurrentThread(scoped)
+    }
+
+    internal fun notificationText(scoped: ScopedContext): String {
+        if (!scoped.filesRoot.exists()) return "离线索引"
+        val state = controller(scoped).read()
+        if (state.paused) return "离线索引已暂停"
+        if (!state.active) return "离线索引空闲"
+        var total = 0L
+        var indexed = 0L
+        for (source in ALL_SOURCES) {
+            val sourceIndexed = maxOf(state.indexed[source] ?: 0L, state.coverage[source]?.indexed ?: 0L)
+            val sourceTotal = maxOf(state.totals[source] ?: 0L, sourceIndexed)
+            total += sourceTotal
+            indexed += sourceIndexed.coerceAtMost(sourceTotal)
+        }
+        if (total <= 0L) return "离线索引准备中"
+        val percent = (indexed * 100.0 / total.toDouble()).toInt().coerceIn(0, 100)
+        return "离线索引 $percent% · $indexed/$total"
     }
 
     internal fun onSystemWake(context: Context) {
@@ -1397,9 +1572,19 @@ object IndexJobs {
         val ctrl = controller(scoped)
         val state = ctrl.read()
         if (state.paused || !state.active) return
-        ctrl.markDiscoveryDirty(ALL_SOURCES)
-        scheduleCompensation(scoped, ctrl)
-        triggerWork(scoped)
+        scheduleRunJob(scoped, ctrl, forceManual = state.manualRun)
+    }
+
+    private fun resumeActiveRoots() {
+        val entries = synchronized(controllersLock) { controllers.values.toList() }
+        for (ctrl in entries) {
+            val scoped = ctrl.scoped ?: continue
+            if (!scoped.filesRoot.exists()) continue
+            val state = ctrl.read()
+            if (state.active && !state.paused) {
+                scheduleRunJob(scoped, ctrl, forceManual = state.manualRun)
+            }
+        }
     }
 
     private fun sync(
@@ -1409,32 +1594,34 @@ object IndexJobs {
     ): Map<String, Any?> {
         val sources = args["sources"]?.let { parseSourceList(it, "sources") }
         val limit = args["limit"]?.let { parsePositiveInt(it, "limit", 200) }
-        ctrl.mutate { state ->
-            state.active = true
-            state.requestedSources = sources
-            state.limitOverride = limit
+        val state = ctrl.mutate { current ->
+            current.active = true
+            current.requestedSources = sources
+            current.limitOverride = limit
+            current.manualRun = true
+            current.consecutiveErrors = 0
         }
         ctrl.markDiscoveryDirty(sources ?: ALL_SOURCES)
-        schedulePeriodic(scoped)
-        scheduleCompensation(scoped, ctrl)
-        val state = ctrl.read()
-        if (!state.paused) triggerWork(scoped)
+        schedulePeriodic(scoped, ctrl)
+        cancelRetryJob(scoped)
+        if (!state.paused) startUserWork(scoped, ctrl)
         return buildStatus(scoped, ctrl)
     }
 
     private fun pause(scoped: ScopedContext, ctrl: RootController): Map<String, Any?> {
-        ctrl.mutate { it.paused = true }
-        cancelCompensation(rootKey(scoped))
-        // 等当前分片步骤结束，确保 pause 返回后不再产生新的向量提交。
-        synchronized(ctrl.operationLock) { }
+        ctrl.mutate { state -> state.paused = true }
+        ctrl.stopRequested = true
+        cancelJobs(scoped)
+        signalSessionsForegroundAsync(true)
         return buildStatus(scoped, ctrl)
     }
 
     private fun resume(scoped: ScopedContext, ctrl: RootController): Map<String, Any?> {
-        val state = ctrl.mutate { it.paused = false }
-        schedulePeriodic(scoped)
-        scheduleCompensation(scoped, ctrl)
-        if (state.active) triggerWork(scoped)
+        val state = ctrl.mutate { current -> current.paused = false }
+        ctrl.stopRequested = false
+        signalSessionsForegroundAsync(foregroundDepth.get() > 0)
+        schedulePeriodic(scoped, ctrl)
+        if (state.active) scheduleRunJob(scoped, ctrl, forceManual = state.manualRun)
         return buildStatus(scoped, ctrl)
     }
 
@@ -1443,23 +1630,23 @@ object IndexJobs {
         ctrl: RootController,
         args: Map<String, Any?>,
     ): Map<String, Any?> {
-        val enabledRaw = when {
-            args.containsKey("enabled_sources") -> args["enabled_sources"]
-            args.containsKey("enabledSources") -> args["enabledSources"]
-            else -> null
+        fun raw(vararg keys: String): Any? {
+            for (key in keys) {
+                if (args.containsKey(key)) return args[key]
+            }
+            return null
         }
-        val autoRaw = when {
-            args.containsKey("auto_incremental") -> args["auto_incremental"]
-            args.containsKey("autoIncremental") -> args["autoIncremental"]
-            else -> null
-        }
-        val batchRaw = when {
-            args.containsKey("batch_size") -> args["batch_size"]
-            args.containsKey("batchSize") -> args["batchSize"]
-            else -> null
-        }
+        val enabledRaw = raw("enabled_sources", "enabledSources")
+        val autoRaw = raw("auto_incremental", "autoIncremental", "autoSync", "auto_sync")
+        val chargingRaw = raw("charging_only", "chargingOnly")
+        val lowBatteryRaw = raw("low_battery_pause", "lowBatteryPause")
+        val thermalRaw = raw("thermal_pause", "thermalPause")
+        val batchRaw = raw("batch_size", "batchSize")
         val enabled = enabledRaw?.let { parseSourceList(it, "enabled_sources") }
-        val auto = autoRaw?.let { parseBoolean(it, "auto_incremental") }
+        val auto = autoRaw?.let { parseBoolean(it, "auto_sync") }
+        val chargingOnly = chargingRaw?.let { parseBoolean(it, "charging_only") }
+        val lowBatteryPause = lowBatteryRaw?.let { parseBoolean(it, "low_battery_pause") }
+        val thermalPause = thermalRaw?.let { parseBoolean(it, "thermal_pause") }
         val batch = if (batchRaw == null) null else parsePositiveInt(batchRaw, "batch_size", 200)
         ctrl.mutate { state ->
             if (enabled != null) {
@@ -1467,13 +1654,17 @@ object IndexJobs {
                 state.enabledSources.addAll(enabled)
             }
             if (auto != null) state.autoIncremental = auto
+            if (chargingOnly != null) state.chargingOnly = chargingOnly
+            if (lowBatteryPause != null) state.lowBatteryPause = lowBatteryPause
+            if (thermalPause != null) state.thermalPause = thermalPause
             if (batch != null) state.batchSize = batch
         }
-        ctrl.markDiscoveryDirty(enabled ?: ALL_SOURCES)
-        schedulePeriodic(scoped)
+        if (enabled != null) ctrl.markDiscoveryDirty(enabled)
+        schedulePeriodic(scoped, ctrl)
         val state = ctrl.read()
-        if (state.autoIncremental || state.active) scheduleCompensation(scoped, ctrl)
-        if (state.active && !state.paused) triggerWork(scoped)
+        if (state.active && !state.paused) {
+            scheduleRunJob(scoped, ctrl, forceManual = state.manualRun)
+        }
         return buildStatus(scoped, ctrl)
     }
 
@@ -1488,6 +1679,8 @@ object IndexJobs {
         ctrl.mutate { state ->
             state.paused = false
             state.active = true
+            state.manualRun = true
+            state.consecutiveErrors = 0
             state.requestedSources = requested?.takeIf { it.isNotEmpty() }
             state.limitOverride = null
             for (source in selected) {
@@ -1498,10 +1691,10 @@ object IndexJobs {
                 state.failures.removeAll { it.source == source }
             }
         }
+        ctrl.stopRequested = false
         ctrl.markDiscoveryDirty(selected)
-        cancelCompensation(rootKey(scoped))
-        schedulePeriodic(scoped)
-        scheduleCompensation(scoped, ctrl)
+        cancelJobs(scoped)
+        schedulePeriodic(scoped, ctrl)
         synchronized(ctrl.operationLock) {
             val session = indexSession(scoped)
             try {
@@ -1515,15 +1708,18 @@ object IndexJobs {
                 runCatching { session.close() }
             }
         }
-        triggerWork(scoped)
+        scheduleRunJob(scoped, ctrl, forceManual = true)
         return buildStatus(scoped, ctrl)
     }
 
     private fun clear(scoped: ScopedContext, ctrl: RootController): Map<String, Any?> {
         ctrl.generation++
+        ctrl.stopRequested = true
         ctrl.mutate { state ->
             state.paused = false
             state.active = false
+            state.manualRun = false
+            state.consecutiveErrors = 0
             state.requestedSources = null
             state.limitOverride = null
             state.totals.clear()
@@ -1533,7 +1729,6 @@ object IndexJobs {
             state.failures.clear()
         }
         ctrl.clearDiscovery()
-        cancelCompensation(rootKey(scoped))
         cancelJobs(scoped)
         synchronized(ctrl.operationLock) {
             val session = indexSession(scoped)
