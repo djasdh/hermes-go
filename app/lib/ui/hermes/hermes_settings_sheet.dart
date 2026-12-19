@@ -8,6 +8,7 @@ import '../../runtime/hermes_chat_controller.dart';
 import '../../state/interface_settings_state.dart';
 import '../../runtime/hermes_runtime_api.dart';
 import '../common/selective_builder.dart';
+import '../offline/offline_settings_panel.dart';
 import 'hermes_connection_sheet.dart';
 import 'hermes_model_sheet.dart';
 import 'hermes_runtime_page.dart';
@@ -44,8 +45,8 @@ class _SettingsSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return DefaultTabController(
-      length: 5,
-      initialIndex: initialTab.clamp(0, 4),
+      length: 6,
+      initialIndex: initialTab.clamp(0, 5),
       child: Column(
         children: [
           Padding(
@@ -64,12 +65,14 @@ class _SettingsSheet extends StatelessWidget {
           TabBar(
             isScrollable: true,
             tabAlignment: TabAlignment.start,
+            labelPadding: const EdgeInsets.symmetric(horizontal: 8),
             tabs: const [
               Tab(icon: Icon(Icons.link, size: 20), text: '连接'),
               Tab(icon: Icon(Icons.memory, size: 20), text: '模型'),
               Tab(icon: Icon(Icons.shield_outlined, size: 20), text: '授权'),
               Tab(icon: Icon(Icons.widgets_outlined, size: 20), text: '运行时'),
               Tab(icon: Icon(Icons.dashboard_customize_outlined, size: 20), text: '界面'),
+              Tab(icon: Icon(Icons.cloud_off_outlined, size: 20), text: '离线'),
             ],
           ),
           Expanded(
@@ -80,6 +83,7 @@ class _SettingsSheet extends StatelessWidget {
                 _ApprovalPanel(controller: controller),
                 _RuntimePanelHost(controller: controller),
                 const _InterfacePanel(),
+                const OfflineSettingsPanel(),
               ],
             ),
           ),
