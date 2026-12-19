@@ -21,6 +21,7 @@ import io.flutter.plugin.common.MethodChannel
 import io.github.djasdh.hermes_go.assistant.HermesAssistantBridge
 import io.github.djasdh.hermes_go.feel.FeelPlugin
 import io.github.djasdh.hermes_go.hermes.HermesNotifications
+import io.github.djasdh.hermes_go.offline.OfflineManagement
 import io.github.djasdh.hermes_go.runtime.HermesRuntimeController
 import io.github.djasdh.hermes_go.performance.PerformancePlugin
 import io.github.djasdh.hermes_go.phone.PhoneControl
@@ -38,6 +39,7 @@ class MainActivity : FlutterActivity() {
     private val assistantBridge = HermesAssistantBridge()
     private var visible = false
     private var chatImagePicker: ChatImagePicker? = null
+    private var offlineManagement: OfflineManagement? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         if (savedInstanceState == null && intent.action == Intent.ACTION_ASSIST) {
@@ -90,6 +92,7 @@ class MainActivity : FlutterActivity() {
         visible = false
         super.onStop()
         PhoneControl.peek()?.onAppVisibilityChanged(resumed = false)
+        offlineManagement?.onHostForegroundChanged(false)
     }
 
     override fun onResume() {
@@ -98,6 +101,7 @@ class MainActivity : FlutterActivity() {
         BackgroundControl.get(applicationContext).restoreKeptChannel()
         PhoneControl.peek()?.onAppVisibilityChanged(resumed = true)
         inForeground = true
+        offlineManagement?.onHostForegroundChanged(true)
         applyRefreshRate()
     }
 
@@ -188,6 +192,10 @@ class MainActivity : FlutterActivity() {
         flutterEngine.plugins.add(FeelPlugin())
         flutterEngine.plugins.add(HermesRuntimePlugin())
         chatImagePicker = ChatImagePicker(this)
+        offlineManagement = OfflineManagement(this).also { manager ->
+            manager.initialize()
+            manager.attach(flutterEngine.dartExecutor.binaryMessenger)
+        }
         appChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hermes/app")
         appChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
@@ -280,10 +288,27 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        offlineManagement?.onActivityResult(requestCode, resultCode, data)
         chatImagePicker?.onActivityResult(requestCode, resultCode, data)
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        offlineManagement?.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        offlineManagement?.onTrimMemory(level)
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        offlineManagement?.dispose()
+        offlineManagement = null
         appChannel?.setMethodCallHandler(null)
         appChannel = null
         assistantChannel?.setMethodCallHandler(null)
