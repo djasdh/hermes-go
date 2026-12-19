@@ -121,10 +121,7 @@ internal class MascotOverlay(
 
     private var dock: Dock = readDock()
     private var destroyed = false
-    private var autoVisible = false
-    private var manualVisible = false
-    /** 工具或用户明确隐藏后，直到下一次进入操控或重新召唤前不再自动弹出。 */
-    private var hiddenByTool = false
+    private val visibility = MascotVisibilityState()
     private var mood: MascotMood? = null
     private var passThrough = false
     private var captureHidden = false
@@ -177,9 +174,8 @@ internal class MascotOverlay(
 
     fun setAutoVisible(on: Boolean) {
         if (destroyed) return
-        val was = autoVisible
-        if (on && !was) hiddenByTool = false
-        autoVisible = on
+        val was = visibility.autoVisible
+        visibility.setAutoVisible(on)
         if (!avatarVisible()) clearPanelContent()
         if (on && !was && activePrompt == null && feed.shown != null) refreshBubble()
         syncVisibility()
@@ -187,8 +183,7 @@ internal class MascotOverlay(
 
     fun show(mood: MascotMood?, text: String?): Boolean {
         if (destroyed) return false
-        manualVisible = true
-        hiddenByTool = false
+        visibility.showManual()
         if (mood != null) this.mood = mood
         if (text != null) {
             val cleaned = MascotText.clean(text)
@@ -209,8 +204,7 @@ internal class MascotOverlay(
             feed.clearShown()
             return false
         }
-        manualVisible = false
-        hiddenByTool = true
+        visibility.hideManual()
         feed.clearShown()
         clearPanelContent()
         syncVisibility()
@@ -224,8 +218,7 @@ internal class MascotOverlay(
     fun updateLive(text: String, kind: MascotNoticeKind, mood: MascotMood?): Boolean {
         if (destroyed) return false
         val cleaned = MascotText.clean(text) ?: return false
-        manualVisible = true
-        hiddenByTool = false
+        visibility.showManual()
         if (mood != null) this.mood = mood
         feed.update(cleaned, kind, clock())
         scheduleExpiry()
@@ -252,6 +245,7 @@ internal class MascotOverlay(
             finishPrompt(active, MascotPromptResponse.Cancelled("session-ended"))
         }
         feed.reset()
+        visibility.clearForSession()
         if (activePrompt == null) clearPanelContent()
         syncVisibility()
     }
@@ -326,8 +320,8 @@ internal class MascotOverlay(
         return MascotStatusSnapshot(
             visible = avatarVisible(),
             collapsed = !avatarVisible() || panelContent == null,
-            autoVisible = autoVisible,
-            manualVisible = manualVisible,
+            autoVisible = visibility.autoVisible,
+            manualVisible = visibility.manualVisible,
             bubbleVisible = activePrompt == null && panelContent is BubbleCardView && panelVisible(),
             noticeText = shown?.text,
             noticeKind = shown?.kind,
@@ -421,8 +415,7 @@ internal class MascotOverlay(
 
     // ---- panel / bubble -----------------------------------------------------------------------
 
-    private fun avatarVisible(): Boolean =
-        !destroyed && (manualVisible || (autoVisible && !hiddenByTool) || activePrompt != null)
+    private fun avatarVisible(): Boolean = visibility.avatarVisible(activePrompt != null)
 
     private fun panelVisible(): Boolean = panelAttached && panelRoot.visibility == View.VISIBLE
 

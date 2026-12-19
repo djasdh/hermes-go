@@ -274,8 +274,8 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
             } catch (_: PhoneTaskSessions.CapacityExceeded) {
                 return PhoneTaskSessions.CAPACITY_MESSAGE
             }
-            // 先提交 run 结束围栏，再撤回该会话的吉祥物气泡、授权/反问与工具反问等待。
-            PhoneRegistry.mascotHost?.clearSession(sessionId)
+            // 只结束该 run 的工具反问等待；会话气泡与最近结果保留，
+            // 授权/反问由 Hermes 会话状态结算/断线路径及时撤回。
             retireMascotAsks(sessionId, runId, "ended")
             if (task != null) {
                 cleanupIo.execute {

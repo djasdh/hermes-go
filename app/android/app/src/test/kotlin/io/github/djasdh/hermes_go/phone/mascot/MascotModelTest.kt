@@ -46,6 +46,35 @@ class MascotModelTest {
         assertFalse(auto(screen = true))
     }
 
+    @Test fun autoShownBallStaysAfterTaskEndUntilUserHidesAndBackgroundScreenNeverAutoShows() {
+        val v = MascotVisibilityState()
+        // 后台虚拟屏/无主屏操控：策略不自动出现，显式关闭也不会凭空显示。
+        assertFalse(MascotVisibilityPolicy.autoVisible(false, true, true, false, true))
+        v.setAutoVisible(false)
+        assertFalse(v.avatarVisible(promptActive = false))
+
+        // 手机操控主屏任务自动唤起：任务结束（悬浮条移除）后小球保留。
+        v.setAutoVisible(true)
+        assertTrue(v.avatarVisible(promptActive = false))
+        v.setAutoVisible(false)
+        assertTrue("任务结束后自动唤起的小球必须保留", v.avatarVisible(promptActive = false))
+
+        // 用户手动隐藏后保持隐藏，普通会话更新/重复关闭不能把它弹回来。
+        v.hideManual()
+        assertFalse(v.avatarVisible(promptActive = false))
+        v.setAutoVisible(false)
+        assertFalse(v.avatarVisible(promptActive = false))
+
+        // 只有下一次真正的主屏操控自动范围重新进入才再次出现。
+        v.setAutoVisible(true)
+        assertTrue(v.avatarVisible(promptActive = false))
+
+        // 真正会话移除会清掉保留的小球；授权/反问仍独立保持显示。
+        v.clearForSession()
+        assertFalse(v.avatarVisible(promptActive = false))
+        assertTrue(v.avatarVisible(promptActive = true))
+    }
+
     @Test fun blankTextNeverReplacesCurrentNoticeAndCollapseKeepsLast() {
         val feed = MascotFeedState()
         assertFalse(feed.update("  \u0000\n ", MascotNoticeKind.REPLY, now = 0))

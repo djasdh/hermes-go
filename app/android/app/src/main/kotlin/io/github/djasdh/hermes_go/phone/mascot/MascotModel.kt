@@ -55,6 +55,55 @@ internal object MascotVisibilityPolicy {
     ): Boolean = hasMainControl && hasStatus && !backgroundPreview && !backgroundTask && !backgroundScreenWindow
 }
 
+/**
+ * 小球可见性状态机。
+ *
+ * 主屏手机操控进入自动范围时自动唤起；任务结束只是离开自动范围，小球继续保留，
+ * 直到用户手动隐藏或真正会话移除。之后只有下一次主屏操控自动范围重新进入才再次自动出现；
+ * 后台虚拟屏从未进入自动范围，因此不会凭空唤起。授权/反问由宿主单独保持。
+ */
+internal class MascotVisibilityState {
+    var autoVisible = false
+        private set
+
+    var manualVisible = false
+        private set
+
+    var hiddenByTool = false
+        private set
+
+    /** 手机操控曾自动唤起过；与当前是否仍在自动范围分离，用于任务结束后保留小球。 */
+    private var autoLatched = false
+
+    fun setAutoVisible(on: Boolean) {
+        if (on && !autoVisible) {
+            hiddenByTool = false
+            autoLatched = true
+        }
+        autoVisible = on
+    }
+
+    fun showManual() {
+        manualVisible = true
+        hiddenByTool = false
+    }
+
+    fun hideManual() {
+        manualVisible = false
+        hiddenByTool = true
+    }
+
+    /** 真正会话移除/断线：清除保留的小球；授权/反问的显隐仍由宿主活动卡片决定。 */
+    fun clearForSession() {
+        manualVisible = false
+        autoLatched = false
+        hiddenByTool = true
+    }
+
+    fun avatarVisible(promptActive: Boolean): Boolean =
+        manualVisible || ((autoVisible || autoLatched) && !hiddenByTool) || promptActive
+}
+
 internal enum class MascotMood(val wire: String) {
     IDLE("idle"),
     WORKING("working"),
