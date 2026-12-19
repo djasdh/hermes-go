@@ -22,6 +22,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.sin
@@ -187,8 +188,18 @@ class OfflineAudioWavSearchDeviceTest : InstrumentationTestCase() {
         }
     }
 
+    /** Android MediaProvider 会把插入时的 audio/wav 规范化成 audio/x-wav 等标准 WAV MIME。 */
+    private fun isWavMime(mime: String?): Boolean =
+        mime?.trim()?.lowercase(Locale.ROOT) in setOf(
+            "audio/wav",
+            "audio/x-wav",
+            "audio/wave",
+            "audio/vnd.wave",
+        )
+
     private fun awaitAudioVisible(uri: Uri, displayName: String, timeoutMs: Long) {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        var lastSeen: String? = null
         while (true) {
             val visible = targetContext.contentResolver.query(
                 uri,
@@ -207,11 +218,16 @@ class OfflineAudioWavSearchDeviceTest : InstrumentationTestCase() {
                 val id = cursor.getLong(0)
                 val name = cursor.getString(1)
                 val mime = cursor.getString(2)
-                id > 0L && name == displayName && mime == "audio/wav"
+                val size = if (cursor.isNull(3)) null else cursor.getLong(3)
+                val duration = if (cursor.isNull(4)) null else cursor.getLong(4)
+                lastSeen = "id=$id,name=$name,mime=$mime,size=$size,duration=$duration"
+                id > 0L && name == displayName && isWavMime(mime)
             } ?: false
             if (visible) return
             if (SystemClock.elapsedRealtime() >= deadline) {
-                throw AssertionError("等待 MediaStore.Audio 行可见超时：$displayName uri=$uri")
+                throw AssertionError(
+                    "等待 MediaStore.Audio 行可见超时：$displayName uri=$uri lastSeen=$lastSeen",
+                )
             }
             Thread.sleep(200)
         }
@@ -522,7 +538,10 @@ class OfflineAudioWavSearchDeviceTest : InstrumentationTestCase() {
             assertEquals("回查录音 kind 不符", "audio", recording["kind"])
             assertEquals("回查录音 ref 不符", audioRef, recording["ref"])
             assertEquals("回查录音 display_name 不符", displayName, recording["display_name"])
-            assertEquals("回查录音 mime_type 不符", "audio/wav", recording["mime_type"])
+            assertTrue(
+                "回查录音 mime_type 应为等价的 WAV MIME，实际 ${recording["mime_type"]}",
+                isWavMime(recording["mime_type"] as? String),
+            )
             val recordingDuration = (recording["duration_ms"] as? Number)?.toLong()
             if (recordingDuration != null && recordingDuration > 0L) {
                 assertTrue(
