@@ -8,15 +8,12 @@
  * HTTP 建连、会话配置（`hermes_delegate` 工具与输入转录）、持久化和桌面接线不在这里处理。
  */
 
-import {
-  REALTIME_DELEGATE_DESCRIPTION,
-  REALTIME_DELEGATE_REQUEST_DESCRIPTION,
-  REALTIME_SESSION_INSTRUCTIONS,
-} from './live-openai.ts'
+import { livePolicy, type LivePolicy } from './live/policy.ts'
 
 type JsonObject = Record<string, unknown>
 
 export interface OpenAIRealtimeWireOptions {
+  policy?: LivePolicy
   dialect?: 'openai' | 'aliyun'
   voice?: string
 }
@@ -82,6 +79,7 @@ export class OpenAIRealtimeWire {
 
   private readonly dialect: 'openai' | 'aliyun'
   private readonly voice: string
+  private readonly policy: LivePolicy
 
   private history: unknown = []
   private started = false
@@ -118,6 +116,7 @@ export class OpenAIRealtimeWire {
     this.receive = receive
     this.dialect = options.dialect ?? 'openai'
     this.voice = options.voice ?? 'Tina'
+    this.policy = options.policy ?? livePolicy()
   }
 
   /** 建连前调用；只记录历史，等标准 `session.created` 时再写入会话。 */
@@ -279,25 +278,10 @@ export class OpenAIRealtimeWire {
       session: {
         modalities: ['text', 'audio'],
         voice: this.voice,
-        instructions: REALTIME_SESSION_INSTRUCTIONS,
+        instructions: this.policy.instructions,
         input_audio_transcription: { model: 'qwen3-asr-flash-realtime' },
         turn_detection: { type: 'server_vad' },
-        tools: [
-          {
-            type: 'function',
-            function: {
-              name: 'hermes_delegate',
-              description: REALTIME_DELEGATE_DESCRIPTION,
-              parameters: {
-                type: 'object',
-                properties: {
-                  request: { type: 'string', description: REALTIME_DELEGATE_REQUEST_DESCRIPTION }
-                },
-                required: ['request']
-              }
-            }
-          }
-        ]
+        tools: this.policy.tools.map(tool => ({ type: 'function', function: tool }))
       }
     }
   }

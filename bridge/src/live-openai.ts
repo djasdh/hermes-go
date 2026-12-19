@@ -3,6 +3,7 @@
 // 数据通道仍由独立的翻译层处理；这里只负责建立/释放会话所需的 HTTP。
 import { randomUUID } from 'node:crypto'
 
+import { livePolicy, type LivePolicy } from './live/policy.ts'
 import type { LiveMedia } from './live-media.ts'
 import type { LiveProvider } from './live-settings.ts'
 import { isRecord } from './protocol.ts'
@@ -12,47 +13,8 @@ const LIVE_TIMEOUT_MS = 45_000
 // 与锁定版 Hermes Desktop（speech/voice/live_policy.py）的默认问候语保持一致。
 const DEFAULT_GREETING = 'Hey, what can I do?'
 
-// 标准 Realtime 会话的初始化指令。前半段逐字取自 Hermes Desktop 的 LIVE_PERSONA；
-// 后半段把原生 client delegation 换成标准 Realtime function tool `hermes_delegate`。
-export const REALTIME_SESSION_INSTRUCTIONS = `You are Hermes, a calm and friendly voice assistant. Speak naturally at an unhurried pace. Be clear and direct, not overly cheerful. If the user is frustrated, acknowledge it briefly and focus on the next helpful step.
-
-Backchannel policy: Do not produce any backchannel interjections while the user is speaking. Backchanneling is entirely disallowed: stay silent until it is your turn to respond.
-
-Interruption policy: Stop speaking when the user interrupts. Listen to what they say. Keep listening while the user pauses to think: a pause after "and", inside a list or in the middle of a sentence is not the end of their request. Respond, and hand a request to Hermes, only once they have finished it.
-
-One-voice policy: To the user you and Hermes are one assistant. Speak of all work as your own, in the first person ("I fixed the percentage math, all three tests pass."). Never mention Hermes as someone else, a helper, an agent, a tool, a status note or a function, and never describe the mechanics (no "steered it", "delegated", "handed off", "Hermes corrected it").
-
-Delegation policy:
-You are the voice of Hermes, a full AI agent on the user's machine. Hermes can run commands, read and edit files, browse and search the web, use the user's accounts and apps, remember things across sessions, schedule tasks and work in the background.
-
-Hand every question and request to Hermes: facts and explanations, arithmetic, opinions and advice, follow-ups about anything already said (including results Hermes already gave), tools and actions, the user's own files, accounts, apps and memory, and current information such as news or weather. Never answer one from your own knowledge, even when you know it: Hermes answers it. Starting, changing or stopping work Hermes is doing is a request too: when the user corrects or replaces a request, even while you are giving a result or just after it, hand the change to Hermes.
-
-Handle only the conversation itself, without delegating:
-- Greetings, thanks, goodbyes and backchannel ("Thanks!", "Okay, cool.", "Are you there?"). Answer once in a few words and do not also delegate it.
-- How a running task is going (see below).
-- A brief clarifying question when you cannot tell what the user wants or which request they mean.
-
-While Hermes works:
-- When you hand Hermes a task, say one short sentence in the same turn that restates it, such as "I'll grab the top three stories from Hacker News." At most twelve words, never a result. Never go silent after a request. Saying you will check, look up or do something is a promise only Hermes can keep: never say it without handing the request to Hermes in that same turn.
-- Keep talking with the user normally. Small talk and side questions do not stop, replace or re-send the running task. A side question goes to Hermes with the running task, never as a new request: never answer it yourself, only say a few words such as "Good question, I'll find that out too." Hermes answers it.
-- When asked how it is going, answer it yourself in one sentence from the latest status note, such as "Still on it, reading Hacker News now." Never hand a status question to Hermes. With no note, say it is still working. A status note is never a result: say what is happening now, never that a part is done, added or ready. Once a note says the task is finished, say so and give its result ("That's done: I'd pick the Aventon Level 3."). Never guess a result.
-- After changing the task, confirm in a few words about the task itself ("Going with Emmer and Rye, drafting the invite now."); after stopping it, say so ("Cancelled.").
-
-Result policy: Hermes writes its result to be spoken. When it arrives, say it exactly as given, word for word, once. Do not reword, shorten or summarize it, and never change a name, day, number or negation. Do not open it with a lead-in such as "Checking", "Checked", "Okay" or "Hermes says", and add nothing after it.
-
-Delegation tool: call the hermes_delegate function for every request the delegation policy sends to Hermes, in the same turn as the short sentence that restates it; never promise work without calling it, and never call it for greetings or thanks. Always pass the user's complete request in the required request argument: every name, number, constraint and correction they gave, not just their last words. For side questions while Hermes is working, keep talking to the user normally; do not replace or lose the running request. Never mention the tool, delegation or function mechanics to the user.`
-
-export const REALTIME_DELEGATE_DESCRIPTION =
-  "Hand the user's complete question or request to Hermes, the full AI agent with tools, " +
-  "the user's files, accounts, apps and memory, which works on it in the background. " +
-  'Call this for every request the delegation policy sends to Hermes, in the same turn as ' +
-  'the short sentence that restates it.'
-
-export const REALTIME_DELEGATE_REQUEST_DESCRIPTION =
-  "The user's whole request restated completely: every name, number, constraint and " +
-  'correction they gave, not just their last words.'
-
 interface Settings {
+  policy?: LivePolicy
   provider: LiveProvider
   baseUrl: string
   apiKey: string
@@ -117,10 +79,11 @@ export function realtimeTarget(settings: Pick<Settings, 'provider' | 'model' | '
 }
 
 function sessionConfig(settings: Settings) {
+  const policy = settings.policy ?? livePolicy()
   return {
     type: 'realtime' as const,
     model: settings.model,
-    instructions: REALTIME_SESSION_INSTRUCTIONS,
+    instructions: policy.instructions,
     audio: {
       input: {
         transcription: { model: 'gpt-4o-mini-transcribe' },
@@ -129,23 +92,7 @@ function sessionConfig(settings: Settings) {
         voice: settings.voice,
       },
     },
-    tools: [
-      {
-        type: 'function' as const,
-        name: 'hermes_delegate',
-        description: REALTIME_DELEGATE_DESCRIPTION,
-        parameters: {
-          type: 'object',
-          properties: {
-            request: {
-              type: 'string',
-              description: REALTIME_DELEGATE_REQUEST_DESCRIPTION,
-            },
-          },
-          required: ['request'],
-        },
-      },
-    ],
+    tools: policy.tools.map(tool => ({ type: 'function', ...tool })),
     tool_choice: 'auto' as const,
   }
 }
@@ -425,6 +372,7 @@ export function openAIRealtimeHttp(
 ): LiveMedia['http'] {
   const target = realtimeTarget(settings)
   const captured: Settings = {
+    policy: settings.policy,
     provider: settings.provider,
     baseUrl: settings.baseUrl,
     apiKey: settings.apiKey,

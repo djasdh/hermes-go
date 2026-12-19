@@ -78,7 +78,13 @@ export class DesktopLive implements LiveMedia {
         },
         onSubmit: async (text, context) => {
           if (this.ended) return
-          await this.host.request('prompt.submit', { text, surface: 'voice-live', voice_context: context })
+          const result = await this.host.request('prompt.submit', { text, surface: 'voice-live', voice_context: context })
+          if (this.ended) return
+          if (!isRecord(result) || result.ok === false || !['started', 'queued'].includes(String(result.status))) {
+            throw new Error('后台代理未确认接收任务')
+          }
+          this.send(JSON.stringify({ type: 'session.instructions.append', content:
+            'Tell the user now in their language: 已经委派给后台代理处理了，完成后我会告诉你。 This confirms admission only, not completion.' }))
         },
         onAside: text => this.correct('session.steer', text.replace(/\s+/g, ' ').trim()),
         onSteer: text => this.correct('session.redirect', text),

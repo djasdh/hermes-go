@@ -148,6 +148,7 @@ test('Live OpenAI：历史、字幕、函数工具委托和结果朗读经标准
   assert.equal(submit.profile, 'work')
   assert.equal(submit.surface, 'voice-live')
   assert.equal(submit.text, '查询杭州天气')
+  await waitSent(frame => frame.item?.role === 'system' && frame.item.content[0].text.includes('已经委派给后台代理'), '后台代理确认接收后播报')
 
   // Hermes 回复经官方会话朗读链路转成一次 function_call_output 与 response.create。
   gateway.emitEvent({ ...stamp, seq: 1, type: 'message.start', payload: { turn_id: 'turn' } })

@@ -167,6 +167,8 @@ test('session 以 typed multipart POST /realtime/calls，支持端口与子路�
   assert.match(session.instructions, /You are Hermes/)
   assert.match(session.instructions, /Backchannel policy/)
   assert.match(session.instructions, /hermes_delegate/)
+  assert.match(session.instructions, /已经委派给后台代理/)
+  assert.doesNotMatch(session.instructions, /Hand every question|Never mention Hermes/)
   assert.equal(session.instructions.includes('HISTORY_SEED_SHOULD_NOT_LEAK'), false)
   assert.equal('input' in session, false)
   assert.equal('initial_items' in session, false)
