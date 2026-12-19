@@ -758,6 +758,7 @@ internal fun ensureWorker(scoped: ScopedContext) {
     synchronized(workerLock) {
         if (workerRunning[key] == true) {
             // 正在运行的 worker 会读取最新状态；唤醒标记保证它在收尾时不会漏掉新事件。
+            ctrl.stopRequested = false
             ctrl.pendingWake = true
             return
         }
@@ -1626,6 +1627,7 @@ object IndexJobs {
                     if (!current.active) current.manualRun = false
                     current.active = true
                     current.requestGeneration += 1
+                    ctrl.stopRequested = false
                 }
             }
         }
@@ -1711,6 +1713,7 @@ object IndexJobs {
         val key = rootKey(scoped)
         synchronized(workerLock) {
             if (workerRunning[key] == true) {
+                ctrl.stopRequested = false
                 ctrl.pendingWake = true
                 return
             }
@@ -1751,7 +1754,8 @@ object IndexJobs {
 
     internal fun onJobStopped(scoped: ScopedContext) {
         if (!scoped.filesRoot.exists()) return
-        controller(scoped).stopRequested = true
+        val ctrl = controller(scoped)
+        if (!ctrl.pendingWake) ctrl.stopRequested = true
     }
 
     internal fun onServiceTimeout(scoped: ScopedContext) {
@@ -1818,6 +1822,7 @@ object IndexJobs {
             current.consecutiveErrors = 0
             current.requestGeneration += 1
         }
+        ctrl.stopRequested = false
         ctrl.markDiscoveryDirty(sources ?: ALL_SOURCES)
         schedulePeriodic(scoped, ctrl)
         cancelRetryJob(scoped)
