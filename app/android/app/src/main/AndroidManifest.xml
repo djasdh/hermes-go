@@ -157,6 +157,11 @@
 
         <!-- 离线后台索引：用户操作启动前台服务；JobScheduler 负责重启/充电/周期补偿。 -->
         <service
+            android:name=".offline.management.ModelTransferService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
+        <service
             android:name=".offline.indexing.IndexJobsService"
             android:exported="false"
             android:foregroundServiceType="dataSync"
