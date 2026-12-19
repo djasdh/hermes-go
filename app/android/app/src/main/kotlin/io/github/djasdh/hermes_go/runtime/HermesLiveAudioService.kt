@@ -44,10 +44,15 @@ class HermesLiveAudioService : Service() {
         private var requestSeq = 0L
         private var pendingStart: PendingStart? = null
         @Volatile private var activeTarget: Target? = null
+        @Volatile private var serviceRunning = false
 
         private data class Target(val sessionId: String, val profile: String, val callId: String?)
 
-        private class PendingStart(val request: Long, private val callback: (Throwable?) -> Unit) {
+        private class PendingStart(
+            val request: Long,
+            val target: Target,
+            private val callback: (Throwable?) -> Unit,
+        ) {
             private val done = AtomicBoolean(false)
             fun finish(error: Throwable? = null) {
                 if (done.compareAndSet(false, true)) callback(error)
@@ -70,7 +75,8 @@ class HermesLiveAudioService : Service() {
                     return@Runnable
                 }
                 val request = ++requestSeq
-                val pending = PendingStart(request, callback)
+                val target = Target(sessionId.orEmpty(), profile.orEmpty(), callId?.takeIf { it.isNotBlank() })
+                val pending = PendingStart(request, target, callback)
                 pendingStart = pending
                 val intent = Intent(app, HermesLiveAudioService::class.java)
                     .setAction(ACTION_START)
@@ -107,12 +113,16 @@ class HermesLiveAudioService : Service() {
             val app = context.applicationContext ?: context
             val run = Runnable {
                 requestSeq++
+                val hadPending = pendingStart != null
                 pendingStart?.finish(CancellationException("Live 已停止"))
                 pendingStart = null
                 activeTarget = null
                 try {
-                    // stopService 直接回收已运行服务；若启动仍在途中，requestSeq 让旧 START 自动退出。
-                    app.stopService(Intent(app, HermesLiveAudioService::class.java))
+                    // 若服务尚未真正启动，让已发出的 START 到达后自行进前台再清理，
+                    // 避免 startForegroundService 尚未满足时被 stopService 直接结束导致系统异常。
+                    if (serviceRunning || !hadPending) {
+                        app.stopService(Intent(app, HermesLiveAudioService::class.java))
+                    }
                 } catch (error: Throwable) {
                     Log.w(TAG, "stop live audio service failed", error)
                 }
@@ -152,37 +162,56 @@ class HermesLiveAudioService : Service() {
             }
         }
         val request = intent?.getLongExtra(EXTRA_REQUEST, -1L) ?: -1L
+        val wasRunning = runningForeground
         val pending = pendingStart
-        if (request < 0 || pending == null || pending.request != request) {
-            // 已被 stop/新 start 取消：绝不重新拉起前台服务或占用麦克风。
-            if (!runningForeground) stopSelf()
-            return START_NOT_STICKY
+        val completing = when {
+            pending != null && pending.request == request -> pending
+            // stop 后马上又 start 时旧 START 可能先到：直接按最新待启动目标启动，随后到达的 START 保持前台。
+            pending != null -> pending
+            else -> null
+        }
+        val target = when {
+            completing != null -> completing.target
+            pending == null && !wasRunning -> activeTarget
+            else -> activeTarget
         }
         ensureChannel()
-        activeTarget = Target(
-            sessionId = intent?.getStringExtra(EXTRA_SESSION_ID).orEmpty(),
-            profile = intent?.getStringExtra(EXTRA_PROFILE).orEmpty(),
-            callId = intent?.getStringExtra(EXTRA_CALL_ID)?.takeIf { it.isNotBlank() },
-        )
+        if (target != null) activeTarget = target
+        // startForegroundService 发出的任何 START 都必须在本回调内满足 startForeground，否则系统会杀进程。
         if (!startForegroundCompat(buildNotification())) {
             activeTarget = null
-            pendingStart = null
-            pending.finish(IllegalStateException(getString(R.string.live_audio_start_failed)))
+            if (completing != null && pendingStart === completing) pendingStart = null
+            completing?.finish(IllegalStateException(getString(R.string.live_audio_start_failed)))
+            runningForeground = false
+            serviceRunning = false
             stopSelf()
             return START_NOT_STICKY
         }
         runningForeground = true
-        hangUpInFlight = false
-        pendingStart = null
-        pending.finish(null)
+        serviceRunning = true
+        if (completing != null) {
+            if (pendingStart === completing) pendingStart = null
+            hangUpInFlight = false
+            completing.finish(null)
+            return START_NOT_STICKY
+        }
+        // 已被 stop 取消且服务此前未在运行：进前台满足系统契约后立即撤回。
+        if (!wasRunning) {
+            activeTarget = null
+            runningForeground = false
+            serviceRunning = false
+            hangUpInFlight = false
+            stopForegroundCompat()
+            stopSelf()
+        }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        pendingStart?.finish(CancellationException("Live 服务已停止"))
-        pendingStart = null
+        // 只清理本实例的前台/目标状态；不取消可能已排队的新 START 请求。
         activeTarget = null
         runningForeground = false
+        serviceRunning = false
         stopForegroundCompat()
         super.onDestroy()
     }

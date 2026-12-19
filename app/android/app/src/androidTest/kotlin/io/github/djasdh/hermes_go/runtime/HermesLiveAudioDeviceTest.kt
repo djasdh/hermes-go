@@ -92,6 +92,24 @@ class HermesLiveAudioDeviceTest : InstrumentationTestCase() {
         }
     }
 
+    fun testStopThenImmediateRestartKeepsNewCallService() {
+        ensureRecordAudio()
+        val first = startService("live-restart-a-${System.nanoTime()}", "call-a")
+        instrumentation.runOnMainSync { HermesLiveAudioService.stop(app) }
+        val second = startService("live-restart-b-${System.nanoTime()}", "call-b")
+        assertTrue("新通话启动回调超时", second.second.await(5, TimeUnit.SECONDS))
+        assertNull("stop 后立即重启新通话应成功：${second.first.get()}", second.first.get())
+        waitUntil("新通话未显示 Live 前台通知") {
+            manager.activeNotifications.any { it.id == HermesLiveAudioService.NOTIFICATION_ID }
+        }
+        // 清理第一个已取消的回调（若先成功则 stop 已处理），再挂断/停止第二通。
+        first.second.await(2, TimeUnit.SECONDS)
+        instrumentation.runOnMainSync { HermesLiveAudioService.stop(app) }
+        waitUntil("停止新通话后通知仍存在") {
+            manager.activeNotifications.none { it.id == HermesLiveAudioService.NOTIFICATION_ID }
+        }
+    }
+
     fun testStopBeforePendingStartCompletesLeavesNoNotification() {
         ensureRecordAudio()
         val session = "live-race-${System.nanoTime()}"
