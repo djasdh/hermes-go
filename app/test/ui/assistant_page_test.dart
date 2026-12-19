@@ -27,6 +27,7 @@ class _FakeRuntime extends HermesRuntimeClient {
   final calls = <_RuntimeCall>[];
   final desktopAnswers = <Map<String, Object?>>[];
   bool denyNextLiveStart = false;
+  Future<void>? liveStartGate;
   Object? settingsError;
   int _version = 0;
 
@@ -82,6 +83,8 @@ class _FakeRuntime extends HermesRuntimeClient {
       };
     }
     if (method == 'desktop.live.start') {
+      final gate = liveStartGate;
+      if (gate != null) await gate;
       if (denyNextLiveStart) {
         denyNextLiveStart = false;
         throw const HermesRuntimeException('PERMISSION_DENIED', '需要麦克风权限');
@@ -533,43 +536,226 @@ void main() {
     await tester.pump();
     expect(find.text('聆听中'), findsOneWidget);
 
-    // 进后台：结束 Live 并释放薄层；回前台不自动重连。
+    // 按 Home / 切到其他应用：保持同一通话、媒体与页面，不挂断也不重连。
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pump();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     await tester.pump();
-    expect(runtime.liveParams('desktop.live.end'), hasLength(2));
-    expect(hosts.single.disposed, 1);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    await tester.pumpAndSettle();
-    expect(runtime.liveParams('desktop.live.end'), hasLength(2));
+    await _pumpFrames(tester);
+    expect(runtime.liveParams('desktop.live.end'), hasLength(1));
+    expect(hosts.single.disposed, 0);
+    expect(find.text('聆听中'), findsOneWidget);
+
+    // 后台期间双向媒体事件继续走同一个薄层。
+    runtime.emitBridge('desktop.live.media', {'callId': 'call-1', 'op': 'send', 'text': '后台消息'});
+    await tester.pump();
+    expect(hosts.single.handled, hasLength(2));
+    expect(hosts.single.handled.last['text'], '后台消息');
 
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     await tester.pump();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pump();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
-    expect(find.text('开始 Live'), findsOneWidget);
+    await _pumpFrames(tester);
+    expect(find.text('聆听中'), findsOneWidget);
+    expect(find.text('重试成功'), findsOneWidget);
+    expect(runtime.liveParams('desktop.live.end'), hasLength(1));
     expect(runtime.liveParams('desktop.live.start'), hasLength(3));
+    expect(hosts, hasLength(1));
 
-    // 重新开始会创建新的单实例薄层，旧实例不再收媒体。
-    await tester.tap(find.byKey(const ValueKey('assistant-live-start')));
-    await tester.pumpAndSettle();
-    expect(hosts, hasLength(2));
-    runtime.emitLive(status: 'listening', caption: '再次开始');
-    await tester.pump();
-    runtime.emitBridge('desktop.live.media', {'callId': 'call-1', 'op': 'send', 'text': 'again'});
-    await tester.pump();
-    expect(hosts.first.handled, hasLength(1));
-    expect(hosts.last.handled.single['text'], 'again');
-
-    // 退出页面：结束 Live、释放薄层并回调退出。
+    // 退出页面：结束 Live 一次、释放薄层并回调退出。
     await tester.tap(find.byKey(const ValueKey('assistant-exit')));
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
     expect(exitCount, 1);
-    expect(runtime.liveParams('desktop.live.end'), hasLength(3));
-    expect(hosts.last.disposed, 1);
+    expect(runtime.liveParams('desktop.live.end'), hasLength(2));
+    expect(hosts.single.disposed, 1);
+  });
+
+  testWidgets('Live 前后台保持同一通话，返回手势退出只挂断一次并停止原生收音', (tester) async {
+    tester.view.physicalSize = const Size(1170, 2532);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+
+    final runtime = _FakeRuntime();
+    final controller = HermesChatController(client: runtime);
+    final hosts = <_FakeMediaHost>[];
+    addTearDown(() async {
+      controller.dispose();
+      await runtime.close();
+    });
+
+    const liveAudio = MethodChannel('hermes/live');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final audioCalls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(liveAudio, (call) async {
+      audioCalls.add(call);
+      return call.method == 'stop' ? null : const {'ok': true};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(liveAudio, null));
+
+    await tester.pumpWidget(
+      _app(
+        HermesHomePage(
+          controller: controller,
+          liveClient: runtime,
+          mediaHostFactory: () {
+            final host = _FakeMediaHost();
+            hosts.add(host);
+            return host;
+          },
+        ),
+      ),
+    );
+    await _pumpFrames(tester);
+    await tester.tap(find.text('Live'));
+    await _pumpFrames(tester);
+    await tester.tap(find.text('开始 Live'));
+    await _pumpFrames(tester);
+    expect(audioCalls.where((call) => call.method == 'start'), hasLength(1));
+    expect(runtime.liveParams('desktop.live.start'), hasLength(1));
+
+    runtime.emitLive(status: 'listening', caption: '保持通话');
+    await tester.pump();
+    expect(find.text('聆听中'), findsOneWidget);
+
+    // 直接按 Home / 切其他应用：不挂断、不释放媒体；回前台不重连。
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await _pumpFrames(tester);
+    expect(runtime.liveParams('desktop.live.end'), isEmpty);
+    expect(hosts.single.disposed, 0);
+    runtime.emitBridge('desktop.live.media', {'callId': 'call-1', 'op': 'send', 'text': '后台媒体'});
+    await tester.pump();
+    expect(hosts.single.handled.single['text'], '后台媒体');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await _pumpFrames(tester);
+    expect(find.text('聆听中'), findsOneWidget);
+    expect(runtime.liveParams('desktop.live.start'), hasLength(1));
+    expect(runtime.liveParams('desktop.live.end'), isEmpty);
+    expect(audioCalls.where((call) => call.method == 'stop'), isEmpty);
+
+    // 应用内返回手势退出：只挂断一次并停止前台服务、释放媒体薄层。
+    await tester.binding.handlePopRoute();
+    await _pumpFrames(tester, frames: 10);
+    expect(find.text('开始 Live'), findsNothing);
+    expect(runtime.liveParams('desktop.live.end'), hasLength(1));
+    expect(runtime.liveParams('desktop.live.end').single['callId'], 'call-1');
+    expect(hosts.single.disposed, 1);
+    expect(audioCalls.where((call) => call.method == 'stop'), hasLength(1));
+  });
+
+  testWidgets('原生麦克风服务启动失败显示错误且不连接，恢复后可重试', (tester) async {
+    final runtime = _FakeRuntime();
+    final controller = HermesChatController(client: runtime);
+    addTearDown(() async {
+      controller.dispose();
+      await runtime.close();
+    });
+    await controller.initialize();
+    expect(await controller.ensureSession(), 'chat-1');
+
+    const liveAudio = MethodChannel('hermes/live');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final audioCalls = <MethodCall>[];
+    var failAudioStart = true;
+    messenger.setMockMethodCallHandler(liveAudio, (call) async {
+      audioCalls.add(call);
+      if (call.method == 'start' && failAudioStart) {
+        throw PlatformException(code: 'LIVE_AUDIO_START_FAILED', message: '麦克风前台服务启动失败');
+      }
+      return call.method == 'stop' ? null : const {'ok': true};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(liveAudio, null));
+
+    final host = _FakeMediaHost();
+    final live = LiveBinding(controller, client: runtime, mediaHostFactory: () => host);
+    addTearDown(live.dispose);
+    await tester.pumpWidget(_app(HermesAssistantPage(live: live, onExit: () {})));
+    await tester.pump();
+
+    await tester.tap(find.byKey(const ValueKey('assistant-live-start')));
+    await tester.pumpAndSettle();
+    expect(find.text('麦克风前台服务启动失败'), findsOneWidget);
+    expect(runtime.liveParams('desktop.live.start'), isEmpty);
+    expect(find.text('重试'), findsOneWidget);
+
+    // 原生服务已启动但桥接拒绝开麦时，立即停止麦克风前台服务且保持错误可重试。
+    failAudioStart = false;
+    runtime.denyNextLiveStart = true;
+    await tester.tap(find.byKey(const ValueKey('assistant-live-start')));
+    await tester.pumpAndSettle();
+    expect(find.text('需要麦克风权限'), findsOneWidget);
+    expect(runtime.liveParams('desktop.live.start'), hasLength(1));
+    expect(audioCalls.where((call) => call.method == 'stop'), hasLength(1));
+
+    await tester.tap(find.byKey(const ValueKey('assistant-live-start')));
+    await tester.pumpAndSettle();
+    expect(runtime.liveParams('desktop.live.start'), hasLength(2));
+    runtime.emitLive(status: 'listening', caption: '重试成功');
+    await tester.pump();
+    expect(find.text('聆听中'), findsOneWidget);
+    expect(audioCalls.where((call) => call.method == 'start'), hasLength(3));
+
+    // 结束通话释放前台服务；开始失败后不遗留录音服务。
+    await tester.tap(find.byKey(const ValueKey('assistant-live-end')));
+    await tester.pumpAndSettle();
+    expect(runtime.liveParams('desktop.live.end'), hasLength(1));
+    expect(audioCalls.where((call) => call.method == 'stop'), hasLength(2));
+  });
+
+  testWidgets('启动请求在途时退出页面会补挂断一次并释放资源', (tester) async {
+    final runtime = _FakeRuntime();
+    final controller = HermesChatController(client: runtime);
+    addTearDown(() async {
+      controller.dispose();
+      await runtime.close();
+    });
+    await controller.initialize();
+    expect(await controller.ensureSession(), 'chat-1');
+
+    const liveAudio = MethodChannel('hermes/live');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final audioCalls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(liveAudio, (call) async {
+      audioCalls.add(call);
+      return call.method == 'stop' ? null : const {'ok': true};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(liveAudio, null));
+
+    final gate = Completer<void>();
+    runtime.liveStartGate = gate.future;
+    final host = _FakeMediaHost();
+    final live = LiveBinding(controller, client: runtime, mediaHostFactory: () => host);
+    addTearDown(live.dispose);
+    await tester.pumpWidget(_app(HermesAssistantPage(live: live, onExit: () {})));
+    await tester.pump();
+
+    await tester.tap(find.byKey(const ValueKey('assistant-live-start')));
+    await tester.pump();
+    expect(runtime.liveParams('desktop.live.start'), hasLength(1));
+
+    // 启动 RPC 尚未返回时退出页面。
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    expect(runtime.liveParams('desktop.live.end'), isEmpty);
+    expect(host.disposed, 1);
+
+    gate.complete();
+    await _pumpFrames(tester);
+    expect(runtime.liveParams('desktop.live.end'), hasLength(1));
+    expect(runtime.liveParams('desktop.live.end').single['callId'], 'call-1');
+    expect(runtime.liveParams('desktop.live.end').single['session_id'], 'chat-1');
+    expect(audioCalls.where((call) => call.method == 'stop'), hasLength(1));
+    expect(host.disposed, 1);
   });
 }

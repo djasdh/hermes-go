@@ -95,7 +95,7 @@ class LiveControls extends StatelessWidget {
                   label: Text(showRetry ? '重试' : '开始 Live'),
                 ),
               ),
-              if (!standalone) Text('仅前台语音', style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
+              if (!standalone) Text('后台保持通话', style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
             ],
           )
         else
