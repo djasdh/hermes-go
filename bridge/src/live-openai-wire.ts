@@ -281,7 +281,7 @@ export class OpenAIRealtimeWire {
         instructions: this.policy.instructions,
         input_audio_transcription: { model: 'qwen3-asr-flash-realtime' },
         turn_detection: { type: 'server_vad' },
-        tools: this.policy.tools.map(tool => ({ type: 'function', function: tool }))
+        ...(this.policy.tools.length && { tools: this.policy.tools.map(tool => ({ type: 'function', function: tool })) })
       }
     }
   }
@@ -776,7 +776,7 @@ export class OpenAIRealtimeWire {
     itemId: string
     name: string
   }): void {
-    if (input.name && input.name !== 'hermes_delegate') {
+    if (!this.policy.tools.length || (input.name && input.name !== 'hermes_delegate')) {
       return
     }
 

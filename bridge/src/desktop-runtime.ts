@@ -7,6 +7,7 @@ import { DesktopInteractions, type DesktopServerRequest } from './desktop-intera
 import { DesktopJournal } from './desktop-journal.ts'
 import { DesktopLeases } from './desktop-leases.ts'
 import { DesktopLive } from './desktop-live.ts'
+import { livePolicy } from './live/policy.ts'
 import { openAIRealtimeHttp } from './live-openai.ts'
 import { LiveSettingsStore } from './live-settings.ts'
 import { DesktopState } from './desktop-state.ts'
@@ -241,14 +242,15 @@ export class DesktopRuntime {
     const session_id = session.session_id
     const target = { session_id, profile }
     const settings = this.liveSettings.runtime()
+    const policy = livePolicy([], false, settings.voiceOnly)
     const call: DesktopLive = new DesktopLive({
-      ...target, epoch, emit: this.emit, settings,
+      ...target, epoch, emit: this.emit, settings, policy,
       state: () => {
         const snapshot = state.peek(profile, session_id)
         return { messages: snapshot?.messages ?? [], busy: !!snapshot?.busy, executionGeneration: snapshot?.executionGeneration }
       },
       http: settings.provider !== 'gateway'
-        ? openAIRealtimeHttp(settings, new AbortController().signal)
+        ? openAIRealtimeHttp({ ...settings, policy }, new AbortController().signal)
         : (path, body) => history.liveRequest(profile, path, body),
       request: async (method, params) => {
         const releases: Array<() => void> = []

@@ -25,6 +25,21 @@ async function bridgeCall(directory: string, id: string, method: string, params:
   return output.find(message => message.id === id)
 }
 
+test('Live 能力按模型和端点隔离，纯语音禁用图片及手机工具', t => {
+  const store = new LiveSettingsStore(tempDirectory(t))
+  store.set({ provider: 'openai', screenImages: true, phoneControl: true })
+  assert.equal(store.runtime().screenImages, true)
+  assert.equal(store.set({ voice: 'cedar' }).phoneControl, true)
+  assert.equal(store.set({ model: 'audio' }).screenImages, undefined)
+  store.set({ phoneControl: true, screenImages: true })
+  assert.equal(store.set({ baseUrl: 'https://other.test/v1' }).phoneControl, undefined)
+  store.set({ voiceOnly: true, phoneControl: true, screenImages: true })
+  assert.equal(store.runtime().voiceOnly, true)
+  assert.equal(store.runtime().phoneControl, undefined)
+  assert.equal(store.runtime().screenImages, undefined)
+  assert.equal(store.set({ provider: 'aliyun', screenImages: true }).screenImages, undefined)
+})
+
 test('Live 设置：默认 Gateway；密钥只写私有文件且不回传', t => {
   const dir = tempDirectory(t)
   const store = new LiveSettingsStore(dir)

@@ -6,6 +6,7 @@ import { withLiveMedia, type LiveMedia } from './live-media.ts'
 import { OpenAIRealtimeWire } from './live-openai-wire.ts'
 import { realtimeTarget } from './live-openai.ts'
 import type { LiveSettings } from './live-settings.ts'
+import type { LivePolicy } from './live/policy.ts'
 import { BridgeError, isRecord } from './protocol.ts'
 
 type Fields = Record<string, unknown>
@@ -17,6 +18,7 @@ interface Host {
   session_id: string
   epoch: string
   settings: LiveSettings
+  policy?: LivePolicy
   emit(event: string, data: Fields): void
   state(): { messages: Message[]; busy: boolean; executionGeneration?: number }
   request(method: string, params: Fields): Promise<unknown>
@@ -62,7 +64,7 @@ export class DesktopLive implements LiveMedia {
         this.wire = new OpenAIRealtimeWire(
           frame => this.media('send', { text: frame }),
           frame => this.forward?.({ type: 'message', text: frame }),
-          { dialect: target.dialect, voice: target.voice },
+          { dialect: target.dialect, voice: target.voice, policy: this.host.policy },
         )
         this.wire.seed(seedHistory())
       }

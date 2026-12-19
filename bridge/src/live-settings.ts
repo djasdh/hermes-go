@@ -8,7 +8,22 @@ import { BridgeError, isRecord } from './protocol.ts'
 
 export type LiveProvider = 'gateway' | 'openai' | 'aliyun'
 
-export interface LiveSettings {
+interface LiveOptions {
+  voiceOnly?: boolean
+  phoneControl?: boolean
+  screenImages?: boolean
+}
+
+function options(provider: LiveProvider, input: Record<string, unknown>, previous: LiveOptions = {}): LiveOptions {
+  if (provider === 'gateway') return {}
+  if ((input.voiceOnly ?? previous.voiceOnly) === true) return { voiceOnly: true }
+  return {
+    ...((input.phoneControl ?? previous.phoneControl) === true && { phoneControl: true }),
+    ...(provider === 'openai' && (input.screenImages ?? previous.screenImages) === true && { screenImages: true }),
+  }
+}
+
+export interface LiveSettings extends LiveOptions {
   provider: LiveProvider
   baseUrl: string
   model: string
@@ -16,7 +31,7 @@ export interface LiveSettings {
   apiKey: string
 }
 
-export interface LiveSettingsView {
+export interface LiveSettingsView extends LiveOptions {
   provider: LiveProvider
   baseUrl: string
   model: string
@@ -135,6 +150,7 @@ function validateStored(value: unknown): LiveSettings {
     model,
     voice,
     apiKey: normalizeApiKey(value.apiKey ?? ''),
+    ...options(provider, value),
   }
 }
 
@@ -198,7 +214,9 @@ export class LiveSettingsStore {
     let apiKey = previous.apiKey
     if (input.apiKey !== undefined) apiKey = normalizeApiKey(input.apiKey)
     else if (provider !== 'gateway' && (providerChanged || baseUrl !== previous.baseUrl)) apiKey = ''
-    const next: LiveSettings = { provider, baseUrl, model, voice, apiKey }
+    const sameModel = !providerChanged && baseUrl === previous.baseUrl && model === previous.model
+    const next: LiveSettings = { provider, baseUrl, model, voice, apiKey,
+      ...options(provider, input, sameModel ? previous : {}) }
     this.write(next)
     const { apiKey: _secret, ...settings } = next
     return { ...settings, hasApiKey: next.apiKey.length > 0 }

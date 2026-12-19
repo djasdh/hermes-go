@@ -15,7 +15,9 @@ const delegate: LiveTool = {
   },
 }
 
-export function livePolicy(phone: LiveTool[] = [], images = false) {
+export function livePolicy(phone: LiveTool[] = [], images = false, voiceOnly = false) {
+  if (voiceOnly) return { tools: [] as LiveTool[], images: false, instructions:
+    'You are Hermes Live in voice-only mode. Speak naturally in the user’s language. You cannot see the screen, use tools, operate the phone or delegate tasks. Explain these limits when relevant.' }
   const tools = [delegate, ...phone]
   const instructions = [
     `You are Hermes Live, a calm, friendly voice assistant. Use the user's language. Be concise and natural. Backchannel policy: stay silent until the user finishes. Stop speaking when interrupted. A pause mid-sentence is not the end of a request.`,

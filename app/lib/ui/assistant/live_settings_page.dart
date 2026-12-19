@@ -55,6 +55,30 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
 
   String _provider = 'gateway';
   bool _hasApiKey = false;
+  final _features = <String, bool>{};
+
+  void _resetFeatures() {
+    for (final key in _features.keys) {
+      _features[key] = false;
+    }
+  }
+
+  Widget _feature(String key, String title, String help) => Material(
+    color: Colors.transparent,
+    child: SwitchListTile(
+      key: ValueKey('live-settings-$key'),
+      contentPadding: EdgeInsets.zero,
+      title: Text(title),
+      subtitle: Text(help),
+      value: _features[key] == true,
+      onChanged: _saving
+          ? null
+          : (value) => _markEdited(() {
+              if (key == 'voiceOnly' && value) _resetFeatures();
+              _features[key] = value;
+            }),
+    ),
+  );
   bool _clearKey = false;
   bool _obscureKey = true;
   String _loadedBaseUrl = _defaultBaseUrl;
@@ -145,6 +169,9 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
     _loadedBaseUrl = settings.baseUrl;
     _loadedProvider = settings.provider;
     _hasApiKey = settings.hasApiKey;
+    _features
+      ..clear()
+      ..addAll(settings.features);
     _apiKey.clear();
     _clearKey = false;
     _obscureKey = true;
@@ -166,6 +193,7 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
 
     setState(() {
       _provider = provider;
+      _resetFeatures();
       if (provider != 'gateway') {
         replaceIfDefault(_baseUrl, currentDefaults.baseUrl, nextDefaults.baseUrl);
         replaceIfDefault(_model, currentDefaults.model, nextDefaults.model);
@@ -243,6 +271,7 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
       'baseUrl': customProvider ? baseUrl : (baseUrl.isEmpty ? _loadedBaseUrl : baseUrl),
       'model': customProvider ? model : (model.isEmpty ? fallbackDefaults.model : model),
       'voice': customProvider ? voice : (voice.isEmpty ? fallbackDefaults.voice : voice),
+      if (customProvider) ..._features,
     };
     if (_clearKey) {
       payload['apiKey'] = '';
@@ -639,6 +668,7 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
             enableSuggestions: false,
             onChanged: (_) => _markEdited(() {
               _baseUrlError = null;
+              _resetFeatures();
               _apiKeyError = null;
             }),
             decoration: InputDecoration(
@@ -714,7 +744,10 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
             textInputAction: TextInputAction.next,
             autocorrect: false,
             enableSuggestions: false,
-            onChanged: (_) => _markEdited(() => _modelError = null),
+            onChanged: (_) => _markEdited(() {
+              _modelError = null;
+              _resetFeatures();
+            }),
             decoration: InputDecoration(
               labelText: '模型',
               hintText: defaults.model,
@@ -742,6 +775,12 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
               errorMaxLines: 2,
             ),
           ),
+          const SizedBox(height: 12),
+          _feature('voiceOnly', '纯语音模式', '仅支持语音的模型请开启。下次通话不发送工具定义和屏幕画面，也不能委派任务。'),
+          if (_features['voiceOnly'] != true) ...[
+            _feature('phoneControl', 'Live 直接操控手机', '需要模型支持工具调用。可读取界面文字、打开应用、点击和输入。下次通话生效。'),
+            if (_provider == 'openai') _feature('screenImages', '允许屏幕图片输入', '仅用于支持图片输入的实时模型。允许按需发送截图，连续观看需在通话中单独开启。'),
+          ],
         ],
       ),
     );
@@ -829,7 +868,17 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
     final voice = _nonEmptyText(raw['voice'], fallback?.voice ?? defaults.voice);
     final hasApiKeyRaw = raw['hasApiKey'];
     final hasApiKey = hasApiKeyRaw is bool ? hasApiKeyRaw : (fallback?.hasApiKey ?? false);
-    return _LiveSettings(provider: provider, baseUrl: baseUrl, model: model, voice: voice, hasApiKey: hasApiKey);
+    return _LiveSettings(
+      provider: provider,
+      baseUrl: baseUrl,
+      model: model,
+      voice: voice,
+      hasApiKey: hasApiKey,
+      features: {
+        for (final key in ['voiceOnly', 'phoneControl', 'screenImages'])
+          if (raw[key] == true) key: true,
+      },
+    );
   }
 
   String _nonEmptyText(Object? value, String fallback) {
@@ -853,6 +902,7 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
 
 class _LiveSettings {
   const _LiveSettings({
+    this.features = const {},
     required this.provider,
     required this.baseUrl,
     required this.model,
@@ -865,4 +915,5 @@ class _LiveSettings {
   final String model;
   final String voice;
   final bool hasApiKey;
+  final Map<String, bool> features;
 }

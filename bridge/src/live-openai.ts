@@ -92,8 +92,7 @@ function sessionConfig(settings: Settings) {
         voice: settings.voice,
       },
     },
-    tools: policy.tools.map(tool => ({ type: 'function', ...tool })),
-    tool_choice: 'auto' as const,
+    ...(policy.tools.length && { tools: policy.tools.map(tool => ({ type: 'function', ...tool })), tool_choice: 'auto' as const }),
   }
 }
 

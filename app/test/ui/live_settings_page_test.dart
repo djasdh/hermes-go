@@ -123,6 +123,23 @@ String _fieldText(WidgetTester tester, String key) {
 }
 
 void main() {
+  testWidgets('纯语音关闭直控和截图，更换模型不继承屏幕授权', (tester) async {
+    _usePhoneSurface(tester);
+    final live = _FakeLiveBinding(initial: _FakeLiveBinding.openAiSettings());
+    await _openPage(tester, live);
+    await _tapKey(tester, 'live-settings-phoneControl');
+    await _tapKey(tester, 'live-settings-screenImages');
+    await _tapSave(tester);
+    expect(live.saveCalls.last['screenImages'], true);
+    expect(live.saveCalls.last['phoneControl'], true);
+    await _enterKey(tester, 'live-settings-model', 'audio-model');
+    await _tapKey(tester, 'live-settings-voiceOnly');
+    expect(find.text('允许屏幕图片输入'), findsNothing);
+    await _tapSave(tester);
+    expect(live.saveCalls.last['voiceOnly'], true);
+    expect(live.saveCalls.last['screenImages'], false);
+    expect(live.saveCalls.last['phoneControl'], false);
+  });
   testWidgets('默认 Hermes Gateway 加载并保存扁平配置，不发送 apiKey', (tester) async {
     _usePhoneSurface(tester);
     final live = _FakeLiveBinding();

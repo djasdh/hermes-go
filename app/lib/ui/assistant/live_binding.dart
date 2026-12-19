@@ -216,6 +216,7 @@ class LiveBinding extends ChangeNotifier {
   }
 
   static const _settingKeys = ['provider', 'baseUrl', 'model', 'voice'];
+  static const _switchKeys = ['voiceOnly', 'phoneControl', 'screenImages'];
 
   Map<String, dynamic> _parseSettings(Object? raw) {
     if (raw is! Map) throw StateError('Live 设置响应无效');
@@ -230,6 +231,9 @@ class LiveBinding extends ChangeNotifier {
       if (value is String) map[key] = value;
     }
     map['hasApiKey'] = raw['hasApiKey'] == true;
+    for (final key in _switchKeys) {
+      if (raw[key] == true) map[key] = true;
+    }
     return map;
   }
 
@@ -247,6 +251,9 @@ class LiveBinding extends ChangeNotifier {
     for (final key in _settingKeys) {
       final value = settings[key];
       if (value is String) params[key] = value;
+    }
+    for (final key in _switchKeys) {
+      if (settings[key] is bool) params[key] = settings[key];
     }
     final apiKey = settings['apiKey'];
     if (apiKey is String) {

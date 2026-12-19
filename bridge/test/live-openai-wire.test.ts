@@ -2,10 +2,11 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { OpenAIRealtimeWire } from '../src/live-openai-wire.ts'
+import { livePolicy } from '../src/live/policy.ts'
 
 type Frame = Record<string, any>
 
-function rig(options?: { dialect?: 'openai' | 'aliyun'; voice?: string }) {
+function rig(options?: ConstructorParameters<typeof OpenAIRealtimeWire>[2]) {
   const sent: Frame[] = []
   const received: Frame[] = []
   const wire = new OpenAIRealtimeWire(
@@ -17,6 +18,14 @@ function rig(options?: { dialect?: 'openai' | 'aliyun'; voice?: string }) {
   const outbound = (event: unknown) => wire.outbound(JSON.stringify(event))
   return { inbound, outbound, received, sent, wire }
 }
+
+test('纯语音会话不注册工具，迟到的函数调用也不能触发委派', () => {
+  const { inbound, sent, received } = rig({ dialect: 'aliyun', policy: livePolicy([], false, true) })
+  inbound({ type: 'session.created' })
+  assert.equal(sent[0].session.tools, undefined)
+  inbound({ type: 'response.function_call_arguments.done', call_id: 'c', name: 'hermes_delegate', arguments: '{"request":"测试"}' })
+  assert.deepEqual(received, [])
+})
 
 function delegationCreated(id: string): Frame {
   return { delegation: { id, target: 'client', type: 'delegation' }, type: 'session.delegation.created' }
