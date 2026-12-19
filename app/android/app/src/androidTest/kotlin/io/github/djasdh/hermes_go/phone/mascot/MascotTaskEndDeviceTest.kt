@@ -1,6 +1,8 @@
 package io.github.djasdh.hermes_go.phone.mascot
 
+import android.os.SystemClock
 import android.test.InstrumentationTestCase
+import io.github.djasdh.hermes_go.hermes.HermesNotifications
 import io.github.djasdh.hermes_go.phone.PhoneControl
 import io.github.djasdh.hermes_go.phone.PhoneRegistry
 
@@ -117,6 +119,62 @@ class MascotTaskEndDeviceTest : InstrumentationTestCase() {
             assertFalse(host.state.avatarVisible())
             assertEquals("新回复", host.state.feed.last?.text)
         } finally {
+            PhoneRegistry.mascotHost = previous
+        }
+    }
+
+    fun testNotificationsNoFeedPathDoesNotClearUnrelatedMascotFeed() {
+        val app = instrumentation.targetContext
+        val previous = PhoneRegistry.mascotHost
+        val host = RecordingHost()
+        PhoneRegistry.mascotHost = host
+        val notifications = HermesNotifications(app) { _, _, done ->
+            done(Result.success(mapOf("ok" to true)))
+        }
+        try {
+            instrumentation.runOnMainSync {
+                notifications.start()
+                notifications.bridge(
+                    "connection.state",
+                    mapOf("state" to "connected", "epoch" to "epoch-mascot-test"),
+                )
+                host.setAutoVisible(true)
+                host.state.feed.update("手机操控结果", MascotNoticeKind.REPLY, 1_000, sessionId = "phone")
+                host.setAutoVisible(false)
+                // Hermes 会话当前没有任何可展示 feed：通知无 feed 路径不能清掉别的来源气泡。
+                notifications.bridge(
+                    "desktop.changed",
+                    mapOf(
+                        "epoch" to "epoch-mascot-test",
+                        "profile" to "default",
+                        "session_id" to "chat",
+                        "stored_session_id" to null,
+                        "version" to 1L,
+                        "baseVersion" to 0L,
+                        "patch" to mapOf(
+                            "busy" to false,
+                            "messages" to emptyList<Any?>(),
+                            "prompts" to emptyList<Any?>(),
+                        ),
+                    ),
+                )
+            }
+            SystemClock.sleep(500)
+            instrumentation.waitForIdleSync()
+            assertTrue("无 feed 路径不应隐藏已保留的小球", host.state.avatarVisible())
+            assertEquals("无 feed 路径不应清掉手机操控结果", "手机操控结果", host.state.feed.shown?.text)
+            assertEquals(6_000L, host.state.feed.expiresAt)
+            assertFalse("无 feed 路径不应调用 clearFeed", host.calls.any { it == "clearFeed" })
+
+            // 真正连接断开仍及时清理会话内容与保留的小球。
+            instrumentation.runOnMainSync {
+                notifications.bridge("connection.state", mapOf("state" to "disconnected"))
+            }
+            assertFalse(host.state.avatarVisible())
+            assertNull(host.state.feed.shown)
+            assertTrue(host.calls.contains("clearSession"))
+        } finally {
+            instrumentation.runOnMainSync { notifications.close() }
             PhoneRegistry.mascotHost = previous
         }
     }
