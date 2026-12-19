@@ -3,12 +3,26 @@ import { test } from 'node:test'
 import { LivePhone, phonePolicy } from '../src/live/phone.ts'
 import { OpenAIRealtimeWire } from '../src/live-openai-wire.ts'
 import { DEFAULT_LIVE_SETTINGS } from '../src/live-settings.ts'
+import { LiveFrames } from '../src/live/vision.ts'
 
 const settings = { ...DEFAULT_LIVE_SETTINGS, provider: 'openai' as const, phoneControl: true, screenImages: true }
 const catalog = ['phone_open', 'phone_screen', 'phone_android_shell'].map(name => ({
   name, description: name, parameters: { properties: { app: {}, url: {}, display: {} } },
 }))
 const image = 'data:image/jpeg;base64,YWJj'
+test('连续观察在用户开启前不采集，停止后丢弃迟到的画面，重新开启只发新画面', async () => {
+  const frames: string[] = []
+  let count = 0
+  const capture = new LiveFrames({ invoke: async () => ({ output: '', image: `frame-${++count}` }) },
+    value => frames.push(value), () => assert.fail())
+  assert.equal(count, 0)
+  capture.start()
+  capture.stop()
+  capture.start()
+  await new Promise(resolve => setImmediate(resolve))
+  capture.stop()
+  assert.deepEqual(frames, ['frame-2'])
+})
 const screenshot = { ok: true, value: { _multimodal: true, text_summary: 's1', content: [{ type: 'image_url', image_url: { url: image } }] } }
 
 test('Live 直控白名单与屏幕图像独立授权，忙碌、非法参数和通话结束均不触达设备', async () => {

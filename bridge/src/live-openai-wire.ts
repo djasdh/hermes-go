@@ -981,6 +981,10 @@ export class OpenAIRealtimeWire {
       content: [{ type: 'input_image', image_url: image }] } }
   }
 
+  observe(image: string) {
+    if (this.started && this.policy.images) this.sendEvent(this.imageFrame(image))
+  }
+
   private systemMessageFrame(content: string): JsonObject {
     return {
       type: 'conversation.item.create',

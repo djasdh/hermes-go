@@ -197,6 +197,7 @@ export class DesktopRuntime {
           (params.callId !== undefined && params.callId !== call.callId)) return false
       if (method === 'desktop.live.end') call.end()
       else if (method === 'desktop.live.mute') call.toggleMute()
+      else if (method === 'desktop.live.watch' && params.callId === call.callId && typeof params.enabled === 'boolean') return call.watch(params.enabled)
       else if (method === 'desktop.live.stopTurn') call.stopTurn()
       else return false
       return true

@@ -8,6 +8,7 @@ import { realtimeTarget } from './live-openai.ts'
 import type { LiveSettings } from './live-settings.ts'
 import type { LivePolicy } from './live/policy.ts'
 import { LivePhone } from './live/phone.ts'
+import { LiveFrames } from './live/vision.ts'
 import { BridgeError, isRecord } from './protocol.ts'
 
 type Fields = Record<string, unknown>
@@ -35,6 +36,8 @@ export class DesktopLive implements LiveMedia {
   private hook?: ReturnType<typeof createLiveHook>
   private wire?: OpenAIRealtimeWire
   private phone?: LivePhone
+  private frames?: LiveFrames
+  private watching = false
   private forward?: (event: Signal) => void
   private waiting?: { type: string; resolve(value: string): void; reject(error: Error): void }
   private timeout?: NodeJS.Timeout
@@ -73,6 +76,12 @@ export class DesktopLive implements LiveMedia {
           { dialect: target.dialect, voice: target.voice, policy, phone: this.phone },
         )
         this.wire.seed(seedHistory())
+        if (policy?.images && this.phone) {
+          this.frames = new LiveFrames(this.phone, image => this.wire?.observe(image), () => {
+            this.watching = false
+            this.publish({ error: '连续截图已停止，请检查手机操控权限和任务状态' })
+          })
+        }
       }
       this.hook = createLiveHook({
         profile, busy: state().busy,
@@ -126,13 +135,26 @@ export class DesktopLive implements LiveMedia {
     const { profile, session_id, epoch } = this.host
     this.host.emit('desktop.live.changed', {
       epoch, profile, session_id, callId: this.callId, ...this.view,
+      screenMode: this.frames ? 'frames' : 'off', watching: this.watching,
       status: this.opened || this.view.status === 'idle' ? this.view.status : 'connecting',
     })
   }
 
   update(busy: boolean) {
-    if (busy) this.phone?.release()
+    if (busy) {
+      if (this.watching) this.watch(false)
+      this.phone?.release()
+    }
     this.hook?.update(busy)
+  }
+  watch(enabled: boolean) {
+    if (!this.frames || !this.opened || this.mediaClosed || this.ended) return false
+    if (enabled === this.watching) return true
+    this.watching = enabled
+    if (enabled) this.frames.start()
+    else this.frames.stop()
+    this.publish({ error: '' })
+    return true
   }
   toggleMute() { this.hook?.toggleMute() }
   stopTurn() { this.hook?.stopTurn() }
@@ -203,6 +225,7 @@ export class DesktopLive implements LiveMedia {
 
   close() {
     if (this.mediaClosed) return
+    this.frames?.stop()
     this.phone?.close()
     clearTimeout(this.timeout)
     this.waiting?.reject(new BridgeError('CLOSED', 'Live 已挂断'))
@@ -213,6 +236,7 @@ export class DesktopLive implements LiveMedia {
 
   end(error = this.view.error) {
     if (this.ended) return
+    this.watching = false
     this.publish({ status: 'idle', muted: false, error })
     this.ended = true
     try {

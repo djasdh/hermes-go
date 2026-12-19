@@ -341,6 +341,7 @@ export class HeadlessRuntimeHost {
       case 'desktop.live.signal':
       case 'desktop.live.end':
       case 'desktop.live.mute':
+      case 'desktop.live.watch':
       case 'desktop.live.stopTurn':
       case 'desktop.history':
       case 'desktop.pending':

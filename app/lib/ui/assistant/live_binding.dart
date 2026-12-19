@@ -271,6 +271,7 @@ class LiveBinding extends ChangeNotifier {
 
   Future<void> start() => _run('desktop.live.start');
   Future<void> toggleMute() => _run('desktop.live.mute');
+  Future<void> toggleWatch() => _run('desktop.live.watch');
   Future<void> stopTurn() => _run('desktop.live.stopTurn');
   Future<void> end() => _run('desktop.live.end');
 
@@ -325,7 +326,11 @@ class LiveBinding extends ChangeNotifier {
         if (callId != null) unawaited(_updateAudioTarget(target));
       } else {
         final target = _target!;
-        await _client.bridgeCall(method, {...target});
+        final result = await _client.bridgeCall(method, {
+          ...target,
+          if (method == 'desktop.live.watch') 'enabled': !state.watching,
+        });
+        if (method == 'desktop.live.watch' && result == false) throw StateError('当前通话无法切换屏幕共享');
       }
     } catch (failure) {
       if (host == _host) {

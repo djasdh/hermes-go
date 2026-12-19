@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'live_binding.dart';
+import 'assistant_live_state.dart';
 
 /// 两个入口共用状态、字幕与通话操作，独立页面沿用首页的玻璃卡片。
 class LiveControls extends StatelessWidget {
@@ -104,6 +105,13 @@ class LiveControls extends StatelessWidget {
             spacing: 8,
             runSpacing: 6,
             children: [
+              if (state.screenMode != 'off')
+                OutlinedButton.icon(
+                  key: const ValueKey('assistant-live-watch'),
+                  onPressed: live.busy || status == AssistantLiveStatus.connecting ? null : () => unawaited(live.toggleWatch()),
+                  icon: Icon(state.watching ? Icons.stop_screen_share : Icons.screen_share, size: 17),
+                  label: Text(state.watching ? '停止共享' : '连续截图（约 2 秒）'),
+                ),
               OutlinedButton.icon(
                 key: const ValueKey('assistant-live-mute'),
                 onPressed: live.busy ? null : () => unawaited(live.toggleMute()),
