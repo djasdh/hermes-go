@@ -269,10 +269,16 @@ class InstrumentationTest(unittest.TestCase):
 
     def test_instrumentation_failure_and_zero_tests_are_fail(self) -> None:
         def failing(selector: str, extras: dict[str, str]) -> tuple[int, str, str]:
-            return 0, "Tests run: 1, Failures: 1\nFAILURES!!!\nAssertionFailedError: boom\n", ""
+            return 0, "Tests run: 1, Failures: 1, Errors: 0\nFAILURES!!!\nAssertionFailedError: boom\n", ""
         report = _run(FakeAdb(instrument=failing), ["CH41"])
         self.assertEqual(report["results"]["CH41"]["status"], "FAIL")
         self.assertIn("tests failed", report["results"]["CH41"]["reason"])
+
+        def erroring(selector: str, extras: dict[str, str]) -> tuple[int, str, str]:
+            return 0, "Tests run: 1,  Failures: 0,  Errors: 1\nFAILURES!!!\nAssertionFailedError: boom\n", ""
+        report = _run(FakeAdb(instrument=erroring), ["CH41"])
+        self.assertEqual(report["results"]["CH41"]["status"], "FAIL")
+        self.assertIn("errors 1", report["results"]["CH41"]["reason"])
 
         def zero(selector: str, extras: dict[str, str]) -> tuple[int, str, str]:
             return 0, "OK (0 tests)\n", ""

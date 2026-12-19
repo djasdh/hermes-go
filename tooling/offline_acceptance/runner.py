@@ -152,7 +152,10 @@ def evaluate_instrumentation(returncode: int, stdout: str, stderr: str) -> tuple
     output = _combined(stdout, stderr)
     if returncode != 0:
         return "FAIL", f"instrumentation exited {returncode}"
-    tests_run = re.search(r"Tests run:\s*(\d+)\s*,\s*Failures:\s*(\d+)", output)
+    tests_run = re.search(
+        r"Tests run:\s*(\d+)\s*,\s*Failures:\s*(\d+)(?:\s*,\s*Errors:\s*(\d+))?",
+        output,
+    )
     failure_markers = (
         "FAILURES!!!",
         "INSTRUMENTATION_FAILED",
@@ -160,13 +163,15 @@ def evaluate_instrumentation(returncode: int, stdout: str, stderr: str) -> tuple
         "Test run failed",
         "AssertionFailedError",
     )
-    failures_reported = bool(tests_run and int(tests_run.group(2)) > 0)
+    failures = int(tests_run.group(2)) if tests_run else 0
+    errors = int(tests_run.group(3) or 0) if tests_run else 0
+    failures_reported = bool(tests_run and (failures > 0 or errors > 0))
     if failures_reported or any(marker in output for marker in failure_markers):
         if tests_run:
-            return (
-                "FAIL",
-                f"tests failed: ran {tests_run.group(1)}, failures {tests_run.group(2)}",
-            )
+            detail = f"ran {tests_run.group(1)}, failures {failures}"
+            if tests_run.group(3) is not None:
+                detail += f", errors {errors}"
+            return "FAIL", f"tests failed: {detail}"
         return "FAIL", "tests failed"
     ok_match = re.search(r"\bOK\s*\(\s*(\d+)\s+tests?\s*\)", output)
     if ok_match is not None:
