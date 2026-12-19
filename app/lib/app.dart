@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'l10n/l10n.dart';
 import 'performance/performance_state.dart';
@@ -12,6 +13,7 @@ import 'state/appearance_state.dart';
 import 'state/interface_settings_state.dart';
 import 'state/locale_state.dart';
 import 'ui/hermes/hermes_home_page.dart';
+import 'ui/permissions/permission_onboarding_page.dart';
 import 'ui/theme/theme.dart';
 
 /// Hermes Go — Android application shell.
@@ -36,6 +38,9 @@ class _HermesAppState extends ConsumerState<HermesApp> with WidgetsBindingObserv
   Locale? _shown;
   final _layers = GlobalKey(debugLabel: 'app layers');
   ColorScheme? _overlayScheme;
+  bool? _permissionOnboardingSeen;
+
+  static const _permissionOnboardingKey = 'permission_onboarding_seen';
 
   Future<void> _syncOverlay(ColorScheme c) async {
     if (_overlayScheme == c) return;
@@ -71,6 +76,22 @@ class _HermesAppState extends ConsumerState<HermesApp> with WidgetsBindingObserv
     super.initState();
     RefreshRateService.instance.start();
     WidgetsBinding.instance.addObserver(this);
+    if (widget.home != null) {
+      _permissionOnboardingSeen = true;
+    } else {
+      unawaited(_loadPermissionOnboarding());
+    }
+  }
+
+  Future<void> _loadPermissionOnboarding() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (mounted) setState(() => _permissionOnboardingSeen = prefs.getBool(_permissionOnboardingKey) ?? false);
+  }
+
+  Future<void> _finishPermissionOnboarding() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_permissionOnboardingKey, true);
+    if (mounted) setState(() => _permissionOnboardingSeen = true);
   }
 
   @override
@@ -211,7 +232,20 @@ class _HermesAppState extends ConsumerState<HermesApp> with WidgetsBindingObserv
           ),
         );
       },
-      home: widget.home ?? const HermesHomePage(),
+      home:
+          widget.home ??
+          (_permissionOnboardingSeen == null
+              ? const _PermissionLoadingPage()
+              : _permissionOnboardingSeen == false
+              ? PermissionOnboardingPage(onFinished: _finishPermissionOnboarding)
+              : const HermesHomePage()),
     );
   }
+}
+
+class _PermissionLoadingPage extends StatelessWidget {
+  const _PermissionLoadingPage();
+
+  @override
+  Widget build(BuildContext context) => const Scaffold(body: Center(child: CircularProgressIndicator()));
 }

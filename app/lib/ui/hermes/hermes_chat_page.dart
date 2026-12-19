@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../pet/pet_controller.dart';
 import '../../pet/pet_theme.dart';
@@ -1051,6 +1052,12 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
               style: AppType.wordmark(size: 23, color: scheme.onSurface).copyWith(height: 1.15, letterSpacing: 0.2),
             ),
           ),
+          _CompactEmptyStateActions(
+            controller: _controller,
+            onRuntime: _handleEmptyRuntimeAction,
+            onModel: () => unawaited(showHermesModelSheet(context, _controller)),
+          ),
+          const SizedBox(width: 6),
           if (_controller.starting)
             Padding(
               padding: const EdgeInsets.only(right: 8),
@@ -1088,12 +1095,6 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
                     child: PetView(controller: _pet, palette: palette),
                   ),
                   const SizedBox(height: 14),
-                  _EmptyStateActions(
-                    controller: _controller,
-                    onRuntime: _handleEmptyRuntimeAction,
-                    onModel: () => unawaited(showHermesModelSheet(context, _controller)),
-                  ),
-                  const SizedBox(height: 12),
                   const FittedBox(
                     fit: BoxFit.scaleDown,
                     child: Text(
@@ -1250,7 +1251,12 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     );
 
     final plus = _ComposerPlusButton(onTap: canAttach ? () => unawaited(_pickImages()) : null);
-    final modelGlyph = _ModelGlyph(size: 20, color: scheme.primary, eyeColor: surfaces.chrome.fallbackFill);
+    final modelGlyph = _ModelGlyph(
+      size: 20,
+      color: scheme.primary,
+      eyeColor: surfaces.chrome.fallbackFill,
+      logoAsset: _modelProviderLogoAsset(_controller),
+    );
 
     if (!expanded) {
       return Padding(
@@ -2325,21 +2331,48 @@ class _SendButton extends StatelessWidget {
 
 /// 输入条里的小鲸鱼模型标记，用当前主题的主色绘制。
 class _ModelGlyph extends StatelessWidget {
-  const _ModelGlyph({required this.size, required this.color, required this.eyeColor});
+  const _ModelGlyph({required this.size, required this.color, required this.eyeColor, this.logoAsset});
 
   final double size;
   final Color color;
   final Color eyeColor;
+  final String? logoAsset;
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
       width: size,
       height: size,
-      child: CustomPaint(
-        painter: _ModelGlyphPainter(color: color, eyeColor: eyeColor),
-      ),
+      child: logoAsset == null
+          ? CustomPaint(
+              painter: _ModelGlyphPainter(color: color, eyeColor: eyeColor),
+            )
+          : _ModelBrandLogo(asset: logoAsset!),
     );
+  }
+}
+
+class _ModelBrandLogo extends StatelessWidget {
+  const _ModelBrandLogo({required this.asset});
+
+  final String asset;
+
+  @override
+  Widget build(BuildContext context) {
+    final child = asset.endsWith('.svg')
+        ? SvgPicture.asset(asset, fit: BoxFit.contain)
+        : Image.asset(asset, fit: BoxFit.contain);
+
+    // These official marks are dark/blue on transparent backgrounds. A small
+    // white tile preserves their real colors and keeps them legible on the
+    // dark glass UI without redrawing or recoloring the vendor artwork.
+    if (asset.endsWith('/kimi.png') || asset.endsWith('/zai.png') || asset.endsWith('/qwen.png')) {
+      return DecoratedBox(
+        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(4)),
+        child: Padding(padding: const EdgeInsets.all(1), child: child),
+      );
+    }
+    return child;
   }
 }
 
@@ -2384,8 +2417,8 @@ class _ModelGlyphPainter extends CustomPainter {
   bool shouldRepaint(_ModelGlyphPainter oldDelegate) => oldDelegate.color != color || oldDelegate.eyeColor != eyeColor;
 }
 
-class _EmptyStateActions extends StatelessWidget {
-  const _EmptyStateActions({required this.controller, required this.onRuntime, required this.onModel});
+class _CompactEmptyStateActions extends StatelessWidget {
+  const _CompactEmptyStateActions({required this.controller, required this.onRuntime, required this.onModel});
 
   final HermesChatController controller;
   final VoidCallback onRuntime;
@@ -2417,15 +2450,15 @@ class _EmptyStateActions extends StatelessWidget {
       HermesRuntimePhase.notInstalled || HermesRuntimePhase.stopped => Icons.power_settings_new_rounded,
       _ => Icons.sync_rounded,
     };
-    return Wrap(
-      alignment: WrapAlignment.center,
-      spacing: 8,
-      runSpacing: 8,
+    return Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        _EmptyActionChip(icon: statusIcon, label: statusText, color: statusColor, onTap: onRuntime),
-        _EmptyActionChip(
+        _CornerAction(icon: statusIcon, tooltip: statusText, color: statusColor, onTap: onRuntime),
+        const SizedBox(width: 2),
+        _CornerAction(
+          logoAsset: _modelProviderLogoAsset(controller),
           icon: Icons.memory_rounded,
-          label: controller.currentModelLabel,
+          tooltip: controller.currentModelLabel,
           color: scheme.onSurfaceVariant,
           onTap: onModel,
         ),
@@ -2434,43 +2467,44 @@ class _EmptyStateActions extends StatelessWidget {
   }
 }
 
-class _EmptyActionChip extends StatelessWidget {
-  const _EmptyActionChip({required this.icon, required this.label, required this.color, required this.onTap});
+class _CornerAction extends StatelessWidget {
+  const _CornerAction({
+    required this.icon,
+    required this.tooltip,
+    required this.color,
+    required this.onTap,
+    this.logoAsset,
+  });
 
   final IconData icon;
-  final String label;
+  final String? logoAsset;
+  final String tooltip;
   final Color color;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Semantics(
-      button: true,
-      label: label,
-      child: Material(
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.62),
-        borderRadius: BorderRadius.circular(18),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(18),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 16, color: color),
-                const SizedBox(width: 6),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 160),
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: scheme.onSurface),
-                  ),
-                ),
-              ],
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        child: Material(
+          color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+          shape: const CircleBorder(),
+          child: InkWell(
+            onTap: onTap,
+            customBorder: const CircleBorder(),
+            child: SizedBox(
+              width: 30,
+              height: 30,
+              child: logoAsset == null
+                  ? Icon(icon, size: 17, color: color)
+                  : Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: _ModelBrandLogo(asset: logoAsset!),
+                    ),
             ),
           ),
         ),
@@ -2478,6 +2512,79 @@ class _EmptyActionChip extends StatelessWidget {
     );
   }
 }
+
+String? _modelProviderLogoAsset(HermesChatController controller) {
+  final provider = controller.currentProvider;
+  final model = controller.currentModel;
+
+  // The gateway can report `auto` for the session while the authoritative
+  // provider row already identifies the selected vendor. Include that row so
+  // the two compact icons do not fall back to the whale/gear during automatic
+  // routing or immediately after a model switch.
+  final currentSlug = provider?.trim().toLowerCase() ?? '';
+  final explicitRow = currentSlug.isNotEmpty && currentSlug != 'auto' && currentSlug != 'unknown'
+      ? controller.modelProviders.where((row) => row.slug.trim().toLowerCase() == currentSlug).firstOrNull
+      : null;
+  final currentRow = controller.modelProviders.where((row) => row.isCurrent).firstOrNull;
+  final row = explicitRow ?? currentRow ?? _modelProviderRowForModel(controller.modelProviders, model);
+  return hermesModelProviderLogoAsset(
+    provider: provider,
+    model: model,
+    providerLabel: row == null ? null : '${row.slug} ${row.name} ${row.source ?? ''}',
+  );
+}
+
+HermesModelProvider? _modelProviderRowForModel(List<HermesModelProvider> rows, String? model) {
+  final wanted = _modelNameVariants(model);
+  if (wanted.isEmpty) return null;
+  for (final row in rows) {
+    for (final candidate in row.models) {
+      final candidateVariants = _modelNameVariants(candidate);
+      if (candidateVariants.any(wanted.contains)) return row;
+    }
+  }
+  return null;
+}
+
+Set<String> _modelNameVariants(String? value) {
+  final normalized = (value ?? '').trim().toLowerCase();
+  if (normalized.isEmpty) return const {};
+  final slash = normalized.indexOf('/');
+  final bare = slash >= 0 ? normalized.substring(slash + 1) : normalized;
+  return {normalized, bare};
+}
+
+String? hermesModelProviderLogoAsset({String? provider, String? model, String? providerLabel}) {
+  final normalizedProvider = (provider ?? '').trim().toLowerCase();
+  final normalizedModel = (model ?? '').trim().toLowerCase();
+  final source = '$normalizedProvider $normalizedModel ${(providerLabel ?? '').trim().toLowerCase()}';
+  final bareModel = normalizedModel.contains('/')
+      ? normalizedModel.substring(normalizedModel.lastIndexOf('/') + 1)
+      : normalizedModel;
+  if (_containsAny(source, const ['deepseek'])) return 'assets/model_logos/deepseek.svg';
+  if (_containsAny(source, const ['openai', 'gpt-', 'chatgpt', 'o1-', 'o3-', 'o4-']) ||
+      const {'o1', 'o3', 'o4'}.contains(bareModel)) {
+    return 'assets/model_logos/openai.svg';
+  }
+  if (_containsAny(source, const ['anthropic', 'claude'])) {
+    return 'assets/model_logos/anthropic.svg';
+  }
+  if (_containsAny(source, const ['z.ai', 'zai', 'zhipu', '智谱', 'chatglm', 'glm'])) {
+    return 'assets/model_logos/zai.png';
+  }
+  if (_containsAny(source, const ['qwen', 'qwq', 'qvq', 'alibaba', '通义'])) {
+    return 'assets/model_logos/qwen.png';
+  }
+  if (_containsAny(source, const ['kimi', 'moonshot', '月之暗面'])) {
+    return 'assets/model_logos/kimi.png';
+  }
+  if (_containsAny(source, const ['gemini', 'google', 'gemma', '谷歌'])) {
+    return 'assets/model_logos/gemini.png';
+  }
+  return null;
+}
+
+bool _containsAny(String source, List<String> aliases) => aliases.any(source.contains);
 
 class _SheetTile extends StatelessWidget {
   const _SheetTile({

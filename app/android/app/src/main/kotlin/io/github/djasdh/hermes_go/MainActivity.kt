@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.provider.Settings
 import android.content.Intent
 import android.content.res.Configuration
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.media.AudioManager
 import android.os.Build
@@ -201,6 +202,35 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "getTimeZoneId" -> result.success(TimeZone.getDefault().id)
                 "getStorageDir" -> result.success(filesDir.absolutePath)
+                "permissionStatus" -> {
+                    val manager = getSystemService(NotificationManager::class.java)
+                    result.success(mapOf(
+                        "notification" to manager.areNotificationsEnabled(),
+                        "microphone" to (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
+                        "camera" to (checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED),
+                    ))
+                }
+                "requestPermission" -> {
+                    val permission = call.argument<String>("permission")
+                    val androidPermission = when (permission) {
+                        "notification" -> if (Build.VERSION.SDK_INT >= 33) android.Manifest.permission.POST_NOTIFICATIONS else null
+                        "microphone" -> android.Manifest.permission.RECORD_AUDIO
+                        "camera" -> android.Manifest.permission.CAMERA
+                        else -> null
+                    }
+                    if (androidPermission == null) {
+                        result.success(false)
+                    } else if (checkSelfPermission(androidPermission) == PackageManager.PERMISSION_GRANTED) {
+                        result.success(true)
+                    } else {
+                        requestPermissions(arrayOf(androidPermission), when (permission) {
+                            "notification" -> 4712
+                            "microphone" -> 4713
+                            else -> 4714
+                        })
+                        result.success(true)
+                    }
+                }
                 "notificationSettings" -> {
                     val manager = getSystemService(NotificationManager::class.java)
                     if (Build.VERSION.SDK_INT >= 33 && !manager.areNotificationsEnabled() &&

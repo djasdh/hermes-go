@@ -36,6 +36,27 @@ class _TestController extends HermesChatController {
 }
 
 void main() {
+  test('model provider logos resolve from provider or model identifiers', () {
+    expect(hermesModelProviderLogoAsset(provider: 'deepseek'), 'assets/model_logos/deepseek.svg');
+    expect(hermesModelProviderLogoAsset(provider: 'openai-api'), 'assets/model_logos/openai.svg');
+    expect(hermesModelProviderLogoAsset(model: 'anthropic/claude-sonnet-4'), 'assets/model_logos/anthropic.svg');
+    expect(hermesModelProviderLogoAsset(provider: 'zhipuai', model: 'glm-4.5'), 'assets/model_logos/zai.png');
+    expect(hermesModelProviderLogoAsset(provider: 'moonshot', model: 'kimi-k2'), 'assets/model_logos/kimi.png');
+    expect(hermesModelProviderLogoAsset(provider: 'google', model: 'gemini-2.5-pro'), 'assets/model_logos/gemini.png');
+    expect(
+      hermesModelProviderLogoAsset(provider: 'auto', model: 'glm-5.3-flash', providerLabel: 'Z.ai 智谱'),
+      'assets/model_logos/zai.png',
+    );
+    expect(
+      hermesModelProviderLogoAsset(provider: 'auto', model: 'gemini-4-argon', providerLabel: 'Google'),
+      'assets/model_logos/gemini.png',
+    );
+    expect(hermesModelProviderLogoAsset(provider: 'auto', model: 'gpt-5'), 'assets/model_logos/openai.svg');
+    expect(hermesModelProviderLogoAsset(provider: 'auto', model: 'o3'), 'assets/model_logos/openai.svg');
+    expect(hermesModelProviderLogoAsset(provider: 'auto', model: 'qwen3.7-plus'), 'assets/model_logos/qwen.png');
+    expect(hermesModelProviderLogoAsset(provider: 'custom'), isNull);
+  });
+
   testWidgets('message list follows near-bottom updates without yanking a reader who scrolled up', (tester) async {
     tester.view.physicalSize = const Size(1170, 2532);
     tester.view.devicePixelRatio = 3.0;

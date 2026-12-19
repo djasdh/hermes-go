@@ -1057,6 +1057,16 @@ class HermesChatController extends ChangeNotifier {
     final resolvedProvider = _text(result['provider']) ?? requestedProvider;
     final deferred = _text(result['status']) == 'deferred';
 
+    // Update the live selection as soon as Hermes commits it. The subsequent
+    // model.options refresh is useful for the picker, but can be delayed or
+    // return an older snapshot; it must not make the corner and composer logos
+    // visibly lag behind a successful model switch.
+    if (!deferred) {
+      currentModel = resolvedModel;
+      currentProvider = resolvedProvider;
+      _notify();
+    }
+
     var defaultSaved = false;
     String? defaultNote;
     if (makeDefault) {
@@ -1086,6 +1096,13 @@ class HermesChatController extends ChangeNotifier {
     }
 
     await loadModels(silent: true);
+    if (!deferred) {
+      // Keep the committed session result authoritative if model.options was
+      // stale or omitted the top-level selection fields.
+      currentModel = resolvedModel;
+      currentProvider = resolvedProvider;
+      _notify();
+    }
     final buffer = StringBuffer();
     if (deferred) {
       buffer.write('模型将在下一轮开始生效');
@@ -2829,9 +2846,11 @@ class HermesChatController extends ChangeNotifier {
         _applyLocalSessionTitle(_storedSessionId ?? _sessionId, title);
       }
       final model = state['model'];
-      if (model is String) currentModel = model;
+      if (model is String && model.trim().isNotEmpty) currentModel = model;
       final provider = state['provider'];
-      if (provider is String) currentProvider = provider;
+      if (provider is String && provider.trim().isNotEmpty && provider.trim().toLowerCase() != 'unknown') {
+        currentProvider = provider;
+      }
       final generation = _int(state['executionGeneration']) ?? _int(state['execution_generation']);
       if (generation != null) _executionGeneration = generation;
       final busyRaw = state['busy'];
