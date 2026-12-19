@@ -28,6 +28,7 @@ EXPECTED = {
     "android_shell", "diagnostics", "mascot",
     "media", "video", "audio", "contacts", "notifications", "embedding",
     "vectors", "vision", "annotation", "resources", "search",
+    "models", "permissions", "index",
 }
 
 

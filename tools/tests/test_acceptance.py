@@ -1,4 +1,4 @@
-"""通过真实 stdio MCP 进程对 38 个合成工具做黑盒验收。
+"""通过真实 stdio MCP 进程对 41 个合成工具做黑盒验收。
 
 只使用 Python 标准库，不导入合成实现；无网络、无真机。公共客户端供 fuzz 复用。
 """
@@ -28,6 +28,7 @@ EXPECTED_TOOLS = {
     "android_shell", "diagnostics", "mascot",
     "media", "video", "audio", "contacts", "notifications", "embedding",
     "vectors", "vision", "annotation", "resources", "search",
+    "models", "permissions", "index",
     "photos_recent", "photo_view", "notify_user", "recent_notices", "map_open",
     "reminder", "public_lookup",
     "get_media_result", "resume_media",
@@ -327,7 +328,7 @@ class ProtocolAcceptanceTests(AcceptanceBase):
         assert isinstance(tools, list)
         names = {tool.get("name") for tool in tools if isinstance(tool, dict)}
         self.assertEqual(names, EXPECTED_TOOLS)
-        self.assertEqual(len(tools), 38)
+        self.assertEqual(len(tools), 41)
         for tool in tools:
             assert isinstance(tool, dict)
             schema = tool.get("inputSchema")

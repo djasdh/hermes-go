@@ -442,6 +442,8 @@ class NewGroupSdkTests(unittest.TestCase):
                 return ok(job_item("sync-1"))
             if full_name == "phone_index" and args.get("action") == "pause":
                 return ok(job_item("sync-1", "paused"))
+            if full_name == "phone_index" and args.get("action") == "resume":
+                return ok(job_item("sync-1", "running"))
             if full_name == "phone_index" and args.get("action") == "status":
                 return ok({"state": "idle"})
             if full_name == "phone_index" and args.get("action") == "failures":

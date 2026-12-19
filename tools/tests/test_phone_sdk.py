@@ -124,6 +124,7 @@ class PhoneSdkTests(unittest.TestCase):
             "handoff", "android_shell",
             "media", "video", "audio", "contacts", "notifications", "embedding",
             "vectors", "vision", "annotation", "resources", "search",
+            "models", "permissions", "index",
         })
 
         # 返回列表为副本，调用方修改不会污染内部状态。
