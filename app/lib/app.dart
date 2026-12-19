@@ -112,6 +112,21 @@ class _HermesAppState extends ConsumerState<HermesApp> with WidgetsBindingObserv
   @override
   void didChangePlatformBrightness() => setState(() {});
 
+  void _applyOrientation(InterfaceSettings settings) {
+    unawaited(
+      SystemChrome.setPreferredOrientations(
+        settings.allowLandscape
+            ? const [
+                DeviceOrientation.portraitUp,
+                DeviceOrientation.portraitDown,
+                DeviceOrientation.landscapeLeft,
+                DeviceOrientation.landscapeRight,
+              ]
+            : const [DeviceOrientation.portraitUp, DeviceOrientation.portraitDown],
+      ),
+    );
+  }
+
   void _themesFor(AppAccent accent, bool english, bool glassBlur, bool instantPages, bool fluid) {
     final changed =
         accent != _accent ||
@@ -177,6 +192,7 @@ class _HermesAppState extends ConsumerState<HermesApp> with WidgetsBindingObserv
     unawaited(RefreshRateService.instance.setMode(ref.watch(performancePrefsProvider.select((p) => p.refreshRate))));
     final locale = _resolveLocale();
     final interfaceSettings = ref.watch(interfaceSettingsProvider);
+    _applyOrientation(interfaceSettings);
     final performance = ref.watch(
       performanceDefaultsProvider.select(
         (p) => (

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:video_player/video_player.dart';
 
 /// 围栏代码块（`pre`）自定义渲染：支持自动换行与左侧行号列。
 ///
@@ -238,19 +239,40 @@ class HermesMarkdown extends StatelessWidget {
 
 final RegExp _hermesMediaMarkdown = RegExp(r'\[([^\]\n]*)\]\(\s*#media(?:-image)?:([^\s)]+)\s*\)');
 final RegExp _hermesMediaLine = RegExp(r'(?<![\w])MEDIA:(/[^\s\n<>]+)', multiLine: true);
+final RegExp _hermesVideoLink = RegExp(r'\[([^\]\n]*)\]\((hermes-media:[^\s)]+)\)', caseSensitive: false);
+final RegExp _videoLabel = RegExp(
+  r'Video:\s*(?:\[([^\]]+)\]\(([^)]+)\)|([^\s<>]+\.(?:mp4|webm|mov|m4v)))',
+  caseSensitive: false,
+);
 
 String _promoteHermesMedia(String source) {
   var result = source.replaceAllMapped(_hermesMediaMarkdown, (match) {
     final label = match.group(1) ?? '图片';
     final encoded = match.group(2)!;
     final decoded = Uri.decodeComponent(encoded);
-    if (!_looksLikeImagePath(decoded)) return match.group(0)!;
+    if (!_looksLikeImagePath(decoded) && !_looksLikeVideoPath(decoded)) return match.group(0)!;
     return '![$label](hermes-media:$encoded)';
   });
   result = result.replaceAllMapped(_hermesMediaLine, (match) {
     final path = match.group(1)!;
-    if (!_looksLikeImagePath(path)) return match.group(0)!;
+    if (!_looksLikeImagePath(path) && !_looksLikeVideoPath(path)) return match.group(0)!;
     return '![${path.split('/').last}](hermes-media:${Uri.encodeComponent(path)})';
+  });
+  result = result.replaceAllMapped(_hermesVideoLink, (match) {
+    final label = match.group(1)!;
+    final target = match.group(2)!;
+    final raw = target.substring('hermes-media:'.length);
+    if (!_looksLikeVideoPath(Uri.decodeComponent(raw))) return match.group(0)!;
+    return '![$label]($target)';
+  });
+  // Some agents reply with `Video: filename.mp4` after copying the artifact
+  // into the workspace instead of using the MEDIA protocol. Turn that form
+  // into the same local-media widget used by explicit MEDIA paths.
+  result = result.replaceAllMapped(_videoLabel, (match) {
+    final label = match.group(1) ?? match.group(3)!;
+    final target = match.group(2) ?? label;
+    final path = target.startsWith('/') ? target : '/root/workspace/$target';
+    return '![${label.split('/').last}](hermes-media:${Uri.encodeComponent(path)})';
   });
   return result;
 }
@@ -258,8 +280,15 @@ String _promoteHermesMedia(String source) {
 bool _looksLikeImagePath(String path) =>
     RegExp(r'\.(?:png|jpe?g|gif|webp|bmp)(?:$|[?#])', caseSensitive: false).hasMatch(path);
 
+bool _looksLikeVideoPath(String path) =>
+    RegExp(r'\.(?:mp4|webm|mov|m4v)(?:$|[?#])', caseSensitive: false).hasMatch(path);
+
 final RegExp _bareImageUrl = RegExp(
   r'(?<![\[(])(https?://\S+?\.(?:png|jpe?g|gif|webp)(?:\?\S*)?)(?!\S*\])',
+  caseSensitive: false,
+);
+final RegExp _bareVideoUrl = RegExp(
+  r'(?<![\[(])(https?://\S+?\.(?:mp4|webm|mov|m4v)(?:\?\S*)?)(?!\S*\])',
   caseSensitive: false,
 );
 
@@ -278,6 +307,12 @@ String _promoteBareImageUrls(String source) {
       if (before.endsWith('](') || before.endsWith('![') || before.endsWith(']')) return url;
       return '![$url]($url)';
     });
+    lines[i] = lines[i].replaceAllMapped(_bareVideoUrl, (match) {
+      final url = match.group(1)!;
+      final before = lines[i].substring(0, match.start);
+      if (before.endsWith('](') || before.endsWith('![') || before.endsWith(']')) return url;
+      return '![$url]($url)';
+    });
   }
   return lines.join('\n');
 }
@@ -292,11 +327,14 @@ class _HermesImage extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     if (uri.scheme == 'hermes-media') {
+      final path = Uri.decodeComponent(uri.toString().substring('hermes-media:'.length));
+      if (_looksLikeVideoPath(path)) return _HermesLocalMediaVideo(uri: uri, alt: alt);
       return _HermesLocalMediaImage(uri: uri, alt: alt);
     }
     if (uri.scheme != 'http' && uri.scheme != 'https') {
       return _imageError(context, '图片地址不可由手机直接读取');
     }
+    if (_looksLikeVideoPath(uri.toString())) return _HermesVideo(source: uri.toString(), alt: alt);
     return ConstrainedBox(
       constraints: const BoxConstraints(maxHeight: 360),
       child: _InlineInteractiveImage(
@@ -384,6 +422,145 @@ class _HermesLocalMediaImageState extends State<_HermesLocalMediaImage> {
         if (file == null) return const SizedBox.shrink();
         return _InlineInteractiveImage(image: FileImage(file), source: file.path, semanticLabel: widget.alt);
       },
+    );
+  }
+}
+
+class _HermesLocalMediaVideo extends StatefulWidget {
+  const _HermesLocalMediaVideo({required this.uri, this.alt});
+  final Uri uri;
+  final String? alt;
+
+  @override
+  State<_HermesLocalMediaVideo> createState() => _HermesLocalMediaVideoState();
+}
+
+class _HermesLocalMediaVideoState extends State<_HermesLocalMediaVideo> {
+  Future<File?>? _file;
+
+  @override
+  void initState() {
+    super.initState();
+    _file = _resolve();
+  }
+
+  Future<File?> _resolve() async {
+    final raw = widget.uri.toString().substring('hermes-media:'.length);
+    final guestPath = Uri.decodeComponent(raw);
+    if (!guestPath.startsWith('/')) return null;
+    if (guestPath.startsWith('/data/')) return File(guestPath);
+    final storage = await const MethodChannel('hermes/app').invokeMethod<String>('getStorageDir');
+    if (storage == null || storage.isEmpty) return null;
+    if (guestPath == '/root' || guestPath.startsWith('/root/')) {
+      final suffix = guestPath == '/root' ? '' : guestPath.substring('/root'.length);
+      return File('$storage/hermes/home$suffix');
+    }
+    if (guestPath == '/tmp' || guestPath.startsWith('/tmp/')) {
+      final suffix = guestPath == '/tmp' ? '' : guestPath.substring('/tmp'.length);
+      return File('${Directory(storage).parent.path}/cache/hermes-proot$suffix');
+    }
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<File?>(
+    future: _file,
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const SizedBox(height: 160, child: Center(child: CircularProgressIndicator()));
+      }
+      final file = snapshot.data;
+      if (file == null) return const SizedBox(height: 80, child: Center(child: Icon(Icons.broken_image_outlined)));
+      return _HermesVideo(source: file.path, file: file, alt: widget.alt);
+    },
+  );
+}
+
+class _HermesVideo extends StatefulWidget {
+  const _HermesVideo({required this.source, this.file, this.alt});
+  final String source;
+  final File? file;
+  final String? alt;
+
+  @override
+  State<_HermesVideo> createState() => _HermesVideoState();
+}
+
+class _HermesVideoState extends State<_HermesVideo> {
+  late final VideoPlayerController _controller;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = widget.file == null
+        ? VideoPlayerController.networkUrl(Uri.parse(widget.source))
+        : VideoPlayerController.file(widget.file!);
+    _controller
+        .initialize()
+        .then((_) {
+          if (mounted) setState(() {});
+        })
+        .catchError((Object error) {
+          if (mounted) setState(() => _error = '视频无法播放：${error.toString()}');
+        });
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_error != null) {
+      return _videoError(context, _error!);
+    }
+    if (!_controller.value.isInitialized) {
+      return const SizedBox(height: 160, child: Center(child: CircularProgressIndicator()));
+    }
+    final ratio = _controller.value.aspectRatio == 0 ? 16 / 9 : _controller.value.aspectRatio;
+    return GestureDetector(
+      onTap: () => setState(() {
+        if (_controller.value.isPlaying) {
+          _controller.pause();
+        } else {
+          _controller.play();
+        }
+      }),
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          AspectRatio(aspectRatio: ratio, child: VideoPlayer(_controller)),
+          if (!_controller.value.isPlaying)
+            const DecoratedBox(
+              decoration: BoxDecoration(color: Colors.black45, shape: BoxShape.circle),
+              child: Padding(
+                padding: EdgeInsets.all(12),
+                child: Icon(Icons.play_arrow_rounded, color: Colors.white, size: 32),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _videoError(BuildContext context, String message) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: scheme.errorContainer, borderRadius: BorderRadius.circular(12)),
+      child: Row(
+        children: [
+          Icon(Icons.video_file_outlined, color: scheme.onErrorContainer),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(message, style: TextStyle(color: scheme.onErrorContainer)),
+          ),
+        ],
+      ),
     );
   }
 }

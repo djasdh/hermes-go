@@ -470,14 +470,18 @@ class HermesChatController extends ChangeNotifier {
   Future<void> initialize() => _initializeFuture ??= _initialize();
 
   Future<void> startVoiceRecording() async {
-    final sessionId = _sessionId;
-    if (sessionId == null || sessionId.isEmpty) {
-      error = '请先建立对话后再使用语音输入';
-      _notify();
-      return;
-    }
     if (voiceRecording) return;
     try {
+      // Voice input is also a valid first action in a fresh chat. Create the
+      // same canonical session used by text submission before starting ASR.
+      await _ensureConnected();
+      await _ensureSession();
+      final sessionId = _sessionId;
+      if (sessionId == null || sessionId.isEmpty) {
+        throw const HermesRuntimeException('SESSION_CREATE_FAILED', '无法创建对话');
+      }
+      // Enable voice mode before starting the recorder.
+      await _gatewayRequest('voice.toggle', {'action': 'on', ..._profileFields()});
       await _gatewayRequest('voice.record', {'action': 'start', 'session_id': sessionId, ..._profileFields()});
       voiceRecording = true;
       voiceDraft = '';

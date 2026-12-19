@@ -61,7 +61,7 @@ class HermesChatPage extends ConsumerStatefulWidget {
   ConsumerState<HermesChatPage> createState() => _HermesChatPageState();
 }
 
-class _HermesChatPageState extends ConsumerState<HermesChatPage> {
+class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBindingObserver {
   late final HermesChatController _controller;
   late final PetController _pet;
   static const _imageChannel = MethodChannel('hermes/app');
@@ -96,6 +96,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _controller = widget.live.chat;
     _pet = PetController();
     _chatSignatureCache = _chatSignature();
@@ -114,6 +115,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _turnTimer?.cancel();
     _resourceTimer?.cancel();
     _resources?.dispose();
@@ -132,6 +134,32 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
 
   void _onComposerFocusChanged() {
     _pet.inputFocus = _composerFocus.hasFocus;
+    if (_composerFocus.hasFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scroll.hasClients) return;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_scroll.hasClients) return;
+          _scroll.animateTo(
+            _scroll.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+          );
+        });
+      });
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (!_composerFocus.hasFocus) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      _scroll.animateTo(
+        _scroll.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+      );
+    });
   }
 
   String _chatSignature() {
@@ -1108,46 +1136,55 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
   Widget _topBar(BuildContext context, PetPalette palette) {
     final scheme = Theme.of(context).colorScheme;
     final miniPet = _miniPetActivity();
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 8, 14, 6),
-      child: Row(
-        children: [
-          _CircleButton(
-            icon: Icons.history_rounded,
-            tooltip: '历史会话',
-            onTap: () => unawaited(showHermesHistorySheet(context, _controller)),
-          ),
-          const SizedBox(width: 12),
-          MiniPetAvatar(palette: palette, activity: miniPet.activity, toolName: miniPet.toolName),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              'Hermes',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AppType.wordmark(size: 23, color: scheme.onSurface).copyWith(height: 1.15, letterSpacing: 0.2),
-            ),
-          ),
-          _CompactEmptyStateActions(
-            controller: _controller,
-            onRuntime: _handleEmptyRuntimeAction,
-            onModel: () => unawaited(showHermesModelSheet(context, _controller)),
-          ),
-          const SizedBox(width: 6),
-          if (_controller.starting)
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.maxWidth < 430;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 6),
+          child: Row(
+            children: [
+              _CircleButton(
+                icon: Icons.history_rounded,
+                tooltip: '历史会话',
+                onTap: () => unawaited(showHermesHistorySheet(context, _controller)),
               ),
-            ),
-          _LiveButton(onTap: _openLive),
-          const SizedBox(width: 8),
-          _CircleButton(icon: Icons.more_horiz_rounded, tooltip: '更多', onTap: () => unawaited(_showMoreSheet())),
-        ],
-      ),
+              const SizedBox(width: 12),
+              MiniPetAvatar(palette: palette, activity: miniPet.activity, toolName: miniPet.toolName),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Hermes',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppType.wordmark(size: 23, color: scheme.onSurface).copyWith(height: 1.15, letterSpacing: 0.2),
+                ),
+              ),
+              if (!compact) ...[
+                _CompactEmptyStateActions(
+                  controller: _controller,
+                  onRuntime: _handleEmptyRuntimeAction,
+                  onModel: () => unawaited(showHermesModelSheet(context, _controller)),
+                ),
+                const SizedBox(width: 6),
+              ],
+              if (_controller.starting)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary),
+                  ),
+                ),
+              _LiveButton(onTap: _openLive),
+              if (!compact) ...[
+                const SizedBox(width: 8),
+                _CircleButton(icon: Icons.more_horiz_rounded, tooltip: '更多', onTap: () => unawaited(_showMoreSheet())),
+              ],
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -1285,7 +1322,6 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
 
   Widget _composerArea(BuildContext context, {required bool expanded, required bool busy}) {
     final scheme = Theme.of(context).colorScheme;
-    final surfaces = AppSurfaces.of(context);
     final running = _controller.turnRunning;
     final hasContent = _composer.text.trim().isNotEmpty || _controller.pendingImages.isNotEmpty;
     final showStop = running && !hasContent;
@@ -1327,12 +1363,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> {
     );
 
     final plus = _ComposerPlusButton(onTap: canAttach ? () => unawaited(_pickImages()) : null);
-    final modelGlyph = _ModelGlyph(
-      size: 20,
-      color: scheme.primary,
-      eyeColor: surfaces.chrome.fallbackFill,
-      logoAsset: _modelProviderLogoAsset(_controller),
-    );
+    final modelGlyph = _ModelGlyph(size: 20, color: scheme.primary, logoAsset: _modelProviderLogoAsset(_controller));
 
     if (!expanded) {
       return Padding(
@@ -2370,11 +2401,10 @@ class _SendButton extends StatelessWidget {
 
 /// 输入条里的小鲸鱼模型标记，用当前主题的主色绘制。
 class _ModelGlyph extends StatelessWidget {
-  const _ModelGlyph({required this.size, required this.color, required this.eyeColor, this.logoAsset});
+  const _ModelGlyph({required this.size, required this.color, this.logoAsset});
 
   final double size;
   final Color color;
-  final Color eyeColor;
   final String? logoAsset;
 
   @override
@@ -2383,9 +2413,7 @@ class _ModelGlyph extends StatelessWidget {
       width: size,
       height: size,
       child: logoAsset == null
-          ? CustomPaint(
-              painter: _ModelGlyphPainter(color: color, eyeColor: eyeColor),
-            )
+          ? Icon(Icons.auto_awesome_rounded, size: size, color: color)
           : _ModelBrandLogo(asset: logoAsset!),
     );
   }
@@ -2413,47 +2441,6 @@ class _ModelBrandLogo extends StatelessWidget {
     }
     return child;
   }
-}
-
-class _ModelGlyphPainter extends CustomPainter {
-  const _ModelGlyphPainter({required this.color, required this.eyeColor});
-
-  final Color color;
-  final Color eyeColor;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width, h = size.height;
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill;
-    // 圆润的身体 + 右侧翘起的尾鳍
-    final body = Path()
-      ..moveTo(w * 0.08, h * 0.56)
-      ..cubicTo(w * 0.08, h * 0.28, w * 0.36, h * 0.22, w * 0.58, h * 0.32)
-      ..cubicTo(w * 0.72, h * 0.38, w * 0.80, h * 0.50, w * 0.78, h * 0.62)
-      ..cubicTo(w * 0.74, h * 0.82, w * 0.42, h * 0.88, w * 0.22, h * 0.78)
-      ..cubicTo(w * 0.13, h * 0.73, w * 0.08, h * 0.66, w * 0.08, h * 0.56)
-      ..close();
-    canvas.drawPath(body, paint);
-    final tail = Path()
-      ..moveTo(w * 0.68, h * 0.40)
-      ..quadraticBezierTo(w * 0.84, h * 0.16, w * 0.96, h * 0.12)
-      ..quadraticBezierTo(w * 0.92, h * 0.30, w * 0.86, h * 0.44)
-      ..quadraticBezierTo(w * 0.78, h * 0.50, w * 0.68, h * 0.40)
-      ..close();
-    canvas.drawPath(tail, paint);
-    final fin = Path()
-      ..moveTo(w * 0.40, h * 0.80)
-      ..quadraticBezierTo(w * 0.46, h * 0.96, w * 0.58, h * 0.92)
-      ..quadraticBezierTo(w * 0.54, h * 0.80, w * 0.46, h * 0.76)
-      ..close();
-    canvas.drawPath(fin, paint);
-    canvas.drawCircle(Offset(w * 0.28, h * 0.52), w * 0.055, Paint()..color = eyeColor);
-  }
-
-  @override
-  bool shouldRepaint(_ModelGlyphPainter oldDelegate) => oldDelegate.color != color || oldDelegate.eyeColor != eyeColor;
 }
 
 class _CompactEmptyStateActions extends StatelessWidget {
