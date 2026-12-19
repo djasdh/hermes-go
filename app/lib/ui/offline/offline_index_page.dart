@@ -27,6 +27,7 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
   bool _busy = false;
   String? _loadError;
   Timer? _pollTimer;
+  int _statusEpoch = 0;
 
   @override
   void initState() {
@@ -59,6 +60,7 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
   Future<void> _load({bool silent = false}) async {
     if (_refreshing) return;
     _refreshing = true;
+    final epoch = _statusEpoch;
     if (!silent && mounted) {
       setState(() {
         _loading = true;
@@ -67,7 +69,7 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
     }
     try {
       final status = await _api.indexStatus();
-      if (!mounted) return;
+      if (!mounted || epoch != _statusEpoch) return;
       setState(() {
         _applyStatus(status);
         _loading = false;
@@ -75,7 +77,7 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
       });
       _syncPollTimer();
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || epoch != _statusEpoch) return;
       if (!silent) {
         setState(() {
           _loading = false;
@@ -97,8 +99,9 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
     final waiting =
         status.state == 'waiting_model' ||
         status.state == 'permission_denied' ||
+        status.waitReason != null ||
         status.sources.any((source) => source.state == 'waiting_model' || source.state == 'permission_denied');
-    final active = !status.paused && (status.running || waiting);
+    final active = !status.paused && (status.running || status.active || waiting);
     if (active) {
       _pollTimer ??= Timer.periodic(const Duration(seconds: 1), (_) => unawaited(_load(silent: true)));
     } else {
@@ -107,13 +110,18 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
     }
   }
 
+  void _applyMutation(OfflineIndexStatus status) {
+    _statusEpoch++;
+    _applyStatus(status);
+  }
+
   Future<void> _run(Future<OfflineIndexStatus> Function() action) async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
       final status = await action();
       if (!mounted) return;
-      setState(() => _applyStatus(status));
+      setState(() => _applyMutation(status));
       _syncPollTimer();
     } catch (error) {
       if (!mounted) return;
@@ -142,7 +150,7 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
             )
           : await _api.indexConfigure(enabledIds);
       if (!mounted) return;
-      setState(() => _applyStatus(next));
+      setState(() => _applyMutation(next));
       _syncPollTimer();
     } catch (error) {
       if (!mounted) return;
@@ -170,7 +178,7 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
         autoSync: next.autoSync,
       );
       if (!mounted) return;
-      setState(() => _applyStatus(updated));
+      setState(() => _applyMutation(updated));
       _syncPollTimer();
     } catch (error) {
       if (!mounted) return;
@@ -298,12 +306,34 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
     return '${time.year}-${two(time.month)}-${two(time.day)} ${two(time.hour)}:${two(time.minute)}';
   }
 
+  String? _waitReasonText(OfflineIndexStatus status) {
+    if (status.paused || status.running) return null;
+    final raw = status.waitReason?.trim();
+    final mapped = switch (raw) {
+      'thermal' => '设备过热（温度过高），等待降温后继续索引',
+      'low_battery' => '电量过低，等待充电后继续索引',
+      'charging' => '等待连接电源充电后继续索引',
+      'queued' => '已排队，等待开始建立索引',
+      'foreground' => '应用在前台，切回后台后继续索引',
+      _ => null,
+    };
+    if (mapped != null) return mapped;
+    if (raw != null && raw.isNotEmpty) return '等待条件满足后继续索引（$raw）';
+    return switch (status.state) {
+      'waiting_model' => '等待嵌入模型可用后继续索引',
+      'permission_denied' => '缺少来源权限，授权后继续索引',
+      _ when status.active => '后台任务已启动，等待执行条件满足后继续索引',
+      _ => null,
+    };
+  }
+
   String _statusLabel(OfflineIndexStatus status) {
     if (status.paused) return '已暂停';
+    final waitingWithReason = !status.running && (status.waitReason != null || status.active);
     return switch (status.state) {
       'running' => '运行中',
       'paused' => '已暂停',
-      'idle' => '空闲',
+      'idle' => waitingWithReason ? '等待中' : '空闲',
       'waiting_model' => '等待模型',
       'permission_denied' => '缺少权限',
       'error' => '错误',
@@ -338,7 +368,10 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
     final scheme = Theme.of(context).colorScheme;
     final paused = status.paused;
     final running = status.running;
-    final stateColor = _stateColor(context, paused ? 'paused' : status.state);
+    final waitReasonText = _waitReasonText(status);
+    final scanning = running && status.total <= 0;
+    final hasProgress = status.total > 0;
+    final stateColor = _stateColor(context, paused || waitReasonText != null ? 'paused' : status.state);
     return Card(
       elevation: 0,
       margin: const EdgeInsets.only(bottom: 12),
@@ -361,20 +394,61 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
                     style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: stateColor),
                   ),
                 ),
-                Text(formatPercent(status.progress), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                if (hasProgress)
+                  Text(
+                    formatPercent(status.progress),
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                  ),
               ],
             ),
             const SizedBox(height: 8),
             ClipRRect(
               borderRadius: BorderRadius.circular(999),
-              child: LinearProgressIndicator(value: status.progress, minHeight: 8),
+              child: LinearProgressIndicator(
+                value: scanning ? null : (hasProgress ? status.progress : 0.0),
+                minHeight: 8,
+              ),
             ),
+            if (waitReasonText != null) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: scheme.tertiary.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 1),
+                      child: Icon(Icons.hourglass_top_rounded, size: 15, color: scheme.tertiary),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        waitReasonText,
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: scheme.tertiary),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 8),
             Row(
               children: [
                 Expanded(
                   child: Text(
-                    '${status.completed} / ${status.total}',
+                    hasProgress
+                        ? '已建立 ${status.completed} / ${status.total}'
+                        : scanning
+                        ? '扫描中'
+                        : waitReasonText != null
+                        ? '等待建立索引'
+                        : paused
+                        ? '已暂停索引'
+                        : '尚未建立索引',
                     style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant, fontWeight: FontWeight.w600),
                   ),
                 ),
@@ -396,17 +470,23 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
                     style: _compactButtonStyle,
                     child: const Text('继续'),
                   )
-                else if (running)
+                else if (running) ...[
                   OutlinedButton(
                     onPressed: _busy ? null : () => unawaited(_run(_api.indexPause)),
                     style: _compactButtonStyle,
                     child: const Text('暂停'),
                   ),
-                OutlinedButton(
-                  onPressed: _busy ? null : () => unawaited(_run(_api.indexSync)),
-                  style: _compactButtonStyle,
-                  child: const Text('同步'),
-                ),
+                  OutlinedButton(
+                    onPressed: _busy ? null : () => unawaited(_run(_api.indexSync)),
+                    style: _compactButtonStyle,
+                    child: const Text('同步'),
+                  ),
+                ] else
+                  FilledButton(
+                    onPressed: _busy ? null : () => unawaited(_run(_api.indexSync)),
+                    style: _compactButtonStyle,
+                    child: const Text('立即建立索引'),
+                  ),
                 OutlinedButton(
                   onPressed: _busy ? null : () => unawaited(_confirmRebuild()),
                   style: _compactButtonStyle,
@@ -550,7 +630,9 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${source.completed} / ${source.total} · ${formatPercent(source.progress)}',
+                        source.total > 0
+                            ? '已建立 ${source.completed} / ${source.total} · ${formatPercent(source.progress)}'
+                            : '尚未建立 · ${formatPercent(source.progress)}',
                         style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
                       ),
                     ],

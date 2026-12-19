@@ -277,6 +277,8 @@ class OfflineIndexStatus {
     required this.progress,
     required this.failedCount,
     required this.sources,
+    this.active = false,
+    this.waitReason,
     this.chargingOnly,
     this.lowBatteryPause,
     this.thermalPause,
@@ -302,6 +304,8 @@ class OfflineIndexStatus {
       progress: progress.clamp(0.0, 1.0).toDouble(),
       failedCount: _int(map['failedCount']).clamp(0, 1 << 30).toInt(),
       sources: [for (final source in _maps(map['sources'])) OfflineIndexSource.parse(source)],
+      active: _maybeBool(map['active']) ?? running,
+      waitReason: _nonEmpty(map['waitReason']) ?? _nonEmpty(map['wait_reason']),
       chargingOnly: _maybeBool(map['chargingOnly']),
       lowBatteryPause: _maybeBool(map['lowBatteryPause']),
       thermalPause: _maybeBool(map['thermalPause']),
@@ -317,6 +321,8 @@ class OfflineIndexStatus {
   final double progress;
   final int failedCount;
   final List<OfflineIndexSource> sources;
+  final bool active;
+  final String? waitReason;
   final bool? chargingOnly;
   final bool? lowBatteryPause;
   final bool? thermalPause;
