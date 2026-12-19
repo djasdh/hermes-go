@@ -152,14 +152,28 @@ internal class MascotFeedState(private val ttlMs: Long = MascotTiming.BUBBLE_TTL
     var expiresAt: Long? = null
         private set
 
+    /** 当前气泡所属会话；null 表示本机工具/手动内容，不区分会话。 */
+    var sessionId: String? = null
+        private set
+
     private var nextSeq = 0L
 
-    fun update(text: String, kind: MascotNoticeKind, now: Long, sticky: Boolean = false): Boolean {
+    fun matchesSession(sessionId: String?): Boolean =
+        sessionId == null || this.sessionId == null || this.sessionId == sessionId
+
+    fun update(
+        text: String,
+        kind: MascotNoticeKind,
+        now: Long,
+        sticky: Boolean = false,
+        sessionId: String? = null,
+    ): Boolean {
         val cleaned = MascotText.clean(text, MascotTiming.NOTICE_MAX_CHARS) ?: return false
         val notice = MascotNotice(++nextSeq, cleaned, kind, sticky, now)
         last = notice
         shown = notice
         expiresAt = notice.expiresAt(ttlMs)
+        this.sessionId = sessionId?.trim()?.takeIf { it.isNotEmpty() }
         revision++
         return true
     }
@@ -192,13 +206,72 @@ internal class MascotFeedState(private val ttlMs: Long = MascotTiming.BUBBLE_TTL
         return true
     }
 
+    /** 只有同一会话的移除才能清掉当前内容；旧任务迟到的清理不能抹掉新回复。 */
+    fun clearSession(sessionId: String?): Boolean {
+        if (!matchesSession(sessionId)) return false
+        reset()
+        return true
+    }
+
+    fun clearFeed(sessionId: String?): Boolean {
+        if (!matchesSession(sessionId)) return false
+        // 会话暂无新内容/切走时只收气泡，保留最近正文供回看与输入框预览；
+        // 归属解绑后，真正会话移除仍能收掉这份无气泡历史。
+        val changed = clearShown()
+        this.sessionId = null
+        return changed
+    }
+
     fun reset() {
         last = null
         shown = null
         expiresAt = null
+        sessionId = null
         nextSeq = 0L
         revision++
     }
+}
+
+/**
+ * 宿主可见性与气泡的组合状态，供 [MascotOverlay] 与 JVM 回归测试共用：
+ * 自动唤起保留、用户隐藏、真正会话移除、会话内新回复重计时和旧任务晚到清理互不串扰。
+ */
+internal class MascotState(private val ttlMs: Long = MascotTiming.BUBBLE_TTL_MS) {
+    val visibility = MascotVisibilityState()
+    val feed = MascotFeedState(ttlMs)
+
+    /** 返回是否刚进入自动显示范围（用于重新展示仍有效的旧气泡）。 */
+    fun setAutoVisible(on: Boolean): Boolean {
+        val was = visibility.autoVisible
+        visibility.setAutoVisible(on)
+        return on && !was
+    }
+
+    fun showManual() = visibility.showManual()
+
+    fun hideManual(): Boolean {
+        visibility.hideManual()
+        feed.clearShown()
+        return true
+    }
+
+    /** 真正会话移除/断线：只清理匹配会话的气泡，并收掉保留的小球。 */
+    fun clearSession(sessionId: String?): Boolean {
+        val matched = feed.clearSession(sessionId)
+        if (matched) visibility.clearForSession()
+        return matched
+    }
+
+    fun clearFeed(sessionId: String?): Boolean = feed.clearFeed(sessionId)
+
+    fun collapse(): Boolean = feed.clearShown()
+
+    fun recall(now: Long): Boolean = feed.recall(now)
+
+    fun expire(now: Long): Boolean = feed.expire(now)
+
+    fun avatarVisible(promptActive: Boolean = false): Boolean =
+        visibility.avatarVisible(promptActive)
 }
 
 internal object MascotText {

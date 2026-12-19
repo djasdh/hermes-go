@@ -51,6 +51,7 @@ internal class HermesNotifications(
     private var lifecycle = 0
     private var lastMascotFeedSignature: String? = null
     private var lastMascotSessionId: String? = null
+    private var lastMascotFeedSessionId: String? = null
     private var lastMascotPromptKey: String? = null
     private var mascotPromptDismissed: String? = null
 
@@ -96,6 +97,7 @@ internal class HermesNotifications(
                 lastMascotPromptKey = null
                 lastMascotFeedSignature = null
                 lastMascotSessionId = null
+                lastMascotFeedSessionId = null
                 mascotPromptDismissed = null
             }
             publishMascot()
@@ -110,11 +112,12 @@ internal class HermesNotifications(
         lastMascotPromptKey = null
         lastMascotFeedSignature = null
         lastMascotSessionId = null
+        lastMascotFeedSessionId = null
         mascotPromptDismissed = null
         if (host != null) {
             if (promptKey != null) host.dismissPrompt(promptKey, "session-ended")
             // 只撤回该 Hermes 会话的气泡/授权反问；不误伤同进程的手机确认卡片或其他会话的工具反问。
-            if (session != null) host.clearSession(session) else host.clearFeed(null)
+            if (session != null) host.clearSession(session) else host.clearSession(null)
         }
     }
 
@@ -311,6 +314,7 @@ internal class HermesNotifications(
                 if (accepted) {
                     lastMascotSessionId = port.sessionId
                     lastMascotFeedSignature = null
+                    lastMascotFeedSessionId = null
                 }
             }
             return
@@ -322,6 +326,7 @@ internal class HermesNotifications(
         val feed = state.mascotFeed()
         if (feed != null) {
             lastMascotSessionId = feed.sessionId
+            lastMascotFeedSessionId = feed.sessionId
             if (lastMascotFeedSignature != feed.signature) {
                 val kind = if (feed.kind == "tool") MascotNoticeKind.TOOL else MascotNoticeKind.REPLY
                 if (host.publishFeed(feed.sessionId, feed.text, kind)) {
@@ -329,9 +334,16 @@ internal class HermesNotifications(
                 }
             }
         } else {
+            // 没有新内容时不主动清掉当前气泡：最后一次结果继续走完整的 5 秒计时并保留历史，
+            // 也不误伤手机操控或其他来源已经发布的同进程气泡；只有真正切到别的会话才撤旧气泡。
+            val previousFeedSession = lastMascotFeedSessionId
+            val currentSession = state.sessionId
+            if (previousFeedSession != null && currentSession != null && previousFeedSession != currentSession) {
+                host.clearFeed(previousFeedSession)
+            }
             lastMascotFeedSignature = null
-            host.clearFeed(lastMascotSessionId)
-            lastMascotSessionId = state.sessionId
+            lastMascotFeedSessionId = currentSession
+            lastMascotSessionId = currentSession
         }
     }
 

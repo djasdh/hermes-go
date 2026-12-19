@@ -75,6 +75,75 @@ class MascotModelTest {
         assertTrue(v.avatarVisible(promptActive = true))
     }
 
+    @Test fun taskEndRetainsBallAndLastResultThenBubbleExpiresWhileHistoryStays() {
+        val state = MascotState()
+        state.setAutoVisible(true)
+        assertTrue(state.avatarVisible())
+        assertTrue(state.feed.update("正在执行工具", MascotNoticeKind.TOOL, now = 1_000, sessionId = "s1"))
+
+        // 真实任务收尾：悬浮条移除（自动范围关闭），但不清理会话；小球和气泡都保留。
+        state.setAutoVisible(false)
+        assertTrue("任务结束后小球保留", state.avatarVisible())
+        assertEquals("正在执行工具", state.feed.shown?.text)
+
+        // 最后一次结果从更新时刻起完整保留 5 秒；到期只收气泡，保留历史和头像。
+        assertTrue(state.feed.update("最后结果", MascotNoticeKind.REPLY, now = 4_000, sessionId = "s1"))
+        assertEquals(9_000L, state.feed.expiresAt)
+        assertFalse(state.expire(8_999))
+        assertEquals("最后结果", state.feed.shown?.text)
+        assertTrue(state.expire(9_000))
+        assertNull(state.feed.shown)
+        assertEquals("最后结果", state.feed.last?.text)
+        assertTrue(state.avatarVisible())
+    }
+
+    @Test fun newReplyRestartsFiveSecondsAndOldTaskCleanupCannotClearIt() {
+        val state = MascotState()
+        state.setAutoVisible(true)
+        state.feed.update("旧任务结果", MascotNoticeKind.REPLY, now = 1_000, sessionId = "old")
+        state.setAutoVisible(false)
+
+        // 新回复覆盖旧内容并重新计时；旧任务迟到的清理只属于旧会话，不能清掉新回复或小球。
+        assertTrue(state.feed.update("新回复", MascotNoticeKind.REPLY, now = 4_000, sessionId = "new"))
+        assertEquals(9_000L, state.feed.expiresAt)
+        assertFalse(state.clearFeed("old"))
+        assertFalse(state.clearSession("old"))
+        assertEquals("新回复", state.feed.shown?.text)
+        assertTrue(state.avatarVisible())
+        assertFalse(state.expire(8_999))
+        assertEquals("新回复", state.feed.shown?.text)
+        assertTrue(state.expire(9_000))
+        assertNull(state.feed.shown)
+        assertEquals("新回复", state.feed.last?.text)
+    }
+
+    @Test fun userHideAndTrueSessionRemovalAreDistinctFromTaskEnd() {
+        val hidden = MascotState()
+        hidden.setAutoVisible(true)
+        hidden.feed.update("保留历史", MascotNoticeKind.REPLY, now = 1_000, sessionId = "s1")
+        hidden.setAutoVisible(false)
+        assertTrue(hidden.hideManual())
+        assertFalse(hidden.avatarVisible())
+        assertNull(hidden.feed.shown)
+        assertEquals("保留历史", hidden.feed.last?.text)
+        // 隐藏后普通会话更新不会自动弹回；下一次主屏操控自动范围才重新出现。
+        hidden.setAutoVisible(false)
+        assertFalse(hidden.avatarVisible())
+        hidden.setAutoVisible(true)
+        assertTrue(hidden.avatarVisible())
+
+        val removed = MascotState()
+        removed.setAutoVisible(true)
+        removed.feed.update("普通结果", MascotNoticeKind.REPLY, now = 1_000, sessionId = "s1")
+        removed.setAutoVisible(false)
+        assertTrue(removed.clearSession("s1"))
+        assertNull(removed.feed.shown)
+        assertNull(removed.feed.last)
+        assertFalse(removed.avatarVisible())
+        // 待处理授权/反问仍由活动卡片强制保持显示。
+        assertTrue(removed.avatarVisible(promptActive = true))
+    }
+
     @Test fun blankTextNeverReplacesCurrentNoticeAndCollapseKeepsLast() {
         val feed = MascotFeedState()
         assertFalse(feed.update("  \u0000\n ", MascotNoticeKind.REPLY, now = 0))
@@ -87,6 +156,10 @@ class MascotModelTest {
         assertEquals("保留", feed.last?.text)
         assertTrue(feed.recall(30))
         assertEquals(5_030L, feed.expiresAt)
+        // clearFeed 只收气泡保留最近历史，用于会话暂无新内容/切换气泡的路径。
+        assertTrue(feed.clearFeed(null))
+        assertNull(feed.shown)
+        assertEquals("保留", feed.last?.text)
     }
 
     @Test fun textCleaningDropsControlCharactersAndDoesNotSplitSurrogates() {

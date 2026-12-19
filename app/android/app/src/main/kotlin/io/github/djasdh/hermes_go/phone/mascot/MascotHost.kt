@@ -14,13 +14,13 @@ internal interface MascotHost {
     fun setAutoVisible(on: Boolean)
 
     /** Agent 主动召唤：显示吉祥物；text 非空时同时显示一条气泡。 */
-    fun show(mood: MascotMood?, text: String?): Boolean
+    fun show(mood: MascotMood?, text: String?, sessionId: String? = null): Boolean
 
     /** 隐藏吉祥物；有待处理授权/反问时保持该卡片并返回 false。 */
     fun hide(): Boolean
 
     /** Live 文本：设置气泡内容（新内容覆盖旧内容），并确保吉祥物可见。最后更新 5 秒后气泡消失。 */
-    fun updateLive(text: String, kind: MascotNoticeKind, mood: MascotMood?): Boolean
+    fun updateLive(text: String, kind: MascotNoticeKind, mood: MascotMood?, sessionId: String? = null): Boolean
 
     /** 收起气泡但保留吉祥物；有待处理授权/反问时不收起并返回 false。 */
     fun collapse(): Boolean

@@ -269,13 +269,13 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
             onMain(1_000) { if (!destroying) mascotUi.setAutoVisible(on) }
         }
 
-        override fun show(mood: MascotMood?, text: String?): Boolean =
-            onMain(1_500) { !destroying && mascotUi.show(mood, text) } ?: false
+        override fun show(mood: MascotMood?, text: String?, sessionId: String?): Boolean =
+            onMain(1_500) { !destroying && mascotUi.show(mood, text, sessionId) } ?: false
 
         override fun hide(): Boolean = onMain(1_500) { !destroying && mascotUi.hide() } ?: false
 
-        override fun updateLive(text: String, kind: MascotNoticeKind, mood: MascotMood?): Boolean =
-            onMain(1_500) { !destroying && mascotUi.updateLive(text, kind, mood) } ?: false
+        override fun updateLive(text: String, kind: MascotNoticeKind, mood: MascotMood?, sessionId: String?): Boolean =
+            onMain(1_500) { !destroying && mascotUi.updateLive(text, kind, mood, sessionId) } ?: false
 
         override fun collapse(): Boolean = onMain(1_500) { !destroying && mascotUi.collapse() } ?: false
 

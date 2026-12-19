@@ -355,7 +355,7 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
         fun status(): Map<String, Any?> = mapOf("ok" to true) + host.status()
         return when (request) {
             is MascotToolRequest.Show -> {
-                val ok = host.show(request.mood, request.text)
+                val ok = host.show(request.mood, request.text, caller.sessionId)
                 if (ok) result(mapOf("ok" to true, "visible" to true) + host.status())
                 else ToolOutput(Json.write(mapOf("ok" to false, "reason" to "unavailable")), isError = true)
             }
@@ -369,7 +369,7 @@ class PhoneControl private constructor(private val app: Context) : PhoneEnv, Con
             }
             is MascotToolRequest.Live -> {
                 val text = if (request.percent != null) "${request.text} · ${request.percent}%" else request.text
-                val ok = host.updateLive(text, MascotNoticeKind.LIVE, request.mood)
+                val ok = host.updateLive(text, MascotNoticeKind.LIVE, request.mood, caller.sessionId)
                 result(mapOf("ok" to ok, "percent" to request.percent) + host.status())
             }
             is MascotToolRequest.Status -> result(status())

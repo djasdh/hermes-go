@@ -86,7 +86,6 @@ internal class MascotOverlay(
     private val gap = context.dp(GAP_DP)
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
 
-    private val feed = MascotFeedState()
     private val avatar = MascotAvatarView(context)
     private val avatarParams = WindowManager.LayoutParams(
         size, size,
@@ -121,7 +120,9 @@ internal class MascotOverlay(
 
     private var dock: Dock = readDock()
     private var destroyed = false
-    private val visibility = MascotVisibilityState()
+    private val state = MascotState()
+    private val visibility get() = state.visibility
+    private val feed get() = state.feed
     private var mood: MascotMood? = null
     private var passThrough = false
     private var captureHidden = false
@@ -174,21 +175,20 @@ internal class MascotOverlay(
 
     fun setAutoVisible(on: Boolean) {
         if (destroyed) return
-        val was = visibility.autoVisible
-        visibility.setAutoVisible(on)
+        val became = state.setAutoVisible(on)
         if (!avatarVisible()) clearPanelContent()
-        if (on && !was && activePrompt == null && feed.shown != null) refreshBubble()
+        if (became && activePrompt == null && feed.shown != null) refreshBubble()
         syncVisibility()
     }
 
-    fun show(mood: MascotMood?, text: String?): Boolean {
+    fun show(mood: MascotMood?, text: String?, sessionId: String? = null): Boolean {
         if (destroyed) return false
         visibility.showManual()
         if (mood != null) this.mood = mood
         if (text != null) {
             val cleaned = MascotText.clean(text)
             if (cleaned != null) {
-                feed.update(cleaned, MascotNoticeKind.REPLY, clock())
+                feed.update(cleaned, MascotNoticeKind.REPLY, clock(), sessionId = sessionId)
                 scheduleExpiry()
             }
         }
@@ -204,8 +204,7 @@ internal class MascotOverlay(
             feed.clearShown()
             return false
         }
-        visibility.hideManual()
-        feed.clearShown()
+        state.hideManual()
         clearPanelContent()
         syncVisibility()
         return true
@@ -215,12 +214,12 @@ internal class MascotOverlay(
      * Live 文本：设置气泡内容（新内容覆盖旧内容），并确保吉祥物可见。
      * 最后更新 5 秒后气泡消失，吉祥物保留，点击头像打开输入框。
      */
-    fun updateLive(text: String, kind: MascotNoticeKind, mood: MascotMood?): Boolean {
+    fun updateLive(text: String, kind: MascotNoticeKind, mood: MascotMood?, sessionId: String? = null): Boolean {
         if (destroyed) return false
         val cleaned = MascotText.clean(text) ?: return false
         visibility.showManual()
         if (mood != null) this.mood = mood
-        feed.update(cleaned, kind, clock())
+        feed.update(cleaned, kind, clock(), sessionId = sessionId)
         scheduleExpiry()
         if (activePrompt == null) refreshBubble()
         syncVisibility()
@@ -231,7 +230,7 @@ internal class MascotOverlay(
     fun publishFeed(sessionId: String, text: String, kind: MascotNoticeKind): Boolean {
         if (destroyed) return false
         val cleaned = MascotText.clean(text) ?: return false
-        feed.update(cleaned, kind, clock())
+        feed.update(cleaned, kind, clock(), sessionId = sessionId)
         scheduleExpiry()
         if (activePrompt == null && avatarVisible()) refreshBubble()
         syncVisibility()
@@ -240,19 +239,21 @@ internal class MascotOverlay(
 
     fun clearSession(sessionId: String?) {
         if (destroyed) return
+        val feedMatched = state.clearSession(sessionId)
         val active = activePrompt
-        if (active != null && (sessionId == null || active.request.sessionId == sessionId)) {
+        val promptMatched = active != null && (sessionId == null || active.request.sessionId == sessionId)
+        if (!feedMatched && !promptMatched) return
+        if (promptMatched) {
             finishPrompt(active, MascotPromptResponse.Cancelled("session-ended"))
+        } else {
+            if (activePrompt == null) clearPanelContent()
+            syncVisibility()
         }
-        feed.reset()
-        visibility.clearForSession()
-        if (activePrompt == null) clearPanelContent()
-        syncVisibility()
     }
 
     fun clearFeed(sessionId: String?) {
         if (destroyed) return
-        feed.reset()
+        if (!state.clearFeed(sessionId)) return
         if (panelContent is ComposerCard) {
             refreshBubble()
             syncVisibility()
