@@ -155,6 +155,28 @@
             </intent-filter>
         </service>
 
+        <!-- 离线后台索引：用户操作启动前台服务；JobScheduler 负责重启/充电/周期补偿。 -->
+        <service
+            android:name=".offline.indexing.IndexJobsService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
+        <service
+            android:name=".offline.indexing.IndexJobsJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver
+            android:name=".offline.indexing.IndexJobsBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.USER_PRESENT" />
+                <action android:name="android.intent.action.ACTION_POWER_CONNECTED" />
+                <action android:name="android.intent.action.SCREEN_ON" />
+            </intent-filter>
+        </receiver>
+
         <!-- 不打扰模式: Shizuku binder provider (shell-uid channel). -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
