@@ -1410,7 +1410,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
               children: [
                 plus,
                 const SizedBox(width: 2),
-                Flexible(
+                Expanded(
                   child: InkWell(
                     borderRadius: BorderRadius.circular(10),
                     onTap: () {
@@ -1424,11 +1424,11 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
                         children: [
                           modelGlyph,
                           const SizedBox(width: 8),
-                          Flexible(
+                          Expanded(
                             child: Text(
                               _controller.currentModelLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                              maxLines: 2,
+                              softWrap: true,
                               style: TextStyle(
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w500,
