@@ -32,10 +32,12 @@ data class DownloadPolicy(
 /**
  * 模型下载器。
  *
- * 下载前通过并发真实 GET（`Range: bytes=0-0`）测速选择源：可响应源中优先国内源，同组按延迟升序、
- * 平局保持输入顺序。下载缓存按模型 id/version/fileName 隔离在 [ModelRepository.cacheDir] 中，
- * 支持 RFC 9110 Range/If-Range 断点续传、206/200/416 处理、流式写入与摘要校验，最终通过
- * [ModelRepository.importVerified] 原子安装。整个过程中模型内容不会整体读入内存。
+ * `selectSource` 以并发真实 GET（`Range: bytes=0-0`）按首响应延迟选择源，并在可响应源中优先国内源。
+ * `download` 会在 5 秒测速总预算内用真实多字节 Range GET 采样吞吐（每源最多 8 MiB，兼容忽略 Range
+ * 返回 200 的源），同组按实测吞吐选择、国内源优先，并拒绝 HTML 登录/错误页；失败或摘要不符时切换
+ * 其他来源，暂停/取消则立即停止且不切换。下载缓存按模型 id/version/fileName 隔离在
+ * [ModelRepository.cacheDir] 中，支持 RFC 9110 Range/If-Range 断点续传、206/200/416 处理、流式写入
+ * 与摘要校验，最终通过 [ModelRepository.importVerified] 原子安装。整个过程不会把模型整体读入内存。
  */
 class ModelDownloader(
     private val repository: ModelRepository,
@@ -50,7 +52,26 @@ class ModelDownloader(
         }
 
         val windowNanos = TimeUnit.MILLISECONDS.toNanos(policy.probeWindowMs.coerceAtLeast(1L))
-        val deadline = System.nanoTime() + windowNanos
+        val responsive = probeResponsiveSources(sources, System.nanoTime() + windowNanos)
+        if (responsive.isEmpty()) {
+            throw ModelManagementException(
+                ModelManagementErrorCode.NO_SOURCE_AVAILABLE,
+                "所有模型下载源均不可响应",
+            )
+        }
+
+        val domestic = responsive.filter { it.source.domestic }
+        val candidates = if (domestic.isNotEmpty()) domestic else responsive
+        return candidates.minWithOrNull(
+            compareBy<ProbeHit> { it.latencyNanos }.thenBy { it.index },
+        )!!.source
+    }
+
+    private fun probeResponsiveSources(
+        sources: List<ModelSource>,
+        deadline: Long,
+    ): List<ProbeHit> {
+        if (sources.isEmpty()) return emptyList()
         val workers = minOf(sources.size, policy.maxConcurrentProbes.coerceAtLeast(1))
         val activeConnections: MutableSet<HttpURLConnection> =
             Collections.newSetFromMap(ConcurrentHashMap())
@@ -59,6 +80,7 @@ class ModelDownloader(
         }
         val completion = ExecutorCompletionService<ProbeHit?>(executor)
         val futures = ArrayList<Future<ProbeHit?>>(sources.size)
+        val responsive = ArrayList<ProbeHit>()
 
         try {
             sources.forEachIndexed { index, source ->
@@ -67,7 +89,6 @@ class ModelDownloader(
                 })
             }
 
-            val responsive = ArrayList<ProbeHit>()
             var pending = sources.size
             while (pending > 0) {
                 val remaining = deadline - System.nanoTime()
@@ -81,7 +102,7 @@ class ModelDownloader(
                 }
                 if (hit != null) responsive += hit
             }
-
+        } finally {
             futures.forEach { future ->
                 if (!future.isDone) future.cancel(true)
             }
@@ -92,22 +113,8 @@ class ModelDownloader(
                 }
             }
             executor.shutdownNow()
-
-            if (responsive.isEmpty()) {
-                throw ModelManagementException(
-                    ModelManagementErrorCode.NO_SOURCE_AVAILABLE,
-                    "所有模型下载源均不可响应",
-                )
-            }
-
-            val domestic = responsive.filter { it.source.domestic }
-            val candidates = if (domestic.isNotEmpty()) domestic else responsive
-            return candidates.minWithOrNull(
-                compareBy<ProbeHit> { it.latencyNanos }.thenBy { it.index },
-            )!!.source
-        } finally {
-            executor.shutdownNow()
         }
+        return responsive
     }
 
     fun download(descriptor: ModelDescriptor): InstalledModel =
@@ -130,21 +137,244 @@ class ModelDownloader(
         if (shouldStop()) {
             throw downloadFailed("下载已停止")
         }
+        if (descriptor.sources.isEmpty()) {
+            throw ModelManagementException(
+                ModelManagementErrorCode.NO_SOURCE_AVAILABLE,
+                "模型没有可用下载源",
+            )
+        }
 
-        val source = selectSource(descriptor.sources)
         val partial = partialFile(descriptor)
         val meta = metaFile(descriptor)
+        val selectionDeadline = System.nanoTime() +
+            TimeUnit.MILLISECONDS.toNanos(policy.probeWindowMs.coerceAtLeast(1L))
+        val responsive = probeResponsiveSources(descriptor.sources, selectionDeadline)
+        if (responsive.isEmpty()) {
+            throw ModelManagementException(
+                ModelManagementErrorCode.NO_SOURCE_AVAILABLE,
+                "所有模型下载源均不可响应",
+            )
+        }
+
+        val domestic = responsive.filter { it.source.domestic }
+        val others = responsive.filter { !it.source.domestic }
+        val groups = buildList {
+            if (domestic.isNotEmpty()) add(domestic)
+            if (others.isNotEmpty()) add(others)
+        }
+
+        var lastError: ModelManagementException? = null
+        var triedAnyCandidate = false
+        for (group in groups) {
+            if (shouldStop()) throw downloadFailed("下载已停止")
+            val ordered = if (group.size == 1) {
+                listOf(group.single().source)
+            } else {
+                probeThroughputGroup(group, descriptor, selectionDeadline)
+            }
+            if (ordered.isEmpty()) continue
+            triedAnyCandidate = true
+
+            for (source in ordered) {
+                if (shouldStop()) throw downloadFailed("下载已停止")
+                try {
+                    fetchToPartial(descriptor, source, partial, meta, onProgress, shouldStop)
+                    return verifyAndInstall(descriptor, partial, meta, onProgress)
+                } catch (error: ModelManagementException) {
+                    // 暂停/取消必须立刻停下，绝不因本地停止错误切换来源。
+                    if (shouldStop()) throw error
+                    if (error.code == ModelManagementErrorCode.CHECKSUM_MISMATCH ||
+                        error.code == ModelManagementErrorCode.SIZE_MISMATCH
+                    ) {
+                        discardCacheFiles(partial, meta)
+                    }
+                    if (error.code == ModelManagementErrorCode.DOWNLOAD_FAILED ||
+                        error.code == ModelManagementErrorCode.CHECKSUM_MISMATCH ||
+                        error.code == ModelManagementErrorCode.SIZE_MISMATCH
+                    ) {
+                        lastError = error
+                        continue
+                    }
+                    throw error
+                }
+            }
+        }
+
+        lastError?.let { throw it }
+        if (!triedAnyCandidate) {
+            throw ModelManagementException(
+                ModelManagementErrorCode.NO_SOURCE_AVAILABLE,
+                "没有通过测速的模型下载源",
+            )
+        }
+        throw downloadFailed("所有模型下载源均失败")
+    }
+
+    private fun probeThroughputGroup(
+        group: List<ProbeHit>,
+        descriptor: ModelDescriptor,
+        deadline: Long,
+    ): List<ModelSource> {
+        if (group.size <= 1) return group.map { it.source }
+        val sortedGroup = group.sortedWith(
+            compareBy<ProbeHit> { it.latencyNanos }.thenBy { it.index },
+        )
+        val workers = minOf(sortedGroup.size, policy.maxConcurrentProbes.coerceAtLeast(1))
+        val activeConnections: MutableSet<HttpURLConnection> =
+            Collections.newSetFromMap(ConcurrentHashMap())
+        val executor = Executors.newFixedThreadPool(workers) { runnable ->
+            Thread(runnable, "model-throughput-probe").apply { isDaemon = true }
+        }
+        val completion = ExecutorCompletionService<ThroughputHit?>(executor)
+        val futures = ArrayList<Future<ThroughputHit?>>(sortedGroup.size)
+        val hits = ArrayList<ThroughputHit>()
 
         try {
-            fetchToPartial(descriptor, source, partial, meta, onProgress, shouldStop)
-            return verifyAndInstall(descriptor, partial, meta, onProgress)
-        } catch (error: ModelManagementException) {
-            if (error.code == ModelManagementErrorCode.CHECKSUM_MISMATCH ||
-                error.code == ModelManagementErrorCode.SIZE_MISMATCH
-            ) {
-                discardCacheFiles(partial, meta)
+            sortedGroup.forEachIndexed { order, hit ->
+                futures += completion.submit(Callable {
+                    probeThroughput(
+                        index = hit.index,
+                        order = order,
+                        source = hit.source,
+                        descriptor = descriptor,
+                        deadline = deadline,
+                        activeConnections = activeConnections,
+                    )
+                })
             }
-            throw error
+
+            var pending = sortedGroup.size
+            while (pending > 0) {
+                val remaining = deadline - System.nanoTime()
+                if (remaining <= 0L) break
+                val future = completion.poll(remaining, TimeUnit.NANOSECONDS) ?: break
+                pending--
+                val hit = try {
+                    future.get()
+                } catch (_: Throwable) {
+                    null
+                }
+                if (hit != null) hits += hit
+            }
+        } finally {
+            futures.forEach { future ->
+                if (!future.isDone) future.cancel(true)
+            }
+            activeConnections.toList().forEach { connection ->
+                try {
+                    connection.disconnect()
+                } catch (_: Throwable) {
+                }
+            }
+            executor.shutdownNow()
+        }
+
+        if (hits.isEmpty()) return emptyList()
+        return hits.sortedWith(
+            compareByDescending<ThroughputHit> { it.bytesPerSecond }
+                .thenBy { it.index },
+        ).map { it.source }
+    }
+
+    private fun probeThroughput(
+        index: Int,
+        order: Int,
+        source: ModelSource,
+        descriptor: ModelDescriptor,
+        deadline: Long,
+        activeConnections: MutableSet<HttpURLConnection>,
+    ): ThroughputHit? {
+        val started = System.nanoTime()
+        var current = parseHttpUrl(source.url) ?: return null
+        var redirects = 0
+        val sampleEnd = sampleRangeEnd(descriptor.sizeBytes)
+        val sampleLimit = minOf(
+            MAX_PROBE_BYTES,
+            if (descriptor.sizeBytes > 0L) descriptor.sizeBytes else MAX_PROBE_BYTES,
+        )
+
+        while (true) {
+            val remaining = deadline - System.nanoTime()
+            if (remaining <= 0L) return null
+            val connection = try {
+                current.openConnection() as? HttpURLConnection
+            } catch (_: Throwable) {
+                null
+            } ?: return null
+            try {
+                connection.instanceFollowRedirects = false
+                connection.useCaches = false
+                connection.requestMethod = "GET"
+                connection.connectTimeout = timeoutMillis(policy.connectTimeoutMs, remaining)
+                connection.readTimeout = timeoutMillis(policy.readTimeoutMs, remaining)
+                connection.setRequestProperty("Range", "bytes=0-$sampleEnd")
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                activeConnections += connection
+                connection.connect()
+                val status = connection.responseCode
+                if (status in REDIRECT_STATUSES) {
+                    val location = connection.getHeaderField("Location")
+                    if (location.isNullOrBlank() || redirects >= MAX_REDIRECTS) return null
+                    redirects++
+                    current = resolveRedirect(current, location) ?: return null
+                    continue
+                }
+                if (status != 200 && status != 206) return null
+                if (isHtmlContentType(connection.contentType)) return null
+                if (status == 206) {
+                    val range = parseContentRange(connection.getHeaderField("Content-Range")) ?: return null
+                    if (range.first != 0L) return null
+                    if (range.total != null && range.total != descriptor.sizeBytes) return null
+                } else {
+                    val length = connection.contentLengthLong
+                    if (length >= 0L && length != descriptor.sizeBytes) return null
+                }
+
+                val input = connection.inputStream
+                var totalBytes = 0L
+                var firstChunk = true
+                try {
+                    val buffer = ByteArray(BUFFER_SIZE)
+                    while (totalBytes < sampleLimit) {
+                        val leftNanos = deadline - System.nanoTime()
+                        if (leftNanos <= 0L) break
+                        val toRead = minOf(BUFFER_SIZE.toLong(), sampleLimit - totalBytes)
+                            .coerceAtLeast(1L)
+                            .toInt()
+                        val count = try {
+                            input.read(buffer, 0, toRead)
+                        } catch (_: IOException) {
+                            break
+                        }
+                        if (count < 0) break
+                        if (count == 0) continue
+                        if (firstChunk) {
+                            firstChunk = false
+                            if (looksLikeHtml(buffer, count)) return null
+                        }
+                        totalBytes += count.toLong()
+                    }
+                } finally {
+                    try {
+                        input.close()
+                    } catch (_: Throwable) {
+                    }
+                }
+
+                if (totalBytes <= 0L) return null
+                val elapsedNanos = (System.nanoTime() - started).coerceAtLeast(1L)
+                val bytesPerSecond = totalBytes.toDouble() /
+                    (elapsedNanos.toDouble() / 1_000_000_000.0)
+                return ThroughputHit(index, order, source, bytesPerSecond)
+            } catch (_: Throwable) {
+                return null
+            } finally {
+                activeConnections -= connection
+                try {
+                    connection.disconnect()
+                } catch (_: Throwable) {
+                }
+            }
         }
     }
 
@@ -187,12 +417,7 @@ class ModelDownloader(
                     val location = connection.getHeaderField("Location")
                     if (location.isNullOrBlank() || redirects >= MAX_REDIRECTS) return null
                     redirects++
-                    current = try {
-                        URL(current, location.trim())
-                    } catch (_: Throwable) {
-                        return null
-                    }
-                    if (current.protocol != "http" && current.protocol != "https") return null
+                    current = resolveRedirect(current, location) ?: return null
                     continue
                 }
                 if (status in 200..299) {
@@ -260,24 +485,45 @@ class ModelDownloader(
             val (connection, status) = openGet(source.url, headers)
             when (status) {
                 200 -> {
+                    if (isHtmlContentType(connection.contentType)) {
+                        try {
+                            connection.disconnect()
+                        } catch (_: Throwable) {
+                        }
+                        throw downloadFailed("拒绝 HTML 响应")
+                    }
                     val validator = validatorFrom(connection)
+                    // RFC 9110：服务器忽略 Range 返回 200 时丢弃旧分片，从零重写。
+                    discardCacheFiles(partial, meta)
                     ensureParent(partial)
                     writeMeta(meta, validator)
                     val expectedLength = connection.contentLengthLong
-                    streamBody(
-                        connection = connection,
-                        target = partial,
-                        append = false,
-                        startOffset = 0L,
-                        expectedLength = expectedLength,
-                        descriptor = descriptor,
-                        onProgress = onProgress,
-                        shouldStop = shouldStop,
-                    )
+                    try {
+                        streamBody(
+                            connection = connection,
+                            target = partial,
+                            append = false,
+                            startOffset = 0L,
+                            expectedLength = expectedLength,
+                            descriptor = descriptor,
+                            onProgress = onProgress,
+                            shouldStop = shouldStop,
+                        )
+                    } catch (error: HtmlResponseException) {
+                        discardCacheFiles(partial, meta)
+                        throw downloadFailed("拒绝 HTML 响应", error)
+                    }
                     return
                 }
 
                 206 -> {
+                    if (isHtmlContentType(connection.contentType)) {
+                        try {
+                            connection.disconnect()
+                        } catch (_: Throwable) {
+                        }
+                        throw downloadFailed("拒绝 HTML 响应")
+                    }
                     val contentRange = parseContentRange(connection.getHeaderField("Content-Range"))
                     val responseValidator = validatorFrom(connection)
                     val contentLength = connection.contentLengthLong
@@ -309,16 +555,21 @@ class ModelDownloader(
                     val effectiveValidator = responseValidator ?: savedValidator
                     ensureParent(partial)
                     writeMeta(meta, effectiveValidator)
-                    streamBody(
-                        connection = connection,
-                        target = partial,
-                        append = true,
-                        startOffset = existing,
-                        expectedLength = if (contentLength >= 0L) contentLength else expectedRangeLength,
-                        descriptor = descriptor,
-                        onProgress = onProgress,
-                        shouldStop = shouldStop,
-                    )
+                    try {
+                        streamBody(
+                            connection = connection,
+                            target = partial,
+                            append = true,
+                            startOffset = existing,
+                            expectedLength = if (contentLength >= 0L) contentLength else expectedRangeLength,
+                            descriptor = descriptor,
+                            onProgress = onProgress,
+                            shouldStop = shouldStop,
+                        )
+                    } catch (error: HtmlResponseException) {
+                        discardCacheFiles(partial, meta)
+                        throw downloadFailed("拒绝 HTML 响应", error)
+                    }
                     return
                 }
 
@@ -365,15 +616,24 @@ class ModelDownloader(
         try {
             val input: InputStream = connection.inputStream
             input.use { source ->
-                FileOutputStream(target, append).use { output ->
-                    val buffer = ByteArray(BUFFER_SIZE)
+                val buffer = ByteArray(BUFFER_SIZE)
+                var output: FileOutputStream? = null
+                try {
                     while (true) {
                         if (shouldStop()) {
                             stopped = true
                             break
                         }
+                        val remainingAllowed = total - startOffset - received
+                        if (remainingAllowed < 0L) {
+                            overflow = true
+                            break
+                        }
+                        val toRead = minOf(buffer.size.toLong(), remainingAllowed + 1L)
+                            .coerceAtLeast(1L)
+                            .toInt()
                         val count = try {
-                            source.read(buffer)
+                            source.read(buffer, 0, toRead)
                         } catch (error: IOException) {
                             readFailure = error
                             break
@@ -383,6 +643,12 @@ class ModelDownloader(
                         if (startOffset + received + count > total) {
                             overflow = true
                             break
+                        }
+                        if (output == null) {
+                            if (looksLikeHtml(buffer, count)) {
+                                throw HtmlResponseException()
+                            }
+                            output = FileOutputStream(target, append)
                         }
                         try {
                             output.write(buffer, 0, count)
@@ -397,10 +663,20 @@ class ModelDownloader(
                             break
                         }
                     }
-                    output.flush()
+                    if (output != null) {
+                        try {
+                            output.flush()
+                            try {
+                                output.fd.sync()
+                            } catch (_: Throwable) {
+                            }
+                        } catch (_: IOException) {
+                        }
+                    }
+                } finally {
                     try {
-                        output.fd.sync()
-                    } catch (_: Throwable) {
+                        output?.close()
+                    } catch (_: IOException) {
                     }
                 }
             }
@@ -415,7 +691,8 @@ class ModelDownloader(
 
         if (stopped || shouldStop()) throw downloadFailed("下载已停止")
         if (readFailure != null) {
-            throw downloadFailed("读取下载流失败：${readFailure?.message}", readFailure)
+            val failure = readFailure
+            throw downloadFailed("读取下载流失败：${failure?.message}", failure)
         }
         if (overflow) {
             throw ModelManagementException(
@@ -479,12 +756,7 @@ class ModelDownloader(
                     val location = connection.getHeaderField("Location")
                     if (location.isNullOrBlank() || redirects >= MAX_REDIRECTS) return null
                     redirects++
-                    current = try {
-                        URL(current, location.trim())
-                    } catch (_: Throwable) {
-                        return null
-                    }
-                    if (current.protocol != "http" && current.protocol != "https") return null
+                    current = resolveRedirect(current, location) ?: return null
                     continue
                 }
                 return if (status in 200..299) validatorFrom(connection) else null
@@ -536,14 +808,8 @@ class ModelDownloader(
                     if (++redirects > MAX_REDIRECTS) {
                         throw downloadFailed("重定向次数过多")
                     }
-                    val next = try {
-                        URL(current, location.trim())
-                    } catch (error: Throwable) {
-                        throw downloadFailed("非法重定向地址：$location", error)
-                    }
-                    if (next.protocol != "http" && next.protocol != "https") {
-                        throw downloadFailed("不支持的重定向协议：${next.protocol}")
-                    }
+                    val next = resolveRedirect(current, location)
+                        ?: throw downloadFailed("非法或降级重定向地址：$location")
                     current = next
                     continue
                 }
@@ -669,6 +935,51 @@ class ModelDownloader(
         null
     }
 
+    private fun resolveRedirect(current: URL, location: String): URL? {
+        val next = try {
+            URL(current, location.trim())
+        } catch (_: Throwable) {
+            return null
+        }
+        if (next.protocol != "http" && next.protocol != "https") return null
+        // 禁止 HTTPS 向 HTTP 降级，避免模型与校验元数据被中间人替换。
+        if (current.protocol.equals("https", ignoreCase = true) &&
+            next.protocol.equals("http", ignoreCase = true)
+        ) {
+            return null
+        }
+        return next
+    }
+
+    private fun isHtmlContentType(value: String?): Boolean {
+        val lower = value?.lowercase() ?: return false
+        return lower.contains("text/html") || lower.contains("application/xhtml+xml")
+    }
+
+    private fun looksLikeHtml(buffer: ByteArray, length: Int): Boolean {
+        var index = 0
+        if (length >= 3 &&
+            (buffer[0].toInt() and 0xff) == 0xEF &&
+            (buffer[1].toInt() and 0xff) == 0xBB &&
+            (buffer[2].toInt() and 0xff) == 0xBF
+        ) {
+            index = 3
+        }
+        while (index < length && (buffer[index].toInt() and 0xff) <= 0x20) index++
+        if (index >= length) return false
+        val end = minOf(length, index + 64)
+        val prefix = String(buffer, index, end - index, Charsets.ISO_8859_1).lowercase()
+        return prefix.startsWith("<!doctype html") ||
+            prefix.startsWith("<html") ||
+            prefix.startsWith("<head") ||
+            prefix.startsWith("<body")
+    }
+
+    private fun sampleRangeEnd(sizeBytes: Long): Long {
+        val modelEnd = if (sizeBytes > 0L) sizeBytes - 1L else 0L
+        return minOf(modelEnd, MAX_PROBE_BYTES - 1L).coerceAtLeast(0L)
+    }
+
     private fun timeoutMillis(configured: Int, remainingNanos: Long): Int {
         val remainingMillis = TimeUnit.NANOSECONDS.toMillis(remainingNanos).coerceAtLeast(1L)
         return minOf(configured.coerceAtLeast(1).toLong(), remainingMillis)
@@ -684,6 +995,15 @@ class ModelDownloader(
         val source: ModelSource,
         val latencyNanos: Long,
     )
+
+    private data class ThroughputHit(
+        val index: Int,
+        val order: Int,
+        val source: ModelSource,
+        val bytesPerSecond: Double,
+    )
+
+    private class HtmlResponseException : RuntimeException("HTML response")
 
     private data class FileValidator(
         val etag: String?,
@@ -725,6 +1045,7 @@ class ModelDownloader(
         const val BUFFER_SIZE = 64 * 1024
         const val MAX_REDIRECTS = 5
         const val MAX_RANGE_RESTARTS = 2
+        const val MAX_PROBE_BYTES = 8L * 1024L * 1024L
         val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
         val contentTypeRangePattern =
             Regex("^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$", RegexOption.IGNORE_CASE)
