@@ -192,7 +192,7 @@ class PermissionStoragePermissionTest {
         for (id in permissionOrder) {
             assertEquals("刷新后 $id 应为 granted", "granted", refreshed[id])
         }
-        assertEquals("granted", initial["images"], "刷新不能修改调用方持有的旧快照")
+        assertEquals("刷新不能修改调用方持有的旧快照", "granted", initial["images"])
 
         // 撤销授权与关闭通知开关、撤销监听后刷新结果回退，不保留旧 granted。
         val revoked = PermissionStorageReflection.refreshStatuses(
