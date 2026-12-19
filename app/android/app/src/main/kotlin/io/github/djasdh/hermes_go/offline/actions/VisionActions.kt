@@ -57,7 +57,13 @@ internal data class ResolvedResource(
  * `resource`，接受字符串或 `{kind, ref, version}` 快照；返回值直接是 snake_case Map。
  */
 class VisionActions private constructor(private val delegate: VisionActionDelegate) {
-    constructor(context: Context) : this(VisionActionDelegate(androidVisionDependencies(context)))
+    constructor(context: Context) : this(
+        VisionActionDelegate(
+            withOfflineReuse(androidVisionDependencies(context)).also {
+                OfflineRuntimes.attach(context)
+            },
+        ),
+    )
 
     internal constructor(dependencies: VisionDependencies) : this(VisionActionDelegate(dependencies))
 
@@ -67,6 +73,36 @@ class VisionActions private constructor(private val delegate: VisionActionDelega
 internal interface VisionModelSession : AutoCloseable {
     val info: MemeModelInfo
     fun recognize(input: ImageInput, options: MemeRecognitionOptions): MemeRecognitionResult
+}
+
+internal interface VisionModelLease : AutoCloseable {
+    val session: VisionModelSession
+}
+
+private fun withOfflineReuse(deps: VisionDependencies): VisionDependencies {
+    if (deps.acquireModel != null) return deps
+    val opener = VisionModelOpener { path, threads, maxOutputTokens ->
+        deps.openModel(path, threads, maxOutputTokens)
+    }
+    return deps.copy(
+        acquireModel = { path, threads, maxOutputTokens ->
+            val lease = OfflineRuntimes.acquireVision(path, threads, maxOutputTokens, opener)
+            object : VisionModelLease {
+                override val session: VisionModelSession get() = lease.value
+                override fun close() {
+                    lease.close()
+                }
+            }
+        },
+    )
+}
+
+private class DirectVisionModelLease(
+    override val session: VisionModelSession,
+) : VisionModelLease {
+    override fun close() {
+        session.close()
+    }
 }
 
 internal fun interface VisionModelOpener {
@@ -88,6 +124,7 @@ internal data class VisionDependencies(
     val openModel: (String, Int?, Int?) -> VisionModelSession,
     val annotationStore: AnnotationStore,
     val clock: () -> Long = System::currentTimeMillis,
+    val acquireModel: ((String, Int?, Int?) -> VisionModelLease)? = null,
 )
 
 private const val ANNOTATION_SOURCE_TYPE = "annotation"
@@ -227,13 +264,15 @@ internal class VisionActionDelegate(private val deps: VisionDependencies) {
         } catch (error: Exception) {
             throw toActionException(error)
         }
-        val session = try {
-            deps.openModel(path, threads, maxOutputTokens)
+        val lease = try {
+            deps.acquireModel?.invoke(path, threads, maxOutputTokens)
+                ?: DirectVisionModelLease(deps.openModel(path, threads, maxOutputTokens))
         } catch (error: VisionActionException) {
             throw error
         } catch (error: Exception) {
             throw toActionException(error)
         }
+        val session = lease.session
         try {
             val info = session.info
             if ("image" !in info.capabilities) {
@@ -251,7 +290,7 @@ internal class VisionActionDelegate(private val deps: VisionDependencies) {
             return recognitionResultMap(action, resolved, result, info, record)
         } finally {
             try {
-                session.close()
+                lease.close()
             } catch (_: Exception) {
                 // 释放失败不覆盖识别结果或主失败。
             }

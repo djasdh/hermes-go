@@ -17,41 +17,44 @@ import io.github.djasdh.hermes_go.offline.vectors.VectorStats
 import io.github.djasdh.hermes_go.offline.vectors.VectorStore
 import java.io.File
 
-/** 全进程共享的 M01 引擎池；键是固定的应用私有模型路径。 */
-internal object SharedModelEngines {
-    private val pool = ModelEnginePool { path -> ModelEmbeddingEngine(path) }
-
-    fun acquire(path: String): ModelEngineLease = pool.acquire(path)
-}
-
 internal object AndroidVectorActionRuntime {
     fun create(context: Context): VectorActionRuntime {
-        val databaseFile = VectorActions.databaseFile(context)
+        val app = context.applicationContext ?: context
+        OfflineRuntimes.attach(app)
+        val databaseFile = VectorActions.databaseFile(app)
         val repository = VectorStoreRepository(VectorStore(databaseFile))
         val catalog = SqliteEmbeddingCatalog(databaseFile)
-        val media = DirectMediaInputSource(context)
-        val modelPath = VectorActions.modelFile(context).absolutePath
-        val lease = SharedModelEngines.acquire(modelPath)
-        val engine = lease.engine
+        val media = DirectMediaInputSource(app)
+        val modelPath = VectorActions.modelFile(app).absolutePath
         val core = VectorActionCore(
             repository = repository,
             catalog = catalog,
             media = media,
-            engine = engine,
+            // 真正引擎由 OfflineRuntimes 按操作租用；此占位仅满足无租约注入时的构造契约。
+            engine = ModelEmbeddingEngine(modelPath),
             clock = System::currentTimeMillis,
             newRef = ::defaultEmbeddingRef,
             resolveHit = { hit ->
                 val ref = mapOf("kind" to sourceKind(hit.sourceType, hit.sourceId), "ref" to hit.sourceId,
                     "version" to hit.sourceVersion)
                 try {
-                    PhoneActions.call(context, "resources", mapOf("action" to "resolve", "resource" to ref))
+                    PhoneActions.call(app, "resources", mapOf("action" to "resolve", "resource" to ref))
                         .filterKeys { it in setOf("kind", "ref", "version", "source_ref", "source_version") }
                 } catch (_: PhoneActionException) {
                     null
                 }
             },
+            engineLease = {
+                val lease = OfflineRuntimes.acquireEmbedding(modelPath)
+                object : EmbeddingEngineLease {
+                    override val engine: EmbeddingEngine get() = lease.value
+                    override fun close() {
+                        lease.close()
+                    }
+                }
+            },
         )
-        return VectorActionRuntime(core = core, release = { lease.close() })
+        return VectorActionRuntime(core = core, release = {})
     }
 }
 

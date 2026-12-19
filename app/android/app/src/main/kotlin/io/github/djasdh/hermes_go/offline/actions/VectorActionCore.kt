@@ -81,21 +81,45 @@ internal class VectorActionCore(
     private val clock: () -> Long = System::currentTimeMillis,
     private val newRef: () -> String = ::defaultEmbeddingRef,
     private val resolveHit: ((VectorHit) -> Map<String, Any?>?)? = null,
+    private val engineLease: (() -> EmbeddingEngineLease)? = null,
 ) {
-    fun call(name: String, args: Map<String, Any?>): Map<String, Any?> = guarded {
-        if (name == "embedding" || name == "vectors") {
-            val action = args["action"] as? String ?: throw invalid("缺少 action")
-            return@guarded call("$name.$action", args - "action")
-        }
-        val (group, action) = parseAction(name)
-        when (group) {
-            "embedding" -> callEmbedding(action, args)
-            "vectors" -> callVectors(action, args)
-            else -> throw invalid("未知动作：$name")
+    private val leasedEngine = ThreadLocal<EmbeddingEngine>()
+
+    private fun activeEngine(): EmbeddingEngine = leasedEngine.get() ?: engine
+
+    private inline fun <T> withEngineLease(block: () -> T): T {
+        val leaseProvider = engineLease ?: return block()
+        val lease = leaseProvider()
+        val previous = leasedEngine.get()
+        leasedEngine.set(lease.engine)
+        try {
+            return block()
+        } finally {
+            if (previous == null) leasedEngine.remove() else leasedEngine.set(previous)
+            try {
+                lease.close()
+            } catch (_: Throwable) {
+                // 释放租约失败不覆盖主结果。
+            }
         }
     }
 
-    fun embed(input: Any?): VectorRecord = guarded { embedInternal(input) }
+    fun call(name: String, args: Map<String, Any?>): Map<String, Any?> = guarded {
+        withEngineLease {
+            if (name == "embedding" || name == "vectors") {
+                val action = args["action"] as? String ?: throw invalid("缺少 action")
+                return@withEngineLease call("$name.$action", args - "action")
+            }
+            val (group, action) = parseAction(name)
+            when (group) {
+                "embedding" -> callEmbedding(action, args)
+                "vectors" -> callVectors(action, args)
+                else -> throw invalid("未知动作：$name")
+            }
+        }
+    }
+
+    fun embed(input: Any?): VectorRecord = guarded { withEngineLease { embedInternal(input) } }
 
     private fun callEmbedding(action: String, args: Map<String, Any?>): Map<String, Any?> = when (action) {
         "info" -> {
@@ -162,7 +186,7 @@ internal class VectorActionCore(
     }
 
     private fun embeddingInfo(): Map<String, Any?> {
-        val info = engine.info()
+        val info = activeEngine().info()
         return linkedMapOf(
             "model_id" to info.info.modelId,
             "model_version" to info.info.modelVersion,
@@ -275,14 +299,14 @@ internal class VectorActionCore(
 
     private fun embedTextResult(text: String): EmbeddingResult {
         if (text.isBlank()) throw invalid("text 不能为空白")
-        return engine.embedText(text)
+        return activeEngine().embedText(text)
     }
 
     private fun computeResource(resource: Any?, requestedModality: String?): EmbeddingComputation {
         val parsed = parseResource(resource, requestedModality)
         val result = when (parsed.modality) {
-            "image" -> engine.embedImage(media.image(parsed.normalizedResource))
-            "audio" -> engine.embedAudio(media.audio(parsed.normalizedResource))
+            "image" -> activeEngine().embedImage(media.image(parsed.normalizedResource))
+            "audio" -> activeEngine().embedAudio(media.audio(parsed.normalizedResource))
             else -> throw invalid("不支持的嵌入模态：${parsed.modality}")
         }
         val source = SourceSnapshot(
@@ -966,7 +990,7 @@ internal class VectorActionCore(
         )
     }
 
-    private fun currentModelSpace(): String = engine.info().spaceId
+    private fun currentModelSpace(): String = activeEngine().info().spaceId
 
     private fun parseCollection(value: Any?): String {
         if (value == null) return DEFAULT_COLLECTION

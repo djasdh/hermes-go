@@ -31,7 +31,7 @@ class VectorActions(private val context: Context) : AutoCloseable {
      */
     fun embed(input: Any?): VectorRecord = session.current().core.embed(input)
 
-    /** 显式释放共享模型引擎租约；数据库无状态。close 后可再次使用或重建 VectorActions。 */
+    /** 显式关闭当前动作会话；模型缓存由进程级 OfflineRuntimes 管理，不随会话立即卸载。 */
     override fun close() {
         session.close()
     }
@@ -56,9 +56,13 @@ internal fun fixedModelFile(filesDir: File): File =
 internal class ModelEmbeddingEngine(
     private val modelPath: String,
     private val modelProvider: (EmbeddingModelConfig) -> EmbeddingModel = { EmbeddingModel(it) },
-) : EmbeddingEngine {
+) : EmbeddingEngine, LoadAwareRuntime {
     private val lock = Any()
     private var model: EmbeddingModel? = null
+
+    override fun isRuntimeLoaded(): Boolean = synchronized(lock) {
+        model?.isLoaded() == true
+    }
 
     private fun loaded(): EmbeddingModel = synchronized(lock) {
         val existing = model
