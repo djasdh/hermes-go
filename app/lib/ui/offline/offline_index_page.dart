@@ -311,10 +311,10 @@ class _OfflineIndexPageState extends State<OfflineIndexPage> {
     final raw = status.waitReason?.trim();
     final mapped = switch (raw) {
       'thermal' => '设备过热（温度过高），等待降温后继续索引',
-      'low_battery' => '电量过低，等待充电后继续索引',
+      'low_battery' => '系统报告电量偏低，电量恢复后继续索引',
       'charging' => '等待连接电源充电后继续索引',
       'queued' => '已排队，等待开始建立索引',
-      'foreground' => '应用在前台，切回后台后继续索引',
+      'foreground' => '正在优先处理前台查询，完成后继续索引',
       _ => null,
     };
     if (mapped != null) return mapped;
