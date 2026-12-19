@@ -81,7 +81,7 @@ object OfflineRuntimes {
 
     internal fun acquireEmbedding(path: String): RuntimeLease<EmbeddingEngine> {
         val key = File(path).absolutePath
-        return bucket(EMBEDDING).acquire(key) { ModelEmbeddingEngine(key) }
+        return bucket(EMBEDDING).acquire(key, key) { ModelEmbeddingEngine(key) }
     }
 
     internal fun acquireVision(
@@ -92,7 +92,7 @@ object OfflineRuntimes {
     ): RuntimeLease<VisionModelSession> {
         val absolutePath = File(path).absolutePath
         val key = "$absolutePath|threads=$threads|max_output_tokens=$maxOutputTokens"
-        return bucket(VISION).acquire(key) {
+        return bucket(VISION).acquire(key, absolutePath) {
             opener.open(absolutePath, threads, maxOutputTokens)
         }
     }
@@ -153,48 +153,120 @@ object OfflineRuntimes {
 
         private class Entry(
             val key: String,
+            val family: String,
             val model: InstalledModel,
-            val manager: ModelLeaseManager,
-            val resident: ModelLease,
         ) {
+            var loading: Boolean = true
+            var failure: Throwable? = null
+            var manager: ModelLeaseManager? = null
+            var resident: ModelLease? = null
             var active: Int = 0
+            var pending: Int = 1
             var idleToken: Long = 0L
             var idleFuture: ScheduledFuture<*>? = null
             var removeWhenIdle: Boolean = false
         }
 
-        fun <T : AutoCloseable> acquire(key: String, loader: () -> T): RuntimeLease<T> {
+        fun <T : AutoCloseable> acquire(
+            key: String,
+            family: String = key,
+            loader: () -> T,
+        ): RuntimeLease<T> {
+            var placeholder: Entry? = null
+            var claimEntry: Entry? = null
+            var claimLease: ModelLease? = null
+            val evicted = ArrayList<ModelLease>()
             lock.withLock {
                 if (exclusiveOwner === Thread.currentThread()) {
                     throw IllegalStateException("模型正在独占替换或删除中：$id")
                 }
-                while (exclusiveOwner != null || exclusiveWaiters > 0) {
-                    changed.awaitUninterruptibly()
-                    if (exclusiveOwner === Thread.currentThread()) {
-                        throw IllegalStateException("模型正在独占替换或删除中：$id")
+                while (true) {
+                    while (exclusiveOwner != null || exclusiveWaiters > 0) {
+                        changed.awaitUninterruptibly()
+                        if (exclusiveOwner === Thread.currentThread()) {
+                            throw IllegalStateException("模型正在独占替换或删除中：$id")
+                        }
                     }
-                }
-                val existing = entries[key]
-                val entry = if (existing != null) {
+                    val existing = entries[key]
+                    if (existing == null) {
+                        // 装载新配置前先移除并释放同路径所有空闲重型模型，避免同时缓存多份。
+                        evicted += evictIdleFamilyLocked(family, null)
+                        val created = Entry(key, family, modelFor(key))
+                        entries[key] = created
+                        placeholder = created
+                        break
+                    }
+                    if (existing.loading) {
+                        existing.pending += 1
+                        val target = existing
+                        while (target.loading) {
+                            changed.awaitUninterruptibly()
+                        }
+                        target.failure?.let { throw it }
+                        if (entries[key] === target && target.resident != null && target.manager != null) {
+                            target.pending -= 1
+                            target.active += 1
+                            cancelIdleLocked(target)
+                            claimEntry = target
+                            claimLease = target.manager!!.acquire(target.model)
+                            break
+                        }
+                        continue
+                    }
                     cancelIdleLocked(existing)
-                    existing
-                } else {
-                    val manager = ModelLeaseManager { loader() as AutoCloseable }
-                    val model = modelFor(key)
-                    val resident = manager.acquire(model)
-                    Entry(key, model, manager, resident).also { entries[key] = it }
+                    existing.active += 1
+                    claimEntry = existing
+                    claimLease = existing.manager!!.acquire(existing.model)
+                    break
                 }
-                val userLease = entry.manager.acquire(entry.model)
-                entry.active += 1
+            }
+            claimEntry?.let { entry ->
+                val userLease = claimLease!!
                 @Suppress("UNCHECKED_CAST")
                 val value = userLease.handle as T
                 return RuntimeLease(value) { release(key, entry, userLease) }
             }
+            val target = placeholder ?: throw IllegalStateException("模型租约状态无效：$key")
+            // 先释放被淘汰的旧模型，再在锁外执行耗时装载，trim/loaded/unload 不会被长锁阻塞。
+            evicted.forEach(::closeQuietly)
+            val manager: ModelLeaseManager
+            val resident: ModelLease
+            try {
+                manager = ModelLeaseManager { loader() as AutoCloseable }
+                resident = manager.acquire(target.model)
+            } catch (error: Throwable) {
+                lock.withLock {
+                    if (entries[key] === target) entries.remove(key)
+                    target.loading = false
+                    target.failure = error
+                    target.pending = 0
+                    changed.signalAll()
+                }
+                throw error
+            }
+            val extraEvicted = ArrayList<ModelLease>()
+            val userLease: ModelLease
+            lock.withLock {
+                target.manager = manager
+                target.resident = resident
+                target.loading = false
+                target.pending -= 1
+                target.active += 1
+                cancelIdleLocked(target)
+                extraEvicted += evictIdleFamilyLocked(family, target)
+                userLease = manager.acquire(target.model)
+                changed.signalAll()
+            }
+            extraEvicted.forEach(::closeQuietly)
+            @Suppress("UNCHECKED_CAST")
+            val value = userLease.handle as T
+            return RuntimeLease(value) { release(key, target, userLease) }
         }
 
         fun loaded(): Boolean = lock.withLock {
             entries.values.any { entry ->
-                val handle = entry.resident.handle
+                val resident = entry.resident ?: return@any false
+                val handle = resident.handle
                 (handle as? LoadAwareRuntime)?.isRuntimeLoaded() ?: true
             }
         }
@@ -204,12 +276,12 @@ object OfflineRuntimes {
             lock.withLock {
                 if (exclusiveOwner != null && exclusiveOwner !== Thread.currentThread()) return false
                 if (entries.isEmpty()) return false
-                if (entries.values.any { it.active > 0 }) return false
+                if (entries.values.any { it.loading || it.pending > 0 || it.active > 0 }) return false
                 val removed = entries.values.toList()
                 entries.clear()
                 for (entry in removed) {
                     cancelIdleLocked(entry)
-                    toClose += entry.resident
+                    entry.resident?.let(toClose::add)
                 }
                 changed.signalAll()
             }
@@ -223,13 +295,13 @@ object OfflineRuntimes {
                 val iterator = entries.entries.iterator()
                 while (iterator.hasNext()) {
                     val entry = iterator.next().value
-                    if (entry.active > 0) {
-                        // 当前调用不能被中途卸载；最后一个租约结束后立即释放。
+                    if (entry.loading || entry.pending > 0 || entry.active > 0) {
+                        // 当前调用或装载不能被中途卸载；结束后的最后一个租约立即释放。
                         entry.removeWhenIdle = true
                     } else {
                         iterator.remove()
                         cancelIdleLocked(entry)
-                        toClose += entry.resident
+                        entry.resident?.let(toClose::add)
                     }
                 }
             }
@@ -247,7 +319,7 @@ object OfflineRuntimes {
                     exclusiveWaiters += 1
                     try {
                         while (exclusiveOwner != null ||
-                            entries.values.any { it.active > 0 }
+                            entries.values.any { it.loading || it.pending > 0 || it.active > 0 }
                         ) {
                             changed.awaitUninterruptibly()
                         }
@@ -255,7 +327,7 @@ object OfflineRuntimes {
                         exclusiveDepth = 1
                         for (entry in entries.values) {
                             cancelIdleLocked(entry)
-                            toClose += entry.resident
+                            entry.resident?.let(toClose::add)
                         }
                         entries.clear()
                     } finally {
@@ -279,7 +351,7 @@ object OfflineRuntimes {
         }
 
         private fun release(key: String, entry: Entry, userLease: ModelLease) {
-            var toClose: ModelLease? = null
+            val toClose = ArrayList<ModelLease>()
             lock.withLock {
                 try {
                     userLease.close()
@@ -288,17 +360,33 @@ object OfflineRuntimes {
                 }
                 if (entry.active > 0) entry.active -= 1
                 if (entry.active == 0) {
-                    if (entry.removeWhenIdle) {
+                    if (entry.pending == 0 && entry.removeWhenIdle) {
                         if (entries[key] === entry) entries.remove(key)
                         cancelIdleLocked(entry)
-                        toClose = entry.resident
-                    } else if (entries[key] === entry) {
+                        entry.resident?.let(toClose::add)
+                    } else if (entry.pending == 0 && entries[key] === entry) {
+                        toClose += evictIdleFamilyLocked(entry.family, entry)
                         scheduleIdleLocked(key, entry)
                     }
                     changed.signalAll()
                 }
             }
-            toClose?.let(::closeQuietly)
+            toClose.forEach(::closeQuietly)
+        }
+
+        private fun evictIdleFamilyLocked(family: String, keep: Entry?): List<ModelLease> {
+            val evicted = ArrayList<ModelLease>()
+            val iterator = entries.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next().value
+                if (entry === keep || entry.family != family) continue
+                if (!entry.loading && entry.pending == 0 && entry.active == 0) {
+                    iterator.remove()
+                    cancelIdleLocked(entry)
+                    entry.resident?.let(evicted::add)
+                }
+            }
+            return evicted
         }
 
         private fun scheduleIdleLocked(key: String, entry: Entry) {
@@ -311,7 +399,12 @@ object OfflineRuntimes {
             entry.idleFuture = scheduler.schedule(
                 {
                     val toClose = lock.withLock {
-                        if (entries[key] !== entry || entry.active > 0 || entry.idleToken != token) {
+                        if (entries[key] !== entry ||
+                            entry.loading ||
+                            entry.active > 0 ||
+                            entry.pending > 0 ||
+                            entry.idleToken != token
+                        ) {
                             null
                         } else {
                             entries.remove(key)

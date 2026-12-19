@@ -108,14 +108,19 @@ internal class VectorActionCore(
         withEngineLease {
             if (name == "embedding" || name == "vectors") {
                 val action = args["action"] as? String ?: throw invalid("缺少 action")
-                return@withEngineLease call("$name.$action", args - "action")
+                callResolved("$name.$action", args - "action")
+            } else {
+                callResolved(name, args)
             }
-            val (group, action) = parseAction(name)
-            when (group) {
-                "embedding" -> callEmbedding(action, args)
-                "vectors" -> callVectors(action, args)
-                else -> throw invalid("未知动作：$name")
-            }
+        }
+    }
+
+    private fun callResolved(name: String, args: Map<String, Any?>): Map<String, Any?> {
+        val (group, action) = parseAction(name)
+        return when (group) {
+            "embedding" -> callEmbedding(action, args)
+            "vectors" -> callVectors(action, args)
+            else -> throw invalid("未知动作：$name")
         }
     }
 
