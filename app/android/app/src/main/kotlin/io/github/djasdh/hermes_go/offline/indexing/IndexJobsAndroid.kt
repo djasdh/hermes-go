@@ -215,9 +215,11 @@ private fun scopedExtrasForService(scoped: ScopedContext) = Bundle().apply {
 class IndexJobsJobService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         val scoped = scopedFromBundle(applicationContext, params.extras)
+        val generation = params.extras?.getLong(EXTRA_JOB_GENERATION, -1L) ?: -1L
+        val autoCompensation = params.extras?.getBoolean(EXTRA_JOB_AUTO_COMPENSATION, false) ?: false
         Thread({
             try {
-                IndexJobs.onJobStart(scoped)
+                IndexJobs.onJobStart(scoped, generation, autoCompensation)
             } catch (_: Throwable) {
                 // 失败由状态/失败列表记录，不向系统抛未捕获异常。
             } finally {

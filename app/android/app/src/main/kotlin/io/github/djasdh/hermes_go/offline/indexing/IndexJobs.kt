@@ -74,6 +74,8 @@ internal const val EXTRA_FILES_DIR = "offline_index_files_dir"
 internal const val EXTRA_CACHE_DIR = "offline_index_cache_dir"
 internal const val EXTRA_NO_BACKUP_DIR = "offline_index_no_backup_dir"
 internal const val EXTRA_DATABASE_DIR = "offline_index_database_dir"
+internal const val EXTRA_JOB_GENERATION = "offline_index_job_generation"
+internal const val EXTRA_JOB_AUTO_COMPENSATION = "offline_index_job_auto_compensation"
 
 internal const val JOB_ID_PERIODIC = 0x49445831
 internal const val JOB_ID_AUTO = 0x49445832
@@ -125,11 +127,17 @@ private fun wrapContext(context: Context): ScopedContext {
     return ScopedContext(context, files, cache, noBackup, databases)
 }
 
-private fun scopedExtras(context: ScopedContext): PersistableBundle = PersistableBundle().apply {
+private fun scopedExtras(
+    context: ScopedContext,
+    generation: Long = -1L,
+    autoCompensation: Boolean = false,
+): PersistableBundle = PersistableBundle().apply {
     putString(EXTRA_FILES_DIR, context.filesRoot.absolutePath)
     putString(EXTRA_CACHE_DIR, context.cacheRoot.absolutePath)
     putString(EXTRA_NO_BACKUP_DIR, context.noBackupRoot.absolutePath)
     putString(EXTRA_DATABASE_DIR, context.databasesRoot.absolutePath)
+    putLong(EXTRA_JOB_GENERATION, generation)
+    putBoolean(EXTRA_JOB_AUTO_COMPENSATION, autoCompensation)
 }
 
 internal fun scopedFromIntent(base: Context, intent: Intent?): ScopedContext {
@@ -197,6 +205,8 @@ private fun newTaskId(): String = UUID.randomUUID().toString().replace("-", "")
 private class IndexState(
     var taskId: String = newTaskId(),
     var taskVersion: String = TASK_VERSION,
+    var clearGeneration: Long = 0L,
+    var requestGeneration: Long = 0L,
     var paused: Boolean = false,
     var active: Boolean = false,
     var autoIncremental: Boolean = true,
@@ -228,6 +238,7 @@ private class RootController(val stateFile: File) {
     val discoveryLock = Any()
     @Volatile var generation: Long = 0L
     @Volatile var stopRequested: Boolean = false
+    @Volatile var pendingWake: Boolean = false
     @Volatile var scoped: ScopedContext? = null
     private var cached: IndexState? = null
     private val discovery = HashMap<String, DiscoveryRun>()
@@ -237,13 +248,17 @@ private class RootController(val stateFile: File) {
         val loaded = loadState(stateFile)
         if (loaded.taskId.isBlank()) loaded.taskId = newTaskId()
         if (loaded.taskVersion.isBlank()) loaded.taskVersion = TASK_VERSION
+        if (loaded.clearGeneration > generation) generation = loaded.clearGeneration
         cached = loaded
         if (!stateFile.isFile) saveState(stateFile, loaded)
         loaded
     }
 
     fun mutate(block: (IndexState) -> Unit): IndexState = synchronized(lock) {
-        val state = cached ?: loadState(stateFile).also { cached = it }
+        val state = cached ?: loadState(stateFile).also {
+            cached = it
+            if (it.clearGeneration > generation) generation = it.clearGeneration
+        }
         block(state)
         saveState(stateFile, state)
         state
@@ -302,6 +317,8 @@ private fun decodeState(root: JSONObject): IndexState {
     val state = IndexState()
     state.taskId = root.optString("task_id", "").takeIf { it.isNotBlank() } ?: newTaskId()
     state.taskVersion = root.optString("task_version", "").takeIf { it.isNotBlank() } ?: TASK_VERSION
+    state.clearGeneration = root.optLong("clear_generation", 0L).coerceAtLeast(0L)
+    state.requestGeneration = root.optLong("request_generation", 0L).coerceAtLeast(0L)
     state.paused = root.optBoolean("paused", false)
     state.active = root.optBoolean("active", false)
     state.autoIncremental = root.optBoolean("auto_incremental", true)
@@ -384,6 +401,8 @@ private fun saveState(file: File, state: IndexState) {
     root.put("version", 1)
     root.put("task_id", state.taskId)
     root.put("task_version", state.taskVersion)
+    root.put("clear_generation", state.clearGeneration)
+    root.put("request_generation", state.requestGeneration)
     root.put("paused", state.paused)
     root.put("active", state.active)
     root.put("auto_incremental", state.autoIncremental)
@@ -717,10 +736,14 @@ internal fun ensureWorker(scoped: ScopedContext) {
     val ctrl = controller(scoped)
     if (ctrl.read().paused) return
     synchronized(workerLock) {
-        if (workerRunning[key] == true) return
+        if (workerRunning[key] == true) {
+            // 正在运行的 worker 会读取最新状态；唤醒标记保证它在收尾时不会漏掉新事件。
+            ctrl.pendingWake = true
+            return
+        }
         workerRunning[key] = true
     }
-    ctrl.stopRequested = false
+    ctrl.pendingWake = false
     Thread({
         var more = false
         try {
@@ -732,9 +755,11 @@ internal fun ensureWorker(scoped: ScopedContext) {
         } finally {
             synchronized(workerLock) { workerRunning.remove(key) }
         }
-        if (more) {
+        val pending = ctrl.pendingWake
+        ctrl.pendingWake = false
+        if (more || pending) {
             val state = ctrl.read()
-            if (state.active && !state.paused) {
+            if (state.active && !state.paused && !ctrl.stopRequested) {
                 scheduleContinueJob(scoped, ctrl, state.manualRun, 0L)
             }
         }
@@ -750,6 +775,7 @@ private fun driveWorker(
     var session: IndexSession? = null
     var needContinue = false
     var noProgressSteps = 0
+    var requestBaseline = ctrl.read().requestGeneration
     try {
         while (true) {
             if (!scoped.filesRoot.exists()) break
@@ -762,7 +788,9 @@ private fun driveWorker(
                 }
                 break
             }
+            val generation = ctrl.generation
             val snapshot = ctrl.read()
+            if (ctrl.stopRequested || ctrl.generation != generation) break
             if (snapshot.paused || !snapshot.active) break
             val conditions = readDeviceConditions(scoped)
             if (!conditionsAllowWork(snapshot, conditions)) break
@@ -772,20 +800,21 @@ private fun driveWorker(
             val sources = effectiveSources(snapshot)
             if (sources.isEmpty()) break
 
-            val generationBeforeDiscovery = ctrl.generation
-            val discovered = discoverSources(scoped, ctrl, sources, permissions)
-            if (ctrl.generation != generationBeforeDiscovery) break
+            val discovered = discoverSources(scoped, ctrl, sources, permissions, generation)
+            if (ctrl.stopRequested || ctrl.generation != generation) break
             if (discovered) continue
 
             if (!modelAvailable) break
             val maxShards = snapshot.limitOverride ?: snapshot.batchSize
-            val generationBefore = ctrl.generation
             var skippedByPause = false
             var stepError: Throwable? = null
+            var requestBeforeStep = 0L
             val report = synchronized(ctrl.operationLock) {
                 val latest = ctrl.read()
                 val latestConditions = effectiveConditions(latest, conditions)
-                if (latest.paused || ctrl.generation != generationBefore ||
+                if (latest.paused ||
+                    ctrl.stopRequested ||
+                    ctrl.generation != generation ||
                     !latestConditions.charging ||
                     latestConditions.batteryLow ||
                     latestConditions.thermalStatus !in 0..1
@@ -793,6 +822,7 @@ private fun driveWorker(
                     skippedByPause = true
                     emptyMap()
                 } else {
+                    requestBeforeStep = latest.requestGeneration
                     val active = session ?: indexSession(scoped).also {
                         session = it
                         registerSession(key, it)
@@ -814,6 +844,7 @@ private fun driveWorker(
                 }
             }
             if (skippedByPause) break
+            if (ctrl.stopRequested || ctrl.generation != generation) break
             val failure = stepError
             if (failure != null) {
                 val source = sources.firstOrNull() ?: "image"
@@ -821,39 +852,56 @@ private fun driveWorker(
                     .take(200).ifBlank { "索引步骤失败" }
                 val code = (failure as? PhoneActionException)?.code ?: "ERROR"
                 val updated = ctrl.mutate { state ->
-                    if (ctrl.generation == generationBefore) {
+                    if (ctrl.generation == generation && !ctrl.stopRequested) {
                         recordFailure(state, source, message, code, true)
                         state.consecutiveErrors = (state.consecutiveErrors + 1).coerceAtMost(20)
                     }
                 }
-                scheduleRetryJob(scoped, ctrl, backoffDelay(updated.consecutiveErrors))
+                if (ctrl.generation == generation && !ctrl.stopRequested) {
+                    scheduleRetryJob(scoped, ctrl, backoffDelay(updated.consecutiveErrors))
+                }
                 break
             }
             val pauseReason = report["pauseReason"] as? String
             val done = report["done"] == true
             val embedded = (report["embedded"] as? Number)?.toInt() ?: 0
             val coverage = normalizeCoverage(report["coverage"])
+            var completed = false
             ctrl.mutate { state ->
-                if (ctrl.generation != generationBefore) return@mutate
+                if (ctrl.generation != generation || ctrl.stopRequested) return@mutate
                 if (coverage.isNotEmpty()) updateCoverage(state, coverage, modelAvailable)
                 if (embedded > 0 || done) state.consecutiveErrors = 0
                 if (done && pauseReason == null) {
-                    state.active = false
-                    state.requestedSources = null
-                    state.limitOverride = null
-                    state.manualRun = false
+                    val hasNewerRequest = state.requestGeneration != requestBeforeStep ||
+                        state.requestGeneration != requestBaseline
+                    if (!hasNewerRequest) {
+                        state.active = false
+                        state.requestedSources = null
+                        state.limitOverride = null
+                        state.manualRun = false
+                        completed = true
+                    } else {
+                        // 旧一轮扫描期间有新变更/同步：保留 active，完成后再从新快照扫描一次。
+                        state.active = true
+                        requestBaseline = state.requestGeneration
+                    }
                 }
             }
             if (embedded > 0 || done) cancelRetryJob(scoped)
             if (pauseReason != null) break
-            if (done) break
+            if (done && completed) break
+            if (done && !completed) continue
             if (embedded == 0) {
                 noProgressSteps++
                 if (noProgressSteps >= 2) {
                     val updated = ctrl.mutate { state ->
-                        state.consecutiveErrors = (state.consecutiveErrors + 1).coerceAtMost(20)
+                        if (ctrl.generation == generation && !ctrl.stopRequested) {
+                            state.consecutiveErrors = (state.consecutiveErrors + 1).coerceAtMost(20)
+                        }
                     }
-                    scheduleRetryJob(scoped, ctrl, backoffDelay(updated.consecutiveErrors))
+                    if (ctrl.generation == generation && !ctrl.stopRequested) {
+                        scheduleRetryJob(scoped, ctrl, backoffDelay(updated.consecutiveErrors))
+                    }
                     break
                 }
             } else {
@@ -963,11 +1011,11 @@ private fun discoverSources(
     ctrl: RootController,
     sources: List<String>,
     permissions: Map<String, String>,
+    generation: Long,
 ): Boolean {
-    val generation = ctrl.generation
     var didWork = false
     for (source in sources) {
-        if (!context.filesRoot.exists() || ctrl.generation != generation) return false
+        if (!context.filesRoot.exists() || ctrl.stopRequested || ctrl.generation != generation) return false
         if (source == "annotation") {
             val run = ctrl.discoveryRun("annotation")
             if (run?.done == true) continue
@@ -978,10 +1026,11 @@ private fun discoverSources(
             annotationRun.count = count
             annotationRun.done = true
             ctrl.mutate { state ->
-                if (ctrl.generation == generation) {
+                if (ctrl.generation == generation && !ctrl.stopRequested) {
                     state.totals["annotation"] = maxOf(count, state.indexed["annotation"] ?: 0L)
                 }
             }
+            if (ctrl.generation != generation || ctrl.stopRequested) return false
             didWork = true
             continue
         }
@@ -1001,6 +1050,7 @@ private fun discoverSources(
         val run = ctrl.ensureDiscoveryRun(source)
         var pages = 0
         while (!run.done && pages < DISCOVERY_PAGES_PER_TURN) {
+            if (ctrl.stopRequested || ctrl.generation != generation) return false
             val page = try {
                 fetchDiscoveryPage(context, source, run.cursor)
             } catch (error: Throwable) {
@@ -1011,7 +1061,7 @@ private fun discoverSources(
                 }
                 val message = (error.message ?: error.javaClass.simpleName).take(200)
                 ctrl.mutate { state ->
-                    if (ctrl.generation == generation) {
+                    if (ctrl.generation == generation && !ctrl.stopRequested) {
                         recordFailure(state, source, message.ifBlank { "来源扫描失败" }, code ?: "ERROR", true)
                         state.failedCounts[source] = maxOf(state.failedCounts[source] ?: 0L, 1L)
                     }
@@ -1036,7 +1086,7 @@ private fun discoverSources(
             val countSnapshot = run.count
             val doneSnapshot = run.done
             ctrl.mutate { state ->
-                if (ctrl.generation == generation) {
+                if (ctrl.generation == generation && !ctrl.stopRequested) {
                     val old = state.totals[source] ?: 0L
                     state.totals[source] = if (doneSnapshot) {
                         maxOf(countSnapshot, state.indexed[source] ?: 0L)
@@ -1045,7 +1095,7 @@ private fun discoverSources(
                     }
                 }
             }
-            if (ctrl.generation != generation) return false
+            if (ctrl.generation != generation || ctrl.stopRequested) return false
             didWork = true
             if (finished) break
         }
@@ -1288,7 +1338,7 @@ private fun schedulePeriodic(scoped: ScopedContext, ctrl: RootController) {
             .setPeriodic(15 * 60 * 1000L)
             .setPersisted(true)
         applyJobConstraints(builder, state, manual = false)
-        builder.setExtras(scopedExtras(scoped))
+        builder.setExtras(scopedExtras(scoped, ctrl.generation, autoCompensation = true))
         scheduler.schedule(builder.build())
     }
 }
@@ -1312,7 +1362,7 @@ private fun scheduleRunJob(
             .setPersisted(true)
             .setBackoffCriteria(15_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
         applyJobConstraints(builder, state, manual)
-        builder.setExtras(scopedExtras(scoped))
+        builder.setExtras(scopedExtras(scoped, ctrl.generation, autoCompensation = false))
         scheduler.schedule(builder.build())
         scheduler.cancel(if (manual) JOB_ID_AUTO else JOB_ID_MANUAL)
     }
@@ -1339,7 +1389,7 @@ private fun scheduleContinueJob(
             .setPersisted(true)
             .setBackoffCriteria(15_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
         applyJobConstraints(builder, state, manual)
-        builder.setExtras(scopedExtras(scoped))
+        builder.setExtras(scopedExtras(scoped, ctrl.generation, autoCompensation = false))
         scheduler.schedule(builder.build())
     }
 }
@@ -1424,6 +1474,7 @@ object IndexJobs {
                 if (!current.paused) {
                     if (!current.active) current.manualRun = false
                     current.active = true
+                    current.requestGeneration += 1
                 }
             }
         }
@@ -1497,39 +1548,53 @@ object IndexJobs {
         }
     }
 
-    internal fun onJobStart(scoped: ScopedContext) {
+    internal fun onJobStart(
+        scoped: ScopedContext,
+        jobGeneration: Long = -1L,
+        autoCompensation: Boolean = false,
+    ) {
         if (!scoped.filesRoot.exists()) return
+        val ctrl = controller(scoped)
+        ctrl.read()
+        if (jobGeneration >= 0L && jobGeneration != ctrl.generation) return
         val key = rootKey(scoped)
         synchronized(workerLock) {
-            if (workerRunning[key] == true) return
+            if (workerRunning[key] == true) {
+                ctrl.pendingWake = true
+                return
+            }
             workerRunning[key] = true
         }
+        ctrl.pendingWake = false
+        var more = false
         try {
-            val ctrl = controller(scoped)
             ctrl.stopRequested = false
             val initial = ctrl.read()
             if (initial.paused) return
-            if (!initial.autoIncremental && !initial.active) return
-            if (initial.autoIncremental && !initial.active) {
+            if (!initial.active) {
+                if (!(autoCompensation && initial.autoIncremental)) return
                 ctrl.mutate { state ->
                     if (!state.paused) {
                         state.active = true
                         state.manualRun = false
+                        state.requestGeneration += 1
                     }
                 }
                 ctrl.markDiscoveryDirty(ALL_SOURCES)
             }
-            val more = withWakeLock(scoped) {
+            more = withWakeLock(scoped) {
                 driveWorker(scoped, ctrl, SystemClock.elapsedRealtime() + EXECUTION_BUDGET_MS)
-            }
-            if (more) {
-                val state = ctrl.read()
-                if (state.active && !state.paused) {
-                    scheduleContinueJob(scoped, ctrl, state.manualRun, 0L)
-                }
             }
         } finally {
             synchronized(workerLock) { workerRunning.remove(key) }
+            val pending = ctrl.pendingWake
+            ctrl.pendingWake = false
+            if (more || pending) {
+                val state = ctrl.read()
+                if (state.active && !state.paused && !ctrl.stopRequested) {
+                    scheduleContinueJob(scoped, ctrl, state.manualRun, 0L)
+                }
+            }
         }
     }
 
@@ -1600,6 +1665,7 @@ object IndexJobs {
             current.limitOverride = limit
             current.manualRun = true
             current.consecutiveErrors = 0
+            current.requestGeneration += 1
         }
         ctrl.markDiscoveryDirty(sources ?: ALL_SOURCES)
         schedulePeriodic(scoped, ctrl)
@@ -1675,12 +1741,16 @@ object IndexJobs {
     ): Map<String, Any?> {
         val requested = args["sources"]?.let { parseSourceList(it, "sources") }
         val selected = requested?.takeIf { it.isNotEmpty() } ?: ALL_SOURCES
-        ctrl.generation++
         ctrl.mutate { state ->
+            ctrl.generation += 1
+            ctrl.stopRequested = true
+            ctrl.pendingWake = false
+            state.clearGeneration = ctrl.generation
             state.paused = false
             state.active = true
             state.manualRun = true
             state.consecutiveErrors = 0
+            state.requestGeneration += 1
             state.requestedSources = requested?.takeIf { it.isNotEmpty() }
             state.limitOverride = null
             for (source in selected) {
@@ -1691,7 +1761,6 @@ object IndexJobs {
                 state.failures.removeAll { it.source == source }
             }
         }
-        ctrl.stopRequested = false
         ctrl.markDiscoveryDirty(selected)
         cancelJobs(scoped)
         schedulePeriodic(scoped, ctrl)
@@ -1713,9 +1782,12 @@ object IndexJobs {
     }
 
     private fun clear(scoped: ScopedContext, ctrl: RootController): Map<String, Any?> {
-        ctrl.generation++
-        ctrl.stopRequested = true
         ctrl.mutate { state ->
+            ctrl.generation += 1
+            ctrl.stopRequested = true
+            ctrl.pendingWake = false
+            state.clearGeneration = ctrl.generation
+            state.requestGeneration += 1
             state.paused = false
             state.active = false
             state.manualRun = false
