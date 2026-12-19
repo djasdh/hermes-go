@@ -780,6 +780,8 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
           if (_features['voiceOnly'] != true) ...[
             _feature('phoneControl', 'Live 直接操控手机', '需要模型支持工具调用。可读取界面文字、打开应用、点击和输入。下次通话生效。'),
             if (_provider == 'openai') _feature('screenImages', '允许屏幕图片输入', '仅用于支持图片输入的实时模型。允许按需发送截图，连续观看需在通话中单独开启。'),
+            if (_provider == 'aliyun')
+              _feature('screenVideo', '允许屏幕视频输入', '仅用于支持 WebRTC 视频输入的模型。通话中点击共享屏幕并完成系统授权后才开始发送。'),
           ],
         ],
       ),
@@ -875,7 +877,7 @@ class _LiveSettingsPageState extends State<LiveSettingsPage> {
       voice: voice,
       hasApiKey: hasApiKey,
       features: {
-        for (final key in ['voiceOnly', 'phoneControl', 'screenImages'])
+        for (final key in ['voiceOnly', 'phoneControl', 'screenImages', 'screenVideo'])
           if (raw[key] == true) key: true,
       },
     );

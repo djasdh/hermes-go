@@ -216,7 +216,7 @@ class LiveBinding extends ChangeNotifier {
   }
 
   static const _settingKeys = ['provider', 'baseUrl', 'model', 'voice'];
-  static const _switchKeys = ['voiceOnly', 'phoneControl', 'screenImages'];
+  static const _switchKeys = ['voiceOnly', 'phoneControl', 'screenImages', 'screenVideo'];
 
   Map<String, dynamic> _parseSettings(Object? raw) {
     if (raw is! Map) throw StateError('Live 设置响应无效');

@@ -45,6 +45,14 @@ class HermesLiveAudioService : Service() {
         private var pendingStart: PendingStart? = null
         @Volatile private var activeTarget: Target? = null
         @Volatile private var serviceRunning = false
+        private var current: HermesLiveAudioService? = null
+
+        // 仅在系统授权后、创建 MediaProjection 之前，为同一通话追加前台类型。
+        fun screenSharing(callId: String?, enabled: Boolean): Boolean {
+            val service = current ?: return false
+            if (!serviceRunning || callId.isNullOrBlank() || activeTarget?.callId != callId) return false
+            return service.startForegroundCompat(service.buildNotification(), enabled)
+        }
 
         private data class Target(val sessionId: String, val profile: String, val callId: String?)
 
@@ -189,6 +197,7 @@ class HermesLiveAudioService : Service() {
         }
         runningForeground = true
         serviceRunning = true
+        current = this
         if (completing != null) {
             if (pendingStart === completing) pendingStart = null
             hangUpInFlight = false
@@ -208,6 +217,7 @@ class HermesLiveAudioService : Service() {
     }
 
     override fun onDestroy() {
+        if (current === this) current = null
         // 只清理本实例的前台/目标状态；不取消可能已排队的新 START 请求。
         activeTarget = null
         runningForeground = false
@@ -295,9 +305,11 @@ class HermesLiveAudioService : Service() {
             .build()
     }
 
-    private fun startForegroundCompat(notification: Notification): Boolean = try {
+    private fun startForegroundCompat(notification: Notification, screen: Boolean = false): Boolean = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            val projection = if (screen) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
+            val mic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+            startForeground(NOTIFICATION_ID, notification, mic or projection)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }

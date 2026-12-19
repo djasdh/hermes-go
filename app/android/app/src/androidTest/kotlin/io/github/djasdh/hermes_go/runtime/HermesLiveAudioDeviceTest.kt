@@ -70,6 +70,9 @@ class HermesLiveAudioDeviceTest : InstrumentationTestCase() {
         val (error, done) = startService(session, "call-live")
         assertTrue("前台服务启动回调超时", done.await(5, TimeUnit.SECONDS))
         assertNull("前台服务应成功启动：${error.get()}", error.get())
+        instrumentation.runOnMainSync {
+            assertFalse("已过期的通话不能开启共享", HermesLiveAudioService.screenSharing("old-call", true))
+        }
 
         var posted: Notification? = null
         waitUntil("未找到 Live 麦克风前台服务通知") {

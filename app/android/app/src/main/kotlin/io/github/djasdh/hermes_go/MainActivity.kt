@@ -325,6 +325,9 @@ class MainActivity : FlutterActivity() {
         liveChannel!!.setMethodCallHandler { call, result ->
             when (call.method) {
                 "start" -> startLiveAudio(call, result)
+                "screenSharing" -> result.success(HermesLiveAudioService.screenSharing(
+                    call.argument<String>("callId"), call.argument<Boolean>("enabled") == true,
+                ))
                 "update" -> {
                     HermesLiveAudioService.updateTarget(
                         call.argument<String>("session_id"),

@@ -176,10 +176,35 @@ test('Live OpenAI：历史、字幕、函数工具委托和结果朗读经标准
   assert.equal(JSON.stringify(h.messages).includes('sk-live-secret'), false)
 })
 
+test('百炼视频必须由用户开启且完成轨道协商，旧通话不能开始共享', async t => {
+  const { h, media } = await openAiFixture(t, { provider: 'aliyun' })
+  await h.call('desktop.live.settings.set', { screenVideo: true })
+  const { callId } = await h.call('desktop.live.start', target) as Row
+  assert.equal((await media('open')).screenVideo, true)
+  const signal = (type: string, fields: Row = {}) => h.call('desktop.live.signal', { type, callId, ...fields })
+  const watch = (enabled: boolean, id = callId) => h.call('desktop.live.watch', { ...target, callId: id, enabled })
+  await signal('offer', { sdp: 'offer\r\n' })
+  await media('answer')
+  await signal('answered')
+  await signal('open')
+  assert.equal(await watch(true), false)
+  await signal('videoReady', { enabled: true })
+  assert.equal(await watch(true, 'old'), false)
+  assert.equal(await watch(true), true)
+  assert.equal((await media('screen')).enabled, true)
+  assert.equal(await watch(true), false)
+  await signal('screen', { enabled: true })
+  await h.waitForEvent('desktop.live.changed', (data: any) => data.watching && data.screenMode === 'video')
+  assert.equal(await watch(false), true)
+  await media('screen', data => data.enabled === false)
+  await signal('screen', { enabled: false })
+  await h.call('desktop.live.end', target)
+})
+
 test('Live 阿里云百炼：独立提供商走原始 SDP 与 DataChannel 会话配置', async t => {
   const { h, posts, media } = await openAiFixture(t, { provider: 'aliyun' })
   const { callId } = await h.call('desktop.live.start', target) as Row
-  await media('open')
+  assert.equal((await media('open')).screenVideo, undefined)
   const signal = (type: string, fields: Row = {}) => h.call('desktop.live.signal', { type, callId, ...fields })
   await signal('offer', { sdp: 'v=0\r\no=offer\r\ns=offer\r\n' })
   const answer = await media('answer')

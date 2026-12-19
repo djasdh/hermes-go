@@ -108,9 +108,17 @@ class LiveControls extends StatelessWidget {
               if (state.screenMode != 'off')
                 OutlinedButton.icon(
                   key: const ValueKey('assistant-live-watch'),
-                  onPressed: live.busy || status == AssistantLiveStatus.connecting ? null : () => unawaited(live.toggleWatch()),
+                  onPressed: live.busy || state.videoPending || status == AssistantLiveStatus.connecting
+                      ? null
+                      : () => unawaited(live.toggleWatch()),
                   icon: Icon(state.watching ? Icons.stop_screen_share : Icons.screen_share, size: 17),
-                  label: Text(state.watching ? '停止共享' : '连续截图（约 2 秒）'),
+                  label: Text(
+                    state.watching
+                        ? '停止共享'
+                        : state.screenMode == 'video'
+                        ? '共享屏幕'
+                        : '连续截图（约 2 秒）',
+                  ),
                 ),
               OutlinedButton.icon(
                 key: const ValueKey('assistant-live-mute'),

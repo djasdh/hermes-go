@@ -7,12 +7,12 @@ import { livePolicy, type LiveTool, type LivePolicy } from './policy.ts'
 const actions = new Set(['phone_apps', 'phone_open', 'phone_tap', 'phone_type', 'phone_scroll', 'phone_key'])
 
 export function phonePolicy(settings: LiveSettings, catalog: unknown): LivePolicy {
-  if (settings.voiceOnly || settings.provider === 'gateway' || !Array.isArray(catalog)) {
+  if (settings.voiceOnly || settings.provider === 'gateway') {
     return livePolicy([], false, settings.voiceOnly)
   }
   const images = settings.provider === 'openai' && settings.screenImages === true
   const tools: LiveTool[] = []
-  for (const tool of catalog) {
+  for (const tool of Array.isArray(catalog) ? catalog : []) {
     if (!isRecord(tool) || typeof tool.name !== 'string' || typeof tool.description !== 'string' || !isRecord(tool.parameters)) continue
     if (tool.name === 'phone_screen' && (settings.phoneControl || images)) {
       const modes = images ? (settings.phoneControl ? ['tree', 'image', 'both'] : ['image']) : ['tree']
@@ -28,7 +28,8 @@ export function phonePolicy(settings: LiveSettings, catalog: unknown): LivePolic
         parameters: { type: 'object', properties, required, additionalProperties: false } })
     }
   }
-  return livePolicy(tools, images && tools.some(t => t.name === 'phone_screen'))
+  return livePolicy(tools, images && tools.some(t => t.name === 'phone_screen'), false,
+    settings.provider === 'aliyun' && settings.screenVideo === true)
 }
 
 export interface PhoneOutput { output: string; image?: string }

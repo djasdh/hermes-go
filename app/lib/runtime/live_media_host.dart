@@ -2,10 +2,11 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:flutter/services.dart';
 
 import 'hermes_runtime_client.dart';
 
-/// 仅负责本机 WebRTC 音频传输：Dart 采集/播放音频，经 Node Bridge 交换信令与
+/// 负责本机 WebRTC 音频及用户主动共享的屏幕视频，经 Node Bridge 交换信令与
 /// `oai-events` DataChannel 文本。不解析业务事件，也不把任何音频数据送往 Node。
 class LiveMediaHost {
   LiveMediaHost();
@@ -25,7 +26,10 @@ class LiveMediaHost {
     try {
       switch (op) {
         case 'open':
-          await _open(callId);
+          await _open(callId, data['screenVideo'] == true);
+        case 'screen':
+          final call = _calls[callId];
+          if (call != null) await _screen(call, data['enabled'] == true);
         case 'answer':
           await _answer(callId, data['sdp']);
         case 'send':
@@ -53,7 +57,7 @@ class LiveMediaHost {
     }
   }
 
-  Future<void> _open(String callId) async {
+  Future<void> _open(String callId, bool screenVideo) async {
     if (_calls.containsKey(callId) || !_opening.add(callId)) return;
 
     MediaStream? stream;
@@ -92,6 +96,13 @@ class LiveMediaHost {
       final activeCall = _LiveCall(callId: callId, pc: activePc, localStream: stream, localTrack: localTrack);
       call = activeCall;
       _calls[callId] = activeCall;
+      if (screenVideo) {
+        activeCall.video = await activePc.addTransceiver(
+          kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+          init: RTCRtpTransceiverInit(direction: TransceiverDirection.SendOnly),
+        );
+        if (activeCall.closed) return;
+      }
 
       final iceComplete = Completer<void>();
       activeCall.iceComplete = iceComplete;
@@ -181,6 +192,72 @@ class LiveMediaHost {
     }
     _startStats(call);
     await _signal(callId, 'answered');
+    final video = call.video;
+    if (video != null && !call.closed) {
+      TransceiverDirection? direction;
+      try {
+        direction = await video.getCurrentDirection();
+      } catch (_) {}
+      await _signal(callId, 'videoReady', enabled: direction == TransceiverDirection.SendOnly);
+    }
+  }
+
+  Future<bool> _projection(_LiveCall call, bool enabled) async {
+    return await const MethodChannel('hermes/live')
+            .invokeMethod<bool>('screenSharing', {'callId': call.callId, 'enabled': enabled}) ==
+        true;
+  }
+
+  Future<void> _screen(_LiveCall call, bool enabled) async {
+    if (call.closed || call.sharingPending) return;
+    call.sharingPending = true;
+    String? error;
+    try {
+      if (!enabled) {
+        await _stopScreen(call);
+      } else if (call.display == null) {
+        final video = call.video;
+        if (video == null || !await Helper.requestCapturePermission()) {
+          error = '未授权屏幕共享';
+        } else if (!call.closed) {
+          if (!await _projection(call, true)) throw StateError('无法启动屏幕共享');
+          if (call.closed) return;
+          final stream = await navigator.mediaDevices.getDisplayMedia({'audio': false, 'video': true});
+          if (call.closed) {
+            await _disposeStream(stream);
+            return;
+          }
+          call.display = stream;
+          final track = stream.getVideoTracks().first;
+          track.onEnded = () {
+            if (identical(call.display, stream)) unawaited(_screen(call, false));
+          };
+          await video.sender.replaceTrack(track);
+        }
+      }
+    } catch (_) {
+      await _stopScreen(call);
+      error = '无法共享屏幕，语音仍可使用';
+    } finally {
+      call.sharingPending = false;
+      if (!call.closed) await _signal(call.callId, 'screen', enabled: call.display != null, text: error);
+    }
+  }
+
+  Future<void> _stopScreen(_LiveCall call) async {
+    final stream = call.display;
+    call.display = null;
+    if (stream != null) {
+      try {
+        await call.video?.sender.replaceTrack(null);
+      } catch (_) {}
+      await _disposeStream(stream);
+    }
+    if (!call.closed) {
+      try {
+        await _projection(call, false);
+      } catch (_) {}
+    }
   }
 
   void _bindDataChannel(_LiveCall call, RTCDataChannel channel) {
@@ -381,6 +458,7 @@ class LiveMediaHost {
       _calls.remove(call.callId);
     }
     call.statsTimer?.cancel();
+    if (call.display != null) await _stopScreen(call);
     call.statsTimer = null;
     final iceComplete = call.iceComplete;
     if (iceComplete != null && !iceComplete.isCompleted) {
@@ -434,7 +512,7 @@ class LiveMediaHost {
     } catch (_) {}
   }
 
-  Future<void> _signal(String callId, String type, {String? sdp, String? text, num? level}) async {
+  Future<void> _signal(String callId, String type, {String? sdp, String? text, num? level, bool? enabled}) async {
     try {
       final accepted = await _client.bridgeCall('desktop.live.signal', <String, Object?>{
         'callId': callId,
@@ -442,6 +520,7 @@ class LiveMediaHost {
         'sdp': ?sdp,
         'text': ?text,
         'level': ?level,
+        'enabled': ?enabled,
       });
       if (accepted == false) await _close(callId, notify: false);
     } catch (_) {
@@ -457,6 +536,9 @@ class _LiveCall {
   final RTCPeerConnection pc;
   final MediaStream localStream;
   final MediaStreamTrack localTrack;
+  RTCRtpTransceiver? video;
+  MediaStream? display;
+  bool sharingPending = false;
 
   final List<RTCDataChannel> dataChannels = <RTCDataChannel>[];
   RTCDataChannel? eventChannel;

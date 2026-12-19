@@ -38,6 +38,8 @@ export class DesktopLive implements LiveMedia {
   private phone?: LivePhone
   private frames?: LiveFrames
   private watching = false
+  private videoReady = false
+  private videoPending = false
   private forward?: (event: Signal) => void
   private waiting?: { type: string; resolve(value: string): void; reject(error: Error): void }
   private timeout?: NodeJS.Timeout
@@ -135,20 +137,28 @@ export class DesktopLive implements LiveMedia {
     const { profile, session_id, epoch } = this.host
     this.host.emit('desktop.live.changed', {
       epoch, profile, session_id, callId: this.callId, ...this.view,
-      screenMode: this.frames ? 'frames' : 'off', watching: this.watching,
+      screenMode: this.videoReady ? 'video' : this.frames ? 'frames' : 'off', watching: this.watching,
+      videoPending: this.videoPending,
       status: this.opened || this.view.status === 'idle' ? this.view.status : 'connecting',
     })
   }
 
   update(busy: boolean) {
     if (busy) {
-      if (this.watching) this.watch(false)
+      if (this.frames && this.watching) this.watch(false)
       this.phone?.release()
     }
     this.hook?.update(busy)
   }
   watch(enabled: boolean) {
-    if (!this.frames || !this.opened || this.mediaClosed || this.ended) return false
+    if (!this.opened || this.mediaClosed || this.ended || this.videoPending) return false
+    if (this.videoReady) {
+      this.videoPending = true
+      this.publish({ error: '' })
+      this.media('screen', { enabled })
+      return true
+    }
+    if (!this.frames) return false
     if (enabled === this.watching) return true
     this.watching = enabled
     if (enabled) this.frames.start()
@@ -184,7 +194,7 @@ export class DesktopLive implements LiveMedia {
     })
   }
 
-  open() { return this.exchange('open', {}) }
+  open() { return this.exchange('open', this.host.settings.screenVideo ? { screenVideo: true } : {}) }
   async answer(sdp: string) { await this.exchange('answer', { sdp }) }
   listen(callback: (event: Signal) => void) { this.forward = callback }
   send(text: string) {
@@ -197,7 +207,16 @@ export class DesktopLive implements LiveMedia {
   signal(data: Fields) {
     if (data.callId !== this.callId || this.ended || this.mediaClosed) return false
     const { type, text, level, sdp } = data
-    if (type === 'error') {
+    if (type === 'videoReady' && this.host.settings.screenVideo) {
+      this.videoReady = data.enabled === true
+      this.publish({ error: this.videoReady ? '' : '此模型未协商屏幕视频轨道，语音仍可使用' })
+    } else if (type === 'screen' && this.videoReady) {
+      this.videoPending = false
+      this.watching = data.enabled === true
+      this.publish({ error: typeof text === 'string' ? text : '' })
+      this.send(JSON.stringify({ type: 'session.instructions.append', content: this.watching ?
+        'Screen sharing started. Use only actual received video frames.' : 'Screen sharing stopped. You cannot see the current screen.' }))
+    } else if (type === 'error') {
       this.end(typeof text === 'string' && text ? text : 'Live 媒体连接失败')
     } else if (type === 'offer' || type === 'answered') {
       if (this.waiting?.type !== type) return false

@@ -34,6 +34,7 @@ class AssistantLiveState {
     this.muted = false,
     this.screenMode = 'off',
     this.watching = false,
+    this.videoPending = false,
     this.caption = '',
     this.error,
   });
@@ -47,7 +48,8 @@ class AssistantLiveState {
       callId: rawCallId is String ? rawCallId : rawCallId == null ? '' : '$rawCallId',
       status: AssistantLiveStatus.parse(data['status']),
       muted: data['muted'] == true,
-      screenMode: data['screenMode'] == 'frames' ? 'frames' : 'off',
+      screenMode: switch (data['screenMode']) { 'frames' => 'frames', 'video' => 'video', _ => 'off' },
+      videoPending: data['videoPending'] == true,
       watching: data['watching'] == true,
       caption: rawCaption is String ? rawCaption : '',
       error: error,
@@ -59,6 +61,7 @@ class AssistantLiveState {
   final bool muted;
   final String screenMode;
   final bool watching;
+  final bool videoPending;
   final String caption;
   final String? error;
 

@@ -12,6 +12,7 @@ interface LiveOptions {
   voiceOnly?: boolean
   phoneControl?: boolean
   screenImages?: boolean
+  screenVideo?: boolean
 }
 
 function options(provider: LiveProvider, input: Record<string, unknown>, previous: LiveOptions = {}): LiveOptions {
@@ -20,6 +21,7 @@ function options(provider: LiveProvider, input: Record<string, unknown>, previou
   return {
     ...((input.phoneControl ?? previous.phoneControl) === true && { phoneControl: true }),
     ...(provider === 'openai' && (input.screenImages ?? previous.screenImages) === true && { screenImages: true }),
+    ...(provider === 'aliyun' && (input.screenVideo ?? previous.screenVideo) === true && { screenVideo: true }),
   }
 }
 
