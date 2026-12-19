@@ -16,8 +16,11 @@ from . import (
     phone_calendar_list,
     phone_contacts,
     phone_embedding,
+    phone_index,
     phone_media,
+    phone_models,
     phone_notifications,
+    phone_permissions,
     phone_resources,
     phone_search,
     phone_vectors,
@@ -39,6 +42,9 @@ _GROUP_MODULES = (
     phone_annotation,
     phone_resources,
     phone_search,
+    phone_models,
+    phone_permissions,
+    phone_index,
 )
 
 _DISPLAYS = ("main", "background")

@@ -21,14 +21,15 @@ _RESERVED_LABELS = frozenset({"tools", "describe"})
 _GROUP_LABELS = frozenset({
     "media", "video", "audio", "contacts", "calendar_list", "calendar",
     "notifications", "embedding", "vectors", "vision", "annotation",
-    "resources",
+    "resources", "models", "permissions", "index",
 })
 _RESOURCE_KINDS = frozenset((
     "image video audio contact contact_card event event_instance calendar_event "
     "notification notification_item embedding embedding_vector vector annotation "
     "annotation_entry album media media_file media_item frame frame_snapshot "
     "thumbnail thumbnail_ref segment audio_segment audio_clip track clip resource "
-    "resource_snapshot snapshot file document person location vision vision_result meme"
+    "resource_snapshot snapshot file document person location vision vision_result meme "
+    "index_source index_job"
 ).split())
 _KIND_GROUPS = {
     "image": ("media", "video"), "video": ("video", "media"),
@@ -39,6 +40,7 @@ _KIND_GROUPS = {
     "annotation": ("annotation",), "album": ("media",), "media": ("media",),
     "frame": ("media", "video"), "thumbnail": ("media",),
     "segment": ("audio",), "track": ("audio",), "meme": ("vision", "annotation"),
+    "index_source": ("index",), "index_job": ("index",),
 }
 for _alias, _base in {
     "contact_card": "contact", "event_instance": "event", "calendar_event": "event",
@@ -781,7 +783,9 @@ def _cursor_property(properties):
 
 def _positional_keys(group, action, properties):
     candidates = None
-    if group == "search":
+    if group == "models" and action == "info":
+        candidates = ("model",)
+    elif group == "search":
         candidates = ("query",)
     elif action == "similarity":
         candidates = ("left", "right")
