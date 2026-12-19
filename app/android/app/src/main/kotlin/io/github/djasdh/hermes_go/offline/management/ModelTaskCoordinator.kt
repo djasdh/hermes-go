@@ -1,15 +1,15 @@
 package io.github.djasdh.hermes_go.offline.management
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.StatFs
 import android.os.SystemClock
 import io.github.djasdh.hermes_go.offline.actions.OfflineRuntimes
 import io.github.djasdh.hermes_go.offline.indexing.IndexJobs
-import io.github.djasdh.hermes_go.offline.models.EmbeddingModel
-import io.github.djasdh.hermes_go.offline.models.EmbeddingModelConfig
-import io.github.djasdh.hermes_go.offline.models.MemeRecognitionConfig
-import io.github.djasdh.hermes_go.offline.models.MemeRecognizer
+import io.github.djasdh.hermes_go.offline.models.ImageInput
+import io.github.djasdh.hermes_go.offline.models.MemeRecognitionOptions
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -48,7 +48,8 @@ internal class ModelTaskCoordinator private constructor(
     }
 
     private val repository: ModelRepository = ModelRepository.forApp(context.filesDir)
-    private val store = ModelTaskStateStore(File(File(context.filesDir, "offline"), "model-tasks.json"))
+    private val stateFile = File(File(context.filesDir, "offline"), "model-tasks.json")
+    private val policy = ModelTransferPolicy(repository, stateFile)
     private val lock = Any()
 
     private val tasks = LinkedHashMap<String, TaskState>()
@@ -82,8 +83,15 @@ internal class ModelTaskCoordinator private constructor(
         var thread: Thread? = null
     }
 
+    private data class TaskSnapshot(
+        val status: String,
+        val downloadedBytes: Long,
+        val speedBytesPerSecond: Long,
+        val error: String?,
+    )
+
     init {
-        val stored = store.load()
+        val stored = policy.loadState()
         for ((id, task) in stored.tasks) {
             tasks[id] = TaskState(
                 status = task.status,
@@ -219,7 +227,7 @@ internal class ModelTaskCoordinator private constructor(
 
         val model = imported ?: fail(ModelManagementErrorCode.IO_ERROR, "导入模型未返回结果")
         try {
-            ModelDownloader(repository).discard(descriptor)
+            policy.cleanupCancelledFiles(descriptor)
         } catch (_: Throwable) {
         }
         synchronized(lock) {
@@ -241,9 +249,41 @@ internal class ModelTaskCoordinator private constructor(
         recoverInternal()
     }
 
+    /** 通知停止或前台服务超时：请求所有活动下载暂停并原子保存断点，不阻塞、不重新拉起服务。 */
+    fun pauseForServiceStop(reason: ModelServiceStopReason) {
+        synchronized(lock) {
+            if (tasks.values.none { it.status == TASK_DOWNLOADING }) return
+            val records = tasks.map { (id, task) ->
+                ModelTaskRecord(
+                    id = id,
+                    status = task.status,
+                    downloadedBytes = task.downloadedBytes.coerceAtLeast(0L),
+                    url = task.url,
+                    error = task.error,
+                    updatedAt = task.updatedAt,
+                )
+            }
+            val paused = policy.pauseActiveTasks(reason, records)
+            val pausedById = paused.associateBy { it.id }
+            for ((id, task) in tasks) {
+                val record = pausedById[id] ?: continue
+                if (task.status == TASK_DOWNLOADING && record.status == TASK_PAUSED) {
+                    task.status = TASK_PAUSED
+                    task.speedBytesPerSecond = 0L
+                    task.updatedAt = record.updatedAt
+                }
+            }
+            for ((id, handle) in workers) {
+                if (tasks[id]?.status == TASK_PAUSED) {
+                    handle.stop.set(true)
+                    handle.restartRequested = false
+                }
+            }
+        }
+    }
+
     internal fun hasActiveWork(): Boolean = synchronized(lock) {
-        tasks.values.any { it.status == TASK_DOWNLOADING } ||
-            workers.values.any { it.thread?.isAlive == true }
+        tasks.values.any { it.status == TASK_DOWNLOADING }
     }
 
     // ── 各操作实现 ───────────────────────────────────────────────────────────
@@ -254,21 +294,26 @@ internal class ModelTaskCoordinator private constructor(
 
     private fun recoverInternal() {
         val descriptors = ModelCatalog.all.associateBy { it.id }
-        synchronized(lock) {
+        val ids = synchronized(lock) {
             recovered = true
-            for (id in tasks.keys.toList()) {
-                val task = tasks[id] ?: continue
-                val descriptor = descriptors[id]
-                if (descriptor == null) {
+            tasks.keys.toList()
+        }
+        for (id in ids) {
+            val descriptor = descriptors[id]
+            if (descriptor == null) {
+                synchronized(lock) {
                     tasks.remove(id)
                     persistLocked()
-                    continue
                 }
-                val installed = installedLocked(descriptor, forceVerify = false)
+                continue
+            }
+            val installed = cachedInstalled(descriptor)
+            synchronized(lock) {
+                val task = tasks[id] ?: continue
                 if (installed != null) {
                     tasks.remove(id)
                     persistLocked()
-                    continue
+                    return@synchronized
                 }
                 when (task.status) {
                     TASK_DOWNLOADING -> {
@@ -286,7 +331,7 @@ internal class ModelTaskCoordinator private constructor(
                                 task.error = error.message
                                 task.updatedAt = now()
                                 persistLocked()
-                                continue
+                                return@synchronized
                             }
                             task.speedBytesPerSecond = 0L
                             task.updatedAt = now()
@@ -295,7 +340,7 @@ internal class ModelTaskCoordinator private constructor(
                             persistLocked()
                         }
                     }
-                    TASK_PAUSED -> {
+                    TASK_PAUSED, TASK_ERROR -> {
                         if (task.speedBytesPerSecond != 0L) {
                             task.speedBytesPerSecond = 0L
                             persistLocked()
@@ -313,9 +358,7 @@ internal class ModelTaskCoordinator private constructor(
     }
 
     private fun modelsList(): Map<String, Any?> {
-        val items = synchronized(lock) {
-            ModelCatalog.all.map { descriptor -> rowLocked(descriptor, forceVerify = false) }
-        }
+        val items = ModelCatalog.all.map { descriptor -> buildRow(descriptor, forceVerify = false) }
         return mapOf("items" to items)
     }
 
@@ -324,66 +367,69 @@ internal class ModelTaskCoordinator private constructor(
 
     private fun startDownload(id: String, customUrl: String?): Map<String, Any?> {
         val base = ModelCatalog.get(id)
+        val installed = resolveInstalled(base, forceVerify = false)
+        var changedState = false
         synchronized(lock) {
-            val installed = installedLocked(base, forceVerify = false)
             if (installed != null) {
-                tasks.remove(id)
-                persistLocked()
-                return singleRowResult(rowLocked(base, forceVerify = false))
-            }
-            val current = tasks[id]
-            val existing = workers[id]
-            val active = existing != null && existing.thread?.isAlive == true
-            val healthyRunning = active &&
-                !existing!!.stop.get() &&
-                !existing.cancel.get() &&
-                !existing.restartRequested &&
-                current?.status == TASK_DOWNLOADING
-            val effectiveUrl = customUrl ?: current?.url
-            if (healthyRunning && effectiveUrl == current?.url) {
-                return singleRowResult(rowLocked(base, forceVerify = false))
-            }
-            val task = current ?: TaskState(
-                status = TASK_DOWNLOADING,
-                downloadedBytes = 0L,
-                speedBytesPerSecond = 0L,
-                url = effectiveUrl,
-                error = null,
-                updatedAt = now(),
-            ).also { tasks[id] = it }
-            task.url = effectiveUrl
-            try {
-                preflightDownload(base, partialBytesHint(base, task.downloadedBytes))
-            } catch (error: ModelManagementException) {
-                task.status = TASK_ERROR
-                task.speedBytesPerSecond = 0L
-                task.error = error.message
-                task.updatedAt = now()
-                persistLocked()
-                throw error
-            }
-            task.status = TASK_DOWNLOADING
-            task.speedBytesPerSecond = 0L
-            task.error = null
-            task.updatedAt = now()
-            persistLocked()
-            if (active) {
-                existing!!.restartRequested = true
-                existing.stop.set(true)
+                if (tasks.remove(id) != null) {
+                    persistLocked()
+                }
+                changedState = true
             } else {
-                workers.remove(id)
-                launchWorkerLocked(base, effectiveUrl)
+                val current = tasks[id]
+                val existing = workers[id]
+                val active = existing != null && existing.thread?.isAlive == true
+                val healthyRunning = active &&
+                    !existing!!.stop.get() &&
+                    !existing.cancel.get() &&
+                    !existing.restartRequested &&
+                    current?.status == TASK_DOWNLOADING
+                val effectiveUrl = customUrl ?: current?.url
+                if (!(healthyRunning && effectiveUrl == current?.url)) {
+                    val task = current ?: TaskState(
+                        status = TASK_DOWNLOADING,
+                        downloadedBytes = 0L,
+                        speedBytesPerSecond = 0L,
+                        url = effectiveUrl,
+                        error = null,
+                        updatedAt = now(),
+                    ).also { tasks[id] = it }
+                    task.url = effectiveUrl
+                    try {
+                        preflightDownload(base, partialBytesHint(base, task.downloadedBytes))
+                    } catch (error: ModelManagementException) {
+                        task.status = TASK_ERROR
+                        task.speedBytesPerSecond = 0L
+                        task.error = error.message
+                        task.updatedAt = now()
+                        persistLocked()
+                        throw error
+                    }
+                    task.status = TASK_DOWNLOADING
+                    task.speedBytesPerSecond = 0L
+                    task.error = null
+                    task.updatedAt = now()
+                    persistLocked()
+                    if (active) {
+                        existing!!.restartRequested = true
+                        existing.stop.set(true)
+                    } else {
+                        workers.remove(id)
+                        launchWorkerLocked(base, effectiveUrl)
+                    }
+                    changedState = true
+                }
             }
         }
-        updateServiceState()
+        if (changedState) updateServiceState()
         return singleRowResult(snapshotRow(id))
     }
 
     private fun pause(id: String): Map<String, Any?> {
         val descriptor = ModelCatalog.get(id)
+        val cached = cachedInstalled(descriptor)
         synchronized(lock) {
-            val installed = installedLocked(descriptor, forceVerify = false)
-            if (installed != null) {
+            if (cached != null) {
                 tasks.remove(id)
                 persistLocked()
             } else {
@@ -407,9 +453,9 @@ internal class ModelTaskCoordinator private constructor(
 
     private fun resume(id: String): Map<String, Any?> {
         val descriptor = ModelCatalog.get(id)
+        val cached = cachedInstalled(descriptor)
         synchronized(lock) {
-            val installed = installedLocked(descriptor, forceVerify = false)
-            if (installed != null) {
+            if (cached != null) {
                 tasks.remove(id)
                 persistLocked()
             } else {
@@ -460,10 +506,10 @@ internal class ModelTaskCoordinator private constructor(
 
     private fun cancel(id: String): Map<String, Any?> {
         val descriptor = ModelCatalog.get(id)
-        var installedPresent = false
+        val cached = cachedInstalled(descriptor)
+        var installedPresent = cached != null
         var workerAlive = false
         synchronized(lock) {
-            installedPresent = installedLocked(descriptor, forceVerify = false) != null
             val handle = workers[id]
             if (handle != null) {
                 handle.cancel.set(true)
@@ -472,23 +518,21 @@ internal class ModelTaskCoordinator private constructor(
                 workerAlive = handle.thread?.isAlive == true
                 if (!workerAlive) workers.remove(id)
             }
-            if (installedPresent) {
-                tasks.remove(id)
-                persistLocked()
-            } else {
-                tasks.remove(id)
+            tasks.remove(id)
+            if (!installedPresent) {
                 verified.remove(id)
-                persistLocked()
             }
+            persistLocked()
         }
         if (!installedPresent) {
-            try {
-                ModelDownloader(repository).discard(descriptor)
-            } catch (_: Throwable) {
+            if (!workerAlive) {
+                cleanupCancelledFiles(descriptor)
+            } else {
+                try {
+                    policy.cleanupCancelledFiles(descriptor)
+                } catch (_: Throwable) {
+                }
             }
-        }
-        if (!installedPresent && !workerAlive) {
-            cleanupCancelledFiles(descriptor)
         }
         updateServiceState()
         return singleRowResult(snapshotRow(id))
@@ -496,9 +540,9 @@ internal class ModelTaskCoordinator private constructor(
 
     private fun verifyModel(id: String): Map<String, Any?> {
         val descriptor = ModelCatalog.get(id)
-        synchronized(lock) {
-            val installed = installedLocked(descriptor, forceVerify = true)
-            if (installed != null) {
+        val installed = resolveInstalled(descriptor, forceVerify = true)
+        if (installed != null) {
+            synchronized(lock) {
                 tasks.remove(id)
                 persistLocked()
             }
@@ -522,39 +566,46 @@ internal class ModelTaskCoordinator private constructor(
 
     private fun testModel(id: String): Map<String, Any?> {
         val descriptor = ModelCatalog.get(id)
-        val installed = synchronized(lock) {
-            installedLocked(descriptor, forceVerify = false)
-        } ?: fail(ModelManagementErrorCode.NOT_FOUND, "模型未安装：$id")
+        val installed = resolveInstalled(descriptor, forceVerify = false)
+            ?: fail(ModelManagementErrorCode.NOT_FOUND, "模型未安装：$id")
 
         val started = System.nanoTime()
         try {
             when (id) {
                 "embedding" -> {
-                    val model = EmbeddingModel(
-                        EmbeddingModelConfig(
-                            modelPath = installed.file.absolutePath,
-                            normalize = true,
-                        ),
-                    )
+                    val lease = OfflineRuntimes.acquireEmbedding(installed.file.absolutePath)
                     try {
-                        model.load()
-                        model.embedText("Hermes 离线模型加载测试")
+                        lease.value.embedText("Hermes 离线模型加载测试")
                     } finally {
                         try {
-                            model.unload()
+                            lease.close()
                         } catch (_: Throwable) {
                         }
                     }
                 }
                 "vision" -> {
-                    val recognizer = MemeRecognizer(
-                        MemeRecognitionConfig(modelPath = installed.file.absolutePath),
+                    val imageBytes = syntheticPng()
+                    val options = MemeRecognitionOptions(
+                        language = "zh-CN",
+                        extractText = true,
+                        describeImage = false,
+                        analyzeEmotion = false,
+                        analyzeMeaning = false,
+                        generateTags = false,
+                    )
+                    val lease = OfflineRuntimes.acquireVision(
+                        installed.file.absolutePath,
+                        null,
+                        null,
                     )
                     try {
-                        recognizer.load()
+                        lease.value.recognize(
+                            ImageInput(data = imageBytes, mimeType = "image/png", rotationDegrees = 0),
+                            options,
+                        )
                     } finally {
                         try {
-                            recognizer.unload()
+                            lease.close()
                         } catch (_: Throwable) {
                         }
                     }
@@ -579,6 +630,37 @@ internal class ModelTaskCoordinator private constructor(
             "throughputPerSecond" to throughput,
             "backend" to "cpu",
         )
+    }
+
+    /** 内存生成 32x32 像素合成 PNG，实际走视觉模型推理而不依赖外部文件。 */
+    private fun syntheticPng(): ByteArray {
+        val width = 32
+        val height = 32
+        val bitmap = try {
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        } catch (error: Throwable) {
+            fail(ModelManagementErrorCode.IO_ERROR, "无法创建合成测试图片", error)
+        }
+        try {
+            val pixels = IntArray(width * height)
+            for (y in 0 until height) {
+                for (x in 0 until width) {
+                    val block = ((x / 8) + (y / 8)) % 2 == 0
+                    pixels[y * width + x] = if (block) 0xFF3366CC.toInt() else 0xFFF2F2F2.toInt()
+                }
+            }
+            bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
+            val output = ByteArrayOutputStream()
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                fail(ModelManagementErrorCode.IO_ERROR, "合成测试图片编码失败")
+            }
+            return output.toByteArray()
+        } finally {
+            try {
+                bitmap.recycle()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun deleteModel(id: String): Map<String, Any?> {
@@ -607,7 +689,7 @@ internal class ModelTaskCoordinator private constructor(
             )
         }
         try {
-            ModelDownloader(repository).discard(descriptor)
+            policy.cleanupCancelledFiles(descriptor)
         } catch (_: Throwable) {
         }
         synchronized(lock) {
@@ -748,8 +830,7 @@ internal class ModelTaskCoordinator private constructor(
                     }
                     task.status == TASK_PAUSED -> {
                         task.speedBytesPerSecond = 0L
-                        task.updatedAt = now()
-                        persistLocked()
+                        // 暂停入口已原子持久化断点，这里不再重复写盘。
                     }
                     task.status == TASK_DOWNLOADING && restarting -> {
                         // 主动重启（暂停→继续或切换 URL），由 finally 启动下一轮。
@@ -804,22 +885,19 @@ internal class ModelTaskCoordinator private constructor(
 
     private fun cleanupCancelledFiles(descriptor: ModelDescriptor) {
         try {
-            ModelDownloader(repository).discard(descriptor)
-        } catch (_: Throwable) {
-        }
-        try {
-            OfflineRuntimes.exclusive(descriptor.id) {
-                val target = repository.modelFile(descriptor)
-                if (target.isFile && target.delete()) {
-                    // 仅清理已取消下载刚替换出的目标文件。
-                }
-                cleanModelCaches(target)
-            }
+            policy.cleanupCancelledFiles(descriptor)
         } catch (_: Throwable) {
         }
         synchronized(lock) {
-            verified.remove(descriptor.id)
-            persistLocked()
+            // 取消下载只清理缓存分片；绝不删除 rootDir 中的已有权重、兄弟文件或推理缓存。
+            val targetExists = try {
+                repository.modelFile(descriptor).isFile
+            } catch (_: Throwable) {
+                false
+            }
+            if (!targetExists && verified.remove(descriptor.id) != null) {
+                persistLocked()
+            }
         }
     }
 
@@ -847,7 +925,7 @@ internal class ModelTaskCoordinator private constructor(
             fail(ModelManagementErrorCode.IO_ERROR, "下载任务正在停止，请稍后重试")
         }
         try {
-            ModelDownloader(repository).discard(ModelCatalog.get(id))
+            policy.cleanupCancelledFiles(ModelCatalog.get(id))
         } catch (_: Throwable) {
         }
         synchronized(lock) {
@@ -859,7 +937,7 @@ internal class ModelTaskCoordinator private constructor(
 
     private fun snapshotRow(id: String): Map<String, Any?> {
         val descriptor = ModelCatalog.get(id)
-        return synchronized(lock) { rowLocked(descriptor, forceVerify = false) }
+        return buildRow(descriptor, forceVerify = false)
     }
 
     private fun singleRowResult(row: Map<String, Any?>): Map<String, Any?> {
@@ -868,14 +946,29 @@ internal class ModelTaskCoordinator private constructor(
         return result
     }
 
-    private fun rowLocked(descriptor: ModelDescriptor, forceVerify: Boolean): Map<String, Any?> {
+    private fun buildRow(descriptor: ModelDescriptor, forceVerify: Boolean): Map<String, Any?> {
         val id = descriptor.id
-        val installed = installedLocked(descriptor, forceVerify)
-        val task = tasks[id]
+        // 大文件摘要校验在 coordinator 锁外完成，避免阻塞主线程需要的状态读写。
+        val installed = resolveInstalled(descriptor, forceVerify)
+        val loaded = try {
+            OfflineRuntimes.loaded(id)
+        } catch (_: Throwable) {
+            false
+        }
         val fileExists = try {
             repository.modelFile(descriptor).exists()
         } catch (_: Throwable) {
             false
+        }
+        val task = synchronized(lock) {
+            tasks[id]?.let { current ->
+                TaskSnapshot(
+                    status = current.status,
+                    downloadedBytes = current.downloadedBytes,
+                    speedBytesPerSecond = current.speedBytesPerSecond,
+                    error = current.error,
+                )
+            }
         }
         val acceptanceState = when {
             installed != null -> "ready"
@@ -890,11 +983,6 @@ internal class ModelTaskCoordinator private constructor(
             task?.status == TASK_ERROR -> "error"
             fileExists -> "error"
             else -> "not_installed"
-        }
-        val loaded = try {
-            OfflineRuntimes.loaded(id)
-        } catch (_: Throwable) {
-            false
         }
         val downloadedBytes = when {
             installed != null -> installed.sizeBytes
@@ -928,45 +1016,58 @@ internal class ModelTaskCoordinator private constructor(
         return row
     }
 
-    private fun installedLocked(
+    /** 仅按已持久化的 stat 凭据快速判断；不读文件内容、不持锁做摘要。 */
+    private fun cachedInstalled(descriptor: ModelDescriptor): InstalledModel? {
+        val target = repository.modelFile(descriptor)
+        val marker = synchronized(lock) { verified[descriptor.id] } ?: return null
+        if (marker.path != target.absolutePath ||
+            !marker.sha256.equals(descriptor.sha256, ignoreCase = true)
+        ) {
+            return null
+        }
+        return try {
+            if (target.isFile &&
+                target.length() == marker.size &&
+                target.lastModified() == marker.mtime
+            ) {
+                InstalledModel(
+                    id = descriptor.id,
+                    version = descriptor.version,
+                    file = target,
+                    sizeBytes = marker.size,
+                    sha256 = descriptor.sha256,
+                )
+            } else {
+                null
+            }
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
+    /** 校验已安装状态；大文件 SHA-256 永远在 coordinator 锁外执行，仅短锁更新凭据。 */
+    private fun resolveInstalled(
         descriptor: ModelDescriptor,
         forceVerify: Boolean,
     ): InstalledModel? {
-        val target = repository.modelFile(descriptor)
-        val marker = verified[descriptor.id]
-        if (!forceVerify && marker != null &&
-            marker.path == target.absolutePath &&
-            marker.sha256.equals(descriptor.sha256, ignoreCase = true)
-        ) {
-            try {
-                if (target.isFile &&
-                    target.length() == marker.size &&
-                    target.lastModified() == marker.mtime
-                ) {
-                    return InstalledModel(
-                        id = descriptor.id,
-                        version = descriptor.version,
-                        file = target,
-                        sizeBytes = marker.size,
-                        sha256 = descriptor.sha256,
-                    )
-                }
-            } catch (_: SecurityException) {
-            }
+        if (!forceVerify) {
+            cachedInstalled(descriptor)?.let { return it }
         }
         val installed = try {
             repository.installed(descriptor)
         } catch (_: Exception) {
             null
         }
-        if (installed != null) {
-            val record = verifiedRecord(installed)
-            if (verified[descriptor.id] != record) {
-                verified[descriptor.id] = record
+        val record = installed?.let { verifiedRecord(it) }
+        synchronized(lock) {
+            if (record != null) {
+                if (verified[descriptor.id] != record) {
+                    verified[descriptor.id] = record
+                    persistLocked()
+                }
+            } else if (verified.remove(descriptor.id) != null) {
                 persistLocked()
             }
-        } else if (verified.remove(descriptor.id) != null) {
-            persistLocked()
         }
         return installed
     }
@@ -1010,7 +1111,7 @@ internal class ModelTaskCoordinator private constructor(
             verified = LinkedHashMap(verified),
         )
         try {
-            store.save(stored)
+            policy.saveState(stored)
         } catch (_: Throwable) {
         }
     }

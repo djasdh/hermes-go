@@ -57,6 +57,13 @@ class ModelTransferService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val coordinator = ModelTaskCoordinator.get(this)
+        if (intent?.action == ACTION_STOP) {
+            coordinator.pauseForServiceStop(ModelServiceStopReason.NOTIFICATION_STOP)
+            stopForegroundCompat()
+            stopSelf()
+            return START_NOT_STICKY
+        }
         ensureChannel()
         val startedForeground = try {
             startForegroundCompat(buildNotification())
@@ -68,12 +75,6 @@ class ModelTransferService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (intent?.action == ACTION_STOP) {
-            stopForegroundCompat()
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        val coordinator = ModelTaskCoordinator.get(this)
         coordinator.onServiceStarted()
         if (!coordinator.hasActiveWork()) {
             stopForegroundCompat()
@@ -81,6 +82,24 @@ class ModelTransferService : Service() {
             return START_NOT_STICKY
         }
         return START_STICKY
+    }
+
+    /** Android 15+ 前台服务超时：请求暂停并保存断点，立即退前台，不在主线程等待工作线程。 */
+    override fun onTimeout(startId: Int) {
+        handleServiceTimeout()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleServiceTimeout()
+    }
+
+    private fun handleServiceTimeout() {
+        try {
+            ModelTaskCoordinator.get(this).pauseForServiceStop(ModelServiceStopReason.SERVICE_TIMEOUT)
+        } catch (_: Throwable) {
+        }
+        stopForegroundCompat()
+        stopSelf()
     }
 
     override fun onDestroy() {
