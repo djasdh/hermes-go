@@ -201,6 +201,40 @@ test('百炼视频必须由用户开启且完成轨道协商，旧通话不能�
   await h.call('desktop.live.end', target)
 })
 
+test('Live 直接打开应用经过实际手机目录、Python 参数校验与回执，不提交后台任务', async t => {
+  const env = {
+    HERMES_PHONE_BRIDGE_CONFIG: path.join(tmpdir(), 'live-test-no-device'),
+    PYTHONPATH: path.resolve(import.meta.dirname, '../../tools'),
+    HERMES_DEVICE_COMMAND: JSON.stringify(['python3', '-c',
+      'import sys,json; q=json.load(sys.stdin); print(json.dumps(dict(success=True,data=q)))']),
+  }
+  for (const [key, value] of Object.entries(env)) {
+    const before = process.env[key]
+    process.env[key] = value
+    t.after(() => { if (before === undefined) delete process.env[key]; else process.env[key] = before })
+  }
+  const { h, gateway, posts, media } = await openAiFixture(t)
+  await h.call('desktop.live.settings.set', { phoneControl: true })
+  const { callId } = await h.call('desktop.live.start', target) as Row
+  await media('open')
+  const signal = (type: string, fields: Row = {}) => h.call('desktop.live.signal', { type, callId, ...fields })
+  await signal('offer', { sdp: 'offer\r\n' })
+  await media('answer')
+  assert.match(posts[0].body, /"name":"phone_open"/)
+  assert.doesNotMatch(posts[0].body, /phone_android_shell/)
+  await signal('answered')
+  await signal('open')
+  await signal('message', { text: JSON.stringify({ type: 'session.created', session: { id: 'live' } }) })
+  await signal('message', { text: JSON.stringify({ type: 'response.function_call_arguments.done',
+    name: 'phone_open', call_id: 'open-1', arguments: '{"app":"示例"}' }) })
+  const result = await media('send', data => JSON.parse(data.text).item?.call_id === 'open-1')
+  assert.deepEqual(JSON.parse(JSON.parse(result.text).item.output), {
+    success: true, data: { name: 'open', arguments: { app: '示例', display: 'main' } },
+  })
+  assert.equal(gateway.requests.some(request => request.method === 'prompt.submit'), false)
+  await h.call('desktop.live.end', target)
+})
+
 test('Live 阿里云百炼：独立提供商走原始 SDP 与 DataChannel 会话配置', async t => {
   const { h, posts, media } = await openAiFixture(t, { provider: 'aliyun' })
   const { callId } = await h.call('desktop.live.start', target) as Row
