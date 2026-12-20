@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -317,11 +318,66 @@ String _promoteBareImageUrls(String source) {
   return lines.join('\n');
 }
 
+/// Renders a single image attachment from a local Hermes path or network URL.
+///
+/// Used by chat bubbles for user-sent images. Local paths are resolved through
+/// the same PRoot mapping as inline Markdown media.
+class HermesMediaImage extends StatelessWidget {
+  const HermesMediaImage(this.source, {super.key, this.alt, this.fit = BoxFit.contain});
+
+  final String source;
+  final String? alt;
+  final BoxFit fit;
+
+  @override
+  Widget build(BuildContext context) {
+    final raw = source.trim();
+    if (raw.isEmpty) return const SizedBox.shrink();
+    final lower = raw.toLowerCase();
+    if (lower.startsWith('data:image/')) {
+      final marker = lower.indexOf(';base64,');
+      if (marker > 0) {
+        try {
+          final bytes = base64Decode(raw.substring(marker + ';base64,'.length));
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: Image.memory(bytes, width: double.infinity, fit: fit, semanticLabel: alt),
+          );
+        } catch (_) {
+          // Fall through to the broken-image placeholder.
+        }
+      }
+      return const ColoredBox(
+        color: Color(0x14000000),
+        child: Center(child: Icon(Icons.broken_image_outlined)),
+      );
+    }
+    final Uri? uri;
+    if (raw.startsWith('hermes-media:')) {
+      uri = Uri.tryParse(raw);
+    } else if (lower.startsWith('http://') || lower.startsWith('https://')) {
+      uri = Uri.tryParse(raw);
+    } else if (raw.startsWith('/')) {
+      uri = Uri.parse('hermes-media:${Uri.encodeComponent(raw)}');
+    } else {
+      uri = null;
+    }
+    if (uri == null) {
+      return const ColoredBox(
+        color: Color(0x14000000),
+        child: Center(child: Icon(Icons.broken_image_outlined)),
+      );
+    }
+    return _HermesImage(uri: uri, alt: alt, fit: fit);
+  }
+}
+
 class _HermesImage extends StatelessWidget {
-  const _HermesImage({required this.uri, this.alt});
+  const _HermesImage({required this.uri, this.alt, this.fit = BoxFit.contain});
 
   final Uri uri;
   final String? alt;
+  final BoxFit fit;
 
   @override
   Widget build(BuildContext context) {
@@ -329,7 +385,7 @@ class _HermesImage extends StatelessWidget {
     if (uri.scheme == 'hermes-media') {
       final path = Uri.decodeComponent(uri.toString().substring('hermes-media:'.length));
       if (_looksLikeVideoPath(path)) return _HermesLocalMediaVideo(uri: uri, alt: alt);
-      return _HermesLocalMediaImage(uri: uri, alt: alt);
+      return _HermesLocalMediaImage(uri: uri, alt: alt, fit: fit);
     }
     if (uri.scheme != 'http' && uri.scheme != 'https') {
       return _imageError(context, '图片地址不可由手机直接读取');
@@ -342,6 +398,7 @@ class _HermesImage extends StatelessWidget {
         source: uri.toString(),
         semanticLabel: alt,
         loadingColor: scheme.primary,
+        fit: fit,
       ),
     );
   }
@@ -371,10 +428,11 @@ class _HermesImage extends StatelessWidget {
 }
 
 class _HermesLocalMediaImage extends StatefulWidget {
-  const _HermesLocalMediaImage({required this.uri, this.alt});
+  const _HermesLocalMediaImage({required this.uri, this.alt, this.fit = BoxFit.contain});
 
   final Uri uri;
   final String? alt;
+  final BoxFit fit;
 
   @override
   State<_HermesLocalMediaImage> createState() => _HermesLocalMediaImageState();
@@ -420,7 +478,12 @@ class _HermesLocalMediaImageState extends State<_HermesLocalMediaImage> {
           return const SizedBox(height: 120, child: Center(child: CircularProgressIndicator()));
         }
         if (file == null) return const SizedBox.shrink();
-        return _InlineInteractiveImage(image: FileImage(file), source: file.path, semanticLabel: widget.alt);
+        return _InlineInteractiveImage(
+          image: FileImage(file),
+          source: file.path,
+          semanticLabel: widget.alt,
+          fit: widget.fit,
+        );
       },
     );
   }
@@ -816,12 +879,19 @@ class _HermesFullscreenVideoState extends State<_HermesFullscreenVideo> {
 }
 
 class _InlineInteractiveImage extends StatelessWidget {
-  const _InlineInteractiveImage({required this.image, required this.source, this.semanticLabel, this.loadingColor});
+  const _InlineInteractiveImage({
+    required this.image,
+    required this.source,
+    this.semanticLabel,
+    this.loadingColor,
+    this.fit = BoxFit.contain,
+  });
 
   final ImageProvider image;
   final String source;
   final String? semanticLabel;
   final Color? loadingColor;
+  final BoxFit fit;
 
   @override
   Widget build(BuildContext context) {
@@ -833,7 +903,7 @@ class _InlineInteractiveImage extends StatelessWidget {
         child: Image(
           image: image,
           width: double.infinity,
-          fit: BoxFit.contain,
+          fit: fit,
           semanticLabel: semanticLabel,
           loadingBuilder: (context, child, progress) {
             if (progress == null) return child;

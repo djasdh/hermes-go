@@ -164,4 +164,42 @@ void main() {
     await tester.pump(const Duration(milliseconds: 520));
     expect(find.byKey(const ValueKey('hermes-mini-pet-idle')), findsOneWidget);
   });
+
+  testWidgets('user messages render attached image previews inside the bubble', (tester) async {
+    tester.view.physicalSize = const Size(1170, 2532);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+
+    final runtime = _FakeRuntime();
+    final controller = _TestController(client: runtime);
+    final live = LiveBinding(controller, client: runtime);
+    addTearDown(() {
+      live.dispose();
+      controller.dispose();
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: buildLightTheme(accent: AppAccent.rhine),
+          home: HermesChatPage(live: live),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    const pixel =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    controller.messages.add(
+      HermesChatMessage(id: 1, role: HermesChatRole.user, text: '看看', imageCount: 1, imageRefs: const [pixel]),
+    );
+    controller.emit();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+
+    expect(find.byKey(const ValueKey('user-message-image-single')), findsOneWidget);
+    expect(find.byType(Image), findsOneWidget);
+    expect(find.text('图片'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }

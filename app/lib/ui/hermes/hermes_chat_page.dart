@@ -1630,7 +1630,9 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
     switch (message.role) {
       case HermesChatRole.user:
         final hasText = message.text.trim().isNotEmpty;
-        final hasBadges = message.imageCount > 0 || message.queued;
+        final hasImages = message.imageRefs.isNotEmpty;
+        final showImageBadge = message.imageCount > 0 && !hasImages;
+        final hasBadges = showImageBadge || message.queued;
         return Align(
           alignment: Alignment.centerRight,
           child: Column(
@@ -1644,13 +1646,15 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
                   crossAxisAlignment: CrossAxisAlignment.end,
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    if (hasImages) _userMessageImages(context, message.imageRefs),
+                    if (hasImages && (hasText || hasBadges)) const SizedBox(height: 8),
                     if (hasBadges)
                       Wrap(
                         spacing: 4,
                         runSpacing: 4,
                         alignment: WrapAlignment.end,
                         children: [
-                          if (message.imageCount > 0)
+                          if (showImageBadge)
                             _userBadge(
                               Icons.image_outlined,
                               message.imageCount == 1 ? '图片' : '图片 × ${message.imageCount}',
@@ -1849,6 +1853,40 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
           ),
         );
     }
+  }
+
+  Widget _userMessageImages(BuildContext context, List<String> refs) {
+    final images = refs.take(HermesChatController.maxPendingImages).toList(growable: false);
+    if (images.length == 1) {
+      return ConstrainedBox(
+        key: const ValueKey('user-message-image-single'),
+        constraints: const BoxConstraints(maxWidth: 220, maxHeight: 220),
+        child: HermesMediaImage(images.first, fit: BoxFit.contain, alt: '用户发送的图片'),
+      );
+    }
+    const tile = 96.0;
+    const gap = 6.0;
+    return SizedBox(
+      key: const ValueKey('user-message-image-grid'),
+      width: tile * 2 + gap,
+      child: Wrap(
+        spacing: gap,
+        runSpacing: gap,
+        alignment: WrapAlignment.end,
+        children: [
+          for (var i = 0; i < images.length; i++)
+            SizedBox(
+              key: ValueKey('user-message-image-$i'),
+              width: tile,
+              height: tile,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: HermesMediaImage(images[i], fit: BoxFit.cover, alt: '用户发送的图片 ${i + 1}'),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 
   Widget _userBadge(IconData icon, String label, Color foreground) {

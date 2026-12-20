@@ -265,6 +265,7 @@ void main() {
       expect(bubble.role, HermesChatRole.user);
       expect(bubble.text, '这张图里是什么？');
       expect(bubble.imageCount, 1);
+      expect(bubble.imageRefs, ['/root/.hermes/cache/images/upload_1.png']);
     });
 
     test('image-only send uses a fallback prompt and records every attachment', () async {
@@ -303,6 +304,7 @@ void main() {
       final bubble = controller.messages.single;
       expect(bubble.text, '看看这张图片里有什么？');
       expect(bubble.imageCount, 2);
+      expect(bubble.imageRefs, ['/root/.hermes/cache/images/upload_1.png', '/root/.hermes/cache/images/upload_2.png']);
     });
 
     test('legacy gateway queues images through image.attach_bytes without attachments', () async {

@@ -470,6 +470,7 @@ void main() {
     ]);
     expect(controller.messages[0].text, '看图');
     expect(controller.messages[0].imageCount, 1);
+    expect(controller.messages[0].imageRefs, ['a.png']);
     expect(controller.messages[1].text, '回答');
     expect(controller.messages[1].reasoning, '内部思考');
     final completedTool = controller.messages[2];

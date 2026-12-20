@@ -25,6 +25,7 @@ class HermesChatMessage {
     this.progress,
     this.label,
     this.imageCount = 0,
+    this.imageRefs = const <String>[],
     this.local = false,
     this.failed = false,
     this.queued = false,
@@ -56,6 +57,9 @@ class HermesChatMessage {
 
   /// Number of image attachment refs on a user message.
   int imageCount;
+
+  /// Local or remote image paths/URLs attached to a user message.
+  final List<String> imageRefs;
 
   /// True while this user message is a projected queued prompt awaiting its turn.
   bool queued;
@@ -3076,6 +3080,31 @@ class HermesChatController extends ChangeNotifier {
 
   int _stableId(Map<String, int> ids, String key) => ids.putIfAbsent(key, () => _nextMessageId++);
 
+  static final RegExp _imageAttachmentExt = RegExp(
+    r'\.(?:png|jpe?g|gif|webp|bmp|heic|heif)(?:$|[?#])',
+    caseSensitive: false,
+  );
+
+  static String? _imageAttachmentPath(String ref) {
+    final trimmed = ref.trim();
+    if (trimmed.isEmpty) return null;
+    final lower = trimmed.toLowerCase();
+    if (lower.startsWith('@image:')) {
+      final value = trimmed.substring('@image:'.length).trim();
+      return value.isEmpty ? null : value;
+    }
+    // `@file:` and other typed attachment refs are not images.
+    if (lower.startsWith('@')) return null;
+    if (lower.startsWith('data:image/') || lower.startsWith('http://') || lower.startsWith('https://')) {
+      return trimmed;
+    }
+    if (lower.startsWith('file://')) return trimmed;
+    if (_imageAttachmentExt.hasMatch(trimmed) || lower.contains('/images/') || lower.contains('/image_cache/')) {
+      return trimmed;
+    }
+    return null;
+  }
+
   List<HermesChatMessage> _renderDesktopMessages() {
     final rawMessages = _desktopStateRaw?['messages'];
     if (rawMessages is! List) return const <HermesChatMessage>[];
@@ -3115,7 +3144,10 @@ class HermesChatController extends ChangeNotifier {
       ];
 
       if (role == 'user') {
-        final imageRefs = attachmentRefs.where((ref) => ref.toLowerCase().contains('image')).length;
+        final images = <String>[for (final ref in attachmentRefs) ?_imageAttachmentPath(ref)];
+        final imageRefs = images.isNotEmpty
+            ? images.length
+            : attachmentRefs.where((ref) => ref.toLowerCase().contains('image')).length;
         final queued = messageId.startsWith('user-queued-') && message['queuedTurnStarted'] != true;
         if (text.isNotEmpty || attachmentRefs.isNotEmpty) {
           rendered.add(
@@ -3124,6 +3156,7 @@ class HermesChatController extends ChangeNotifier {
               role: HermesChatRole.user,
               text: text,
               imageCount: imageRefs,
+              imageRefs: images,
               queued: queued,
             ),
           );
