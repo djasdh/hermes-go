@@ -42,7 +42,7 @@ internal enum class MascotNoticeKind(val wire: String) {
 
 /**
  * 自动出现范围的纯规则：仅在「有主屏操控、无后台虚拟屏」时自动出现。
- * 不读取 Hermes 是否在前台，因此 Hermes 退到后台时主屏操控仍会显示；
+ * 前台临时隐藏由 MascotVisibilityState 处理，不改变用户的隐藏选择；
  * 后台虚拟屏任务、后台预览窗口或没有操控任务时都不自动出现。
  */
 internal object MascotVisibilityPolicy {
@@ -100,8 +100,8 @@ internal class MascotVisibilityState {
         hiddenByTool = true
     }
 
-    fun avatarVisible(promptActive: Boolean): Boolean =
-        manualVisible || ((autoVisible || autoLatched) && !hiddenByTool) || promptActive
+    fun avatarVisible(promptActive: Boolean, hostVisible: Boolean = false): Boolean =
+        promptActive || (!hostVisible && (manualVisible || ((autoVisible || autoLatched) && !hiddenByTool)))
 }
 
 internal enum class MascotMood(val wire: String) {

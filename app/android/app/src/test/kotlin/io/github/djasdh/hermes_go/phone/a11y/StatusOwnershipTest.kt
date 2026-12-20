@@ -86,18 +86,4 @@ class StatusOwnershipTest {
         assertFalse(shown.publish { update -> tasks.runIfCurrent(a, update) })
         assertFalse(shown.takeStale()) // A's rejected late status did not replace B's ownership.
     }
-
-    @Test fun removingOnlyAStatusCanPreserveCurrentPromptHoldsAcrossPillRecreation() {
-        val fold = FoldClock()
-        fold.start(0)
-        fold.hold(FoldClock.Hold.CONFIRM, 1)
-        fold.reset()
-        fold.hold(FoldClock.Hold.CONFIRM, 2) // Current card survives removal of the old pill.
-        fold.start(3)
-        assertTrue(fold.isHeld(FoldClock.Hold.CONFIRM))
-        assertNull(fold.nextAt)
-        assertFalse(fold.expand(4))
-        fold.release(FoldClock.Hold.CONFIRM, 5)
-        assertFalse(fold.held)
-    }
 }

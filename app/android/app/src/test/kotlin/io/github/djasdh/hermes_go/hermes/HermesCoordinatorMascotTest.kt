@@ -107,6 +107,27 @@ class HermesCoordinatorMascotTest {
         assertFalse(streaming.signature == reply.signature)
     }
 
+    @Test fun previewKeepsTheLastExchangeAcrossToolProgressAndNewPendingMessages() {
+        val question = assistant("去哪儿？") + ("role" to "user")
+        val answer = "杭州".repeat(180)
+        val c = coordinator(mapOf(
+            "busy" to true, "toolProgress" to mapOf("step" to mapOf("percent" to 70)),
+            "messages" to listOf(
+                question, assistant(answer), assistant("隐藏内容") + ("hidden" to true),
+                assistant("继续") + ("role" to "user"), assistant("正在查找") + ("interim" to true),
+                assistant("", pending = true),
+            ),
+        ))
+        assertEquals("tool", c.mascotFeed()?.kind)
+        assertEquals(ConversationPreview("去哪儿？", answer), c.mascotPreview())
+        update(c, 1L, mapOf("busy" to true, "messages" to listOf(assistant("另一会话"))), "sess-2")
+        assertEquals("另一会话", c.mascotPreview()?.reply)
+        assertEquals(answer, c.mascotPreview("sess-1")?.reply)
+        assertNull(c.mascotPreview("missing"))
+        c.reset()
+        assertNull(c.mascotPreview("sess-1"))
+    }
+
     @Test fun composerBindsShownSessionRejectsStaleDraftsAndQueuesWhileActive() {
         val active = coordinator(mapOf(
             "busy" to true, "executionGeneration" to 7L,

@@ -64,7 +64,7 @@ class PhoneTasksFinishTest {
     @Test fun afterAStopTheTurnsEndDropsTheHoldSoTheNextTurnStartsFresh() {
         val t = tasks()
         t.begin()
-        t.stop("stopped on the pill")
+        t.stop("stopped on the overlay")
         assertTrue(t.snapshot().stopped)
         // Within the hold every call is refused…
         assertTrue(t.begin() is PhoneTasks.Begin.Refused)
@@ -124,7 +124,7 @@ class PhoneTasksFinishTest {
     @Test fun cancelPendingDropsTheStopHoldSoTheNextTurnStartsFresh() {
         val t = tasks()
         t.begin()
-        t.stop("stopped on the pill")
+        t.stop("stopped on the overlay")
         assertTrue(t.snapshot().stopped)
         assertTrue(t.begin() is PhoneTasks.Begin.Refused)
         t.cancelPending() // Host run end: the stop only covered the turn it interrupted.

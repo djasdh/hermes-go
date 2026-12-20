@@ -64,7 +64,7 @@ internal class LiveNotification(private val context: Context) {
             builder.setShowWhen(false)
         }
 
-        if (Build.VERSION.SDK_INT >= 36 && shortText != null) {
+        if (wantsPromotion && shortText != null) {
             builder.setShortCriticalText(shortText)
         }
 

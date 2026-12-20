@@ -78,18 +78,18 @@ class HermesPhoneEndpointProtocolTest {
         run: String = "run-1",
         call: String = "call-1",
         lifecycle: Int = 1,
-        key: String = "dsh-go/phone-caller",
+        key: String = "hermes-go/phone-caller",
     ): String =
         """{"$key":{"v":1,"sessionId":"$session","runId":"$run","callId":"$call","runLifecycle":$lifecycle}}"""
 
     @Test fun helloRequiresVersionOneAndExactToken() {
-        assertTrue(PhoneBridgeProtocol.helloOk("""{"dshPhone":1,"token":"secret"}""", "secret"))
-        assertFalse(PhoneBridgeProtocol.helloOk("""{"dshPhone":1,"token":"other"}""", "secret"))
-        assertFalse(PhoneBridgeProtocol.helloOk("""{"dshPhone":2,"token":"secret"}""", "secret"))
+        assertTrue(PhoneBridgeProtocol.helloOk("""{"hermesPhone":1,"token":"secret"}""", "secret"))
+        assertFalse(PhoneBridgeProtocol.helloOk("""{"hermesPhone":1,"token":"other"}""", "secret"))
+        assertFalse(PhoneBridgeProtocol.helloOk("""{"hermesPhone":2,"token":"secret"}""", "secret"))
         assertFalse(PhoneBridgeProtocol.helloOk("""{"token":"secret"}""", "secret"))
-        assertFalse(PhoneBridgeProtocol.helloOk("""{"dshPhone":1,"token":123}""", "secret"))
+        assertFalse(PhoneBridgeProtocol.helloOk("""{"hermesPhone":1,"token":123}""", "secret"))
         assertFalse(PhoneBridgeProtocol.helloOk("not json", "secret"))
-        assertFalse(PhoneBridgeProtocol.helloOk("""{"dshPhone":1,"token":""}""", ""))
+        assertFalse(PhoneBridgeProtocol.helloOk("""{"hermesPhone":1,"token":""}""", ""))
     }
 
     @Test fun toolsCallPreservesCallerTextAndImageBlocks() {
@@ -136,7 +136,7 @@ class HermesPhoneEndpointProtocolTest {
         assertEquals("sess-1", host.admissions.single()!!.sessionId)
 
         val bad = map(PhoneBridgeProtocol.handle(
-            callLine(2, "apps", meta = """{"dsh-go/phone-caller":{"v":2}}"""), host,
+            callLine(2, "apps", meta = """{"hermes-go/phone-caller":{"v":2}}"""), host,
         )!!)
         val error = bad["error"] as Map<*, *>
         assertEquals(PhoneBridgeProtocol.INVALID_PARAMS.toLong(), error["code"])
@@ -156,11 +156,11 @@ class HermesPhoneEndpointProtocolTest {
             output = { _, _ -> ToolOutput("reply-${++count}") }
         }
         val channel = FakeChannel(ArrayDeque(listOf(
-            """{"dshPhone":1,"token":"tok"}""",
+            """{"hermesPhone":1,"token":"tok"}""",
             callLine(1, "screen", meta = callerMeta(call = "c1")),
             "",
             callLine(2, "apps", meta = callerMeta(call = "c2")),
-            """{"jsonrpc":"2.0","id":3,"method":"dsh-go/phone-run-end","params":{"v":1,"sessionId":"sess-1","runId":"run-1","completion":"unknown"}}""",
+            """{"jsonrpc":"2.0","id":3,"method":"hermes-go/phone-run-end","params":{"v":1,"sessionId":"sess-1","runId":"run-1","completion":"unknown"}}""",
         )))
         PhoneBridgeConnection(channel, "tok", host).serve()
 
@@ -177,7 +177,7 @@ class HermesPhoneEndpointProtocolTest {
     @Test fun connectionRejectsBadHelloBeforeReadingRequests() {
         val host = FakeHost()
         val channel = FakeChannel(ArrayDeque(listOf(
-            """{"dshPhone":1,"token":"wrong"}""",
+            """{"hermesPhone":1,"token":"wrong"}""",
             callLine(1, "apps", meta = callerMeta()),
         )))
         PhoneBridgeConnection(channel, "tok", host).serve()
@@ -190,7 +190,7 @@ class HermesPhoneEndpointProtocolTest {
         val host = FakeHost()
         val huge = "x".repeat(200)
         val channel = FakeChannel(ArrayDeque(listOf(
-            """{"dshPhone":1,"token":"tok"}""",
+            """{"hermesPhone":1,"token":"tok"}""",
             callLine(1, "apps", meta = callerMeta()) + " ".repeat(200),
         )))
         PhoneBridgeConnection(channel, "tok", host, maxFrameBytes = huge.length + 10).serve()
@@ -236,12 +236,12 @@ class HermesPhoneEndpointProtocolTest {
     @Test fun runEndValidationCapacityAndHostFailures() {
         val host = FakeHost()
         val invalidVersion = map(PhoneBridgeProtocol.handle(
-            """{"jsonrpc":"2.0","id":1,"method":"dsh-go/phone-run-end","params":{"v":2,"sessionId":"s","runId":"r"}}""",
+            """{"jsonrpc":"2.0","id":1,"method":"hermes-go/phone-run-end","params":{"v":2,"sessionId":"s","runId":"r"}}""",
             host,
         )!!)
         assertEquals(PhoneBridgeProtocol.INVALID_PARAMS.toLong(), (invalidVersion["error"] as Map<*, *>)["code"])
         val invalidCompletion = map(PhoneBridgeProtocol.handle(
-            """{"jsonrpc":"2.0","id":2,"method":"dsh-go/phone-run-end","params":{"v":1,"sessionId":"s","runId":"r","completion":"done"}}""",
+            """{"jsonrpc":"2.0","id":2,"method":"hermes-go/phone-run-end","params":{"v":1,"sessionId":"s","runId":"r","completion":"done"}}""",
             host,
         )!!)
         assertEquals(PhoneBridgeProtocol.INVALID_PARAMS.toLong(), (invalidCompletion["error"] as Map<*, *>)["code"])
@@ -249,7 +249,7 @@ class HermesPhoneEndpointProtocolTest {
 
         host.endFailure = "容量满"
         val capacity = map(PhoneBridgeProtocol.handle(
-            """{"jsonrpc":"2.0","id":3,"method":"dsh-go/phone-run-end","params":{"v":1,"sessionId":"s","runId":"r","completion":"completed"}}""",
+            """{"jsonrpc":"2.0","id":3,"method":"hermes-go/phone-run-end","params":{"v":1,"sessionId":"s","runId":"r","completion":"completed"}}""",
             host,
         )!!)
         val error = capacity["error"] as Map<*, *>
@@ -258,7 +258,7 @@ class HermesPhoneEndpointProtocolTest {
 
         host.endFailure = null
         val accepted = map(PhoneBridgeProtocol.handle(
-            """{"jsonrpc":"2.0","id":4,"method":"dsh-go/phone-run-end","params":{"v":1,"sessionId":"s","runId":"r"}}""",
+            """{"jsonrpc":"2.0","id":4,"method":"hermes-go/phone-run-end","params":{"v":1,"sessionId":"s","runId":"r"}}""",
             host,
         )!!)
         assertEquals(emptyMap<String, Any?>(), accepted["result"])

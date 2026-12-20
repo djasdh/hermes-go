@@ -360,6 +360,12 @@ class HermesCoordinatorContractTest {
         assertEquals(50, CardInvariants.liveData(card)["percent"])
         assertTrue((card["body"] as String).length <= 140)
 
+        val phoneCall = mapOf("type" to "tool-call", "toolName" to "phone_apps")
+        flow.emit(messageStart = 0, messageTail = listOf(assistantMessage(parts = listOf(phoneCall))))
+        assertEquals(false, CardInvariants.liveData(cardOf(c))["promote"])
+        flow.emit(messageStart = 0, messageTail = listOf(assistantMessage(parts = listOf(phoneCall + ("result" to "ok")))))
+        assertEquals(true, CardInvariants.liveData(cardOf(c))["promote"])
+
         // 越界 percent 必须收敛到 0..100，不直接透传。
         flow.emit(mapOf("toolProgress" to mapOf("tool-1" to mapOf("message" to "越界", "percent" to 125))))
         card = cardOf(c)
@@ -985,7 +991,7 @@ class HermesCoordinatorContractTest {
         val live = CardInvariants.liveData(card)
         assertEquals("操控中", live["shortText"])
         assertEquals(true, live["ongoing"])
-        assertEquals(true, live["promote"])
+        assertEquals(false, live["promote"])
         var phone = phoneData(card)!!
         assertEquals(41L, (phone["taskId"] as Number).toLong())
         assertEquals("sess-1", phone["sessionId"])

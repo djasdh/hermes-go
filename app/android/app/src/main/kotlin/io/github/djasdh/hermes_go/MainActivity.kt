@@ -26,6 +26,7 @@ import io.github.djasdh.hermes_go.offline.OfflineManagement
 import io.github.djasdh.hermes_go.runtime.HermesRuntimeController
 import io.github.djasdh.hermes_go.performance.PerformancePlugin
 import io.github.djasdh.hermes_go.phone.PhoneControl
+import io.github.djasdh.hermes_go.phone.PhoneRegistry
 import io.github.djasdh.hermes_go.phone.PhonePlugin
 import io.github.djasdh.hermes_go.phone.background.BackgroundControl
 import io.github.djasdh.hermes_go.runtime.HermesLiveAudioService
@@ -67,7 +68,8 @@ class MainActivity : FlutterActivity() {
     private var pendingLiveAudioStart: PendingLiveAudioStart? = null
     private var liveAudioRequestSeq = 0
     private val assistantBridge = HermesAssistantBridge()
-    private var visible = false
+    private val visibilityToken = Any()
+    private val visible get() = visibleHost === visibilityToken
     private var chatImagePicker: ChatImagePicker? = null
     private var offlineManagement: OfflineManagement? = null
 
@@ -119,7 +121,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onStop() {
-        visible = false
+        if (visible) setHostVisible(false)
         super.onStop()
         PhoneControl.peek()?.onAppVisibilityChanged(resumed = false)
         offlineManagement?.onHostForegroundChanged(false)
@@ -127,7 +129,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        visible = true
+        setHostVisible(true)
         BackgroundControl.get(applicationContext).restoreKeptChannel()
         PhoneControl.peek()?.onAppVisibilityChanged(resumed = true)
         inForeground = true
@@ -140,6 +142,14 @@ class MainActivity : FlutterActivity() {
         applyRefreshRate()
         super.onPause()
         PhoneControl.peek()?.onAppVisibilityChanged(resumed = false)
+    }
+
+    // 短暂失焦（权限对话框、切换 Intent）期间聊天页仍可见，直到 onStop 再交给浮层。
+    private fun setHostVisible(on: Boolean) {
+        visibleHost = if (on) visibilityToken else null
+        PhoneRegistry.mascotHost?.setHostVisible(on)
+        HermesNotifications.active?.republishMascot()
+        PhoneControl.peek()?.prompts?.onHostVisible(on)
     }
 
     /**
@@ -485,5 +495,7 @@ class MainActivity : FlutterActivity() {
         /** The app is on screen (resumed). */
         @Volatile var inForeground = false
             private set
+        private var visibleHost: Any? = null
+        internal val chatVisible get() = visibleHost != null
     }
 }

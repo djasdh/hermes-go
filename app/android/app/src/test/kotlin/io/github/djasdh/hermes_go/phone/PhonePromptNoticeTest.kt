@@ -37,6 +37,22 @@ class PhonePromptNoticeTest {
         }
     }
 
+    @Test fun foregroundTransferRetiresNoticeAndButtonsWithoutAnsweringTheTicket() {
+        val ticket = begin(PromptKind.APPROVAL)
+        val overlay = shown(ticket)
+        notice(overlay)
+        overlay.retire()
+        assertTrue(posted.isEmpty())
+        val app = shown(ticket, PromptSurface.APP)
+        assertFalse(overlay.choose(PromptChoice.ALLOW_ONCE))
+        app.retire()
+        val restored = shown(ticket)
+        notice(restored)
+        assertEquals(setOf(2), posted.keys)
+        assertTrue(restored.choose(PromptChoice.REJECT))
+        assertTrue(posted.isEmpty())
+    }
+
     @Test fun notificationFallbackDoesNotCreateASecondNotice() {
         val ticket = begin()
         val p = shown(ticket, PromptSurface.NOTIFICATION)

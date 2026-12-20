@@ -187,7 +187,10 @@ def _run_host(argv: list[str], name: str, args: dict[str, Any]) -> tuple[dict[st
     if len(request) > max_request:
         raise ToolError("REQUEST_TOO_LARGE", "外部宿主请求超过长度上限", effect="none")
     try:
-        child_env = {key: value for key, value in os.environ.items() if not key.startswith(("HERMES_MEDIA_", "HERMES_PHONE_", "DSH_PHONE_")) and key != "PHONE_BRIDGE_CONFIG"}
+        child_env = {
+            key: value for key, value in os.environ.items()
+            if not key.startswith("HERMES_MEDIA_") and "_PHONE_" not in key and key != "PHONE_BRIDGE_CONFIG"
+        }
         process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=child_env, shell=False, start_new_session=True, close_fds=True)
     except (OSError, ValueError):
         raise ToolError("UNAVAILABLE", "外部宿主命令无法启动", effect="none") from None

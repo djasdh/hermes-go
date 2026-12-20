@@ -73,7 +73,7 @@ class PhoneTasksPauseTest {
             assertFalse(waiter.returnedWithin(300))
             assertTrue(t.isPaused)
             assertTrue(t.isWaived)
-            // 继续 on the pill is what lets it go on.
+            // 继续 on the overlay is what lets it go on.
             t.setPaused(false)
             assertTrue(waiter.returnedWithin(5_000))
             assertEquals(true, waiter.result.get())
@@ -121,7 +121,7 @@ class PhoneTasksPauseTest {
         val waiter = Waiter(t)
         try {
             assertFalse(waiter.returnedWithin(200))
-            t.stop("stopped on the pill")
+            t.stop("stopped on the overlay")
             assertTrue(waiter.returnedWithin(5_000))
             assertEquals(false, waiter.result.get())
         } finally {

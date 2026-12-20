@@ -749,81 +749,6 @@ class PhoneStatus {
   );
 }
 
-// ── 悬浮条 ───────────────────────────────────────────────────────────────────
-
-/// 设置 → 手机操控 → 悬浮条 (`overlayPrefs` / `setOverlayPrefs`): how opaque the
-/// ball is when idle, whether the island gets out of the way by itself (off
-/// unless the person turns it on), whether the screen's edge glows while Hermes Go
-/// works and whether the phone's own island shows the task instead of the
-/// floating bar (both on unless turned off), as OverlayPrefs.kt. A showing
-/// overlay follows changes at once.
-class PhoneOverlayPrefs {
-  const PhoneOverlayPrefs({
-    this.idleOpacity = defaultOpacity,
-    this.autoCollapse = defaultAutoCollapse,
-    this.edgeGlow = defaultEdgeGlow,
-    this.systemIsland = defaultSystemIsland,
-  });
-
-  factory PhoneOverlayPrefs.fromMap(Map<Object?, Object?> m) => PhoneOverlayPrefs(
-    idleOpacity: clampOpacity(m['idleOpacity'] is num ? (m['idleOpacity'] as num).toDouble() : defaultOpacity),
-    autoCollapse: _maybeFlag(m['autoCollapse']) ?? defaultAutoCollapse,
-    edgeGlow: _maybeFlag(m['edgeGlow']) ?? defaultEdgeGlow,
-    systemIsland: _maybeFlag(m['systemIsland']) ?? defaultSystemIsland,
-  );
-
-  /// Off: the island stays as the person left it and folds into the ball only by hand.
-  static const defaultAutoCollapse = false;
-
-  /// On: the screen's edge glows while Hermes Go operates the phone.
-  static const defaultEdgeGlow = true;
-
-  /// On: where the phone has its own island (HyperOS, ColorOS, MagicOS), the task shows there.
-  static const defaultSystemIsland = true;
-
-  /// 70 %: the line reads over light and dark pages alike (see OverlayPrefs.kt).
-  static const defaultOpacity = 0.7;
-  static const minOpacity = 0.3;
-  static const maxOpacity = 1.0;
-
-  /// Within 30–100 %, on whole percents.
-  static double clampOpacity(double v) =>
-      v.isNaN ? defaultOpacity : (v.clamp(minOpacity, maxOpacity) * 100).round() / 100;
-
-  /// 闲置时不透明度, 0.3–1 (1: never fades).
-  final double idleOpacity;
-
-  /// 闲置时自动收起.
-  final bool autoCollapse;
-
-  /// 屏幕边缘光效.
-  final bool edgeGlow;
-
-  /// 用系统灵动岛显示.
-  final bool systemIsland;
-
-  int get percent => (idleOpacity * 100).round();
-
-  PhoneOverlayPrefs copyWith({double? idleOpacity, bool? autoCollapse, bool? edgeGlow, bool? systemIsland}) =>
-      PhoneOverlayPrefs(
-        idleOpacity: idleOpacity == null ? this.idleOpacity : clampOpacity(idleOpacity),
-        autoCollapse: autoCollapse ?? this.autoCollapse,
-        edgeGlow: edgeGlow ?? this.edgeGlow,
-        systemIsland: systemIsland ?? this.systemIsland,
-      );
-
-  @override
-  bool operator ==(Object other) =>
-      other is PhoneOverlayPrefs &&
-      other.idleOpacity == idleOpacity &&
-      other.autoCollapse == autoCollapse &&
-      other.edgeGlow == edgeGlow &&
-      other.systemIsland == systemIsland;
-
-  @override
-  int get hashCode => Object.hash(idleOpacity, autoCollapse, edgeGlow, systemIsland);
-}
-
 // ── Results ──────────────────────────────────────────────────────────────────
 
 /// Only explicit one-shot native choices may answer an engine approval.
@@ -1615,33 +1540,6 @@ class PhoneChannel {
       // Native also retires prompts with its task and engine lifecycle.
     } on TimeoutException {
       // The native 30-second deadline remains the final bound.
-    }
-  }
-
-  /// The 悬浮条 settings; null without the native side.
-  Future<PhoneOverlayPrefs?> overlayPrefs() => _overlay('overlayPrefs');
-
-  /// Writes what is given (the rest stays); the stored result, null without the native side.
-  Future<PhoneOverlayPrefs?> setOverlayPrefs({
-    double? idleOpacity,
-    bool? autoCollapse,
-    bool? edgeGlow,
-    bool? systemIsland,
-  }) => _overlay('setOverlayPrefs', {
-    'idleOpacity': ?idleOpacity,
-    'autoCollapse': ?autoCollapse,
-    'edgeGlow': ?edgeGlow,
-    'systemIsland': ?systemIsland,
-  });
-
-  Future<PhoneOverlayPrefs?> _overlay(String method, [Object? args]) async {
-    try {
-      final map = await _methods.invokeMapMethod<Object?, Object?>(method, args);
-      return map == null ? null : PhoneOverlayPrefs.fromMap(map);
-    } on MissingPluginException {
-      return null;
-    } on PlatformException {
-      return null;
     }
   }
 

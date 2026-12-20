@@ -108,15 +108,15 @@ internal class PhoneBridgeConnection(
 
 /**
  * `tools/hermes_mcp/device.py` 现有协议的纯 Kotlin 编解码层：
- * - hello：`{"dshPhone":1,"token":"..."}`（常量时间比较 token）
+ * - hello：`{"hermesPhone":1,"token":"..."}`（常量时间比较 token）
  * - `tools/call`：JSON-RPC 结果转换为 MCP `content` 文本/图片块与 `isError`
- * - `dsh-go/phone-run-end`：精确 session/run 结束围栏
+ * - `hermes-go/phone-run-end`：精确 session/run 结束围栏
  *
  * 不启动 MCP 服务、不提供 initialize/tools/list 等模型发现入口，也不做任何授权决定。
  */
 internal object PhoneBridgeProtocol {
-    const val CALLER_META_KEY = "dsh-go/phone-caller"
-    const val RUN_END_METHOD = "dsh-go/phone-run-end"
+    const val CALLER_META_KEY = "hermes-go/phone-caller"
+    const val RUN_END_METHOD = "hermes-go/phone-run-end"
 
     const val MAX_FRAME_BYTES = 4 * 1024 * 1024
     const val MAX_HELLO_BYTES = 4096
@@ -141,7 +141,7 @@ internal object PhoneBridgeProtocol {
         } catch (_: Exception) {
             null
         } ?: return false
-        if (message["dshPhone"] != 1L) return false
+        if (message["hermesPhone"] != 1L) return false
         val got = message["token"] as? String ?: return false
         return MessageDigest.isEqual(got.toByteArray(Charsets.UTF_8), token.toByteArray(Charsets.UTF_8))
     }

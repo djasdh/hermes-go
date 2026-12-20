@@ -10,6 +10,8 @@
     <string name="mascot_prompt_remaining">%1$d 秒后失效</string>
     <string name="mascot_input_hint">输入回答</string>
     <string name="mascot_message_hint">输入消息</string>
+    <string name="mascot_preview_user">你：%1$s</string>
+    <string name="mascot_preview_reply">Hermes：%1$s</string>
     <string name="mascot_submit">发送</string>
     <string name="mascot_send_failed">发送失败，请重试</string>
     <string name="mascot_hide">隐藏</string>

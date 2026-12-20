@@ -39,7 +39,7 @@ class PhoneDisplaySelectionTest {
         assertEquals("new A", selection.view()!!.line)
     }
 
-    @Test fun appsOnlySelectionClearsOldLineAndRetiresDisplayedPill() {
+    @Test fun appsOnlySelectionClearsOldLineAndRetiresDisplayedControls() {
         val selection = PhoneDisplaySelection(); val shown = StatusOwnership()
         val a = PhoneTasks(); val b = PhoneTasks()
         val ta = selection.select(a, start(a))!!
@@ -115,7 +115,7 @@ class PhoneDisplaySelectionTest {
         val oa = start(a); val ob = start(b)
         val ta = selection.select(a, oa)!!
         assertTrue(shown.publish(selection.guard(ta)) { selection.controls(stop) })
-        selection.select(b, ob) // B selected while A's pill (or a tap queued on it) is still there.
+        selection.select(b, ob) // B selected while A's overlay (or a tap queued on it) is still there.
         val controls = shown.controls!!
         assertEquals(true, controls.setPaused(true))
         assertTrue(a.isPaused); assertFalse(b.isPaused); assertTrue(controls.isPaused())
@@ -136,7 +136,7 @@ class PhoneDisplaySelectionTest {
         assertEquals(false, controls.setPaused(true)); assertEquals(false, controls.interject("late")); controls.stop("late")
         assertFalse(a.isPaused); assertFalse(controls.isPaused()); assertTrue(a.drainInterjections().isEmpty())
         assertTrue(a.isCurrent(next))
-        // A late status of the old ticket cannot hand its controls to the pill shown for B.
+        // A late status of the old ticket cannot hand its controls to the overlay shown for B.
         val tb = selection.select(b, ob)!!
         assertTrue(shown.publish(selection.guard(tb)) { selection.controls(stop) })
         val forB = shown.controls

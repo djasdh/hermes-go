@@ -88,7 +88,7 @@ class MascotTaskEndDeviceTest : InstrumentationTestCase() {
             host.publishFeed(session, "正在执行工具", MascotNoticeKind.TOOL)
             host.now = 4_000L
             host.publishFeed(session, "最终结果", MascotNoticeKind.REPLY)
-            // 悬浮条随任务完成移除。
+            // 操控浮层随任务完成移除。
             host.setAutoVisible(false)
             assertTrue(host.state.avatarVisible())
 

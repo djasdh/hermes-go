@@ -305,15 +305,24 @@ class PromptPresentation internal constructor(val ticket: PromptTicket, val surf
     fun markShown() = ticket.shown(this)
     fun choose(choice: PromptChoice) = ticket.choose(this, choice)
     fun dismiss() = ticket.dismiss(this)
-    fun retire() = ticket.retire(this)
+    private val notice = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>(null)
 
-    /** A read-only notice follows the request, without replacing its answering surface. */
+    fun retire() {
+        ticket.retire(this)
+        closeNotice()
+    }
+
+    private fun closeNotice() { notice.getAndSet(null)?.invoke() }
+
+    /** 展示位置切换和请求结算都要撤下只读通知，二者可能并发。 */
     fun showNotice(post: () -> (() -> Unit)?) {
         if (surface == PromptSurface.NOTIFICATION || !shown || !live) return
         val close = post() ?: return
-        // onFinished also runs immediately if the request ended during the platform post.
-        ticket.onFinished { close() }
+        notice.getAndSet(close)?.invoke()
+        ticket.onFinished { closeNotice() }
+        if (!live) closeNotice()
     }
+
 }
 
 /** Handler calls that time out before dispatch must not perform their queued side effect later. */

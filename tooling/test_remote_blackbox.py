@@ -399,7 +399,7 @@ class FakePhoneBridgeServer:
                 parsed = json.loads(hello.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
                 return
-            if parsed.get("dshPhone") != 1 or parsed.get("token") != self.token:
+            if parsed.get("hermesPhone") != 1 or parsed.get("token") != self.token:
                 return
             for line in reader:
                 if not line.strip():
@@ -410,7 +410,7 @@ class FakePhoneBridgeServer:
                     return
                 self.requests.append(request)
                 method = request.get("method")
-                if method == "dsh-go/phone-run-end":
+                if method == "hermes-go/phone-run-end":
                     result: Any = {}
                 elif method == "tools/call":
                     name = (request.get("params") or {}).get("name")
@@ -844,7 +844,7 @@ class RemoteBlackboxTests(unittest.TestCase):
             self.assertIn("com.example.fixture", {item["package"] for item in apps})
             calls = [r for r in self._fake_phone_bridge.requests if r.get("method") == "tools/call"]
             self.assertEqual([r["params"]["name"] for r in calls], ["apps"])
-            self.assertEqual(calls[0]["params"]["_meta"]["dsh-go/phone-caller"]["sessionId"], self.session_id)
+            self.assertEqual(calls[0]["params"]["_meta"]["hermes-go/phone-caller"]["sessionId"], self.session_id)
             self.bridge.assert_no_secret(self._fake_phone_bridge.token)
         else:
             self.assertNotIn(
@@ -1194,7 +1194,7 @@ class RemoteBlackboxTests(unittest.TestCase):
                 "execute_code 的 hermes_phone 调用未往返合成手机桥",
             )
             self.assertEqual(
-                calls[0]["params"].get("_meta", {}).get("dsh-go/phone-caller", {}).get("sessionId"),
+                calls[0]["params"].get("_meta", {}).get("hermes-go/phone-caller", {}).get("sessionId"),
                 self.session_id,
                 "execute_code 手机回执缺少当前远端会话身份",
             )

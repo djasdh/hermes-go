@@ -186,11 +186,26 @@ class PhonePrompts(
         onMain {
             if (!ticket.live) return@onMain
             tick.run()
-            val overlay = PhoneRegistry.overlayGate as? PhonePromptPresenter
-            if (overlay != null && show(ticket, PromptSurface.OVERLAY, overlay::showPrompt)) return@onMain
-            if (show(ticket, PromptSurface.NOTIFICATION, notifications::showPrompt)) return@onMain
-            showApp(ticket)
+            presentTicket(ticket)
         }
+    }
+
+    internal fun onHostVisible(visible: Boolean) {
+        val ticket = display?.first ?: return
+        if (visible == (ticket.finalPresentationSurface() == PromptSurface.APP)) return
+        if (ticket.live) presentTicket(ticket)
+    }
+
+    private fun presentTicket(ticket: PromptTicket) {
+        if (MainActivity.chatVisible) {
+            if (appResumed()) showApp(ticket)
+            else if (!show(ticket, PromptSurface.NOTIFICATION, notifications::showPrompt)) showApp(ticket, alreadyLaunching = true)
+            return
+        }
+        val overlay = PhoneRegistry.overlayGate as? PhonePromptPresenter
+        if (overlay != null && show(ticket, PromptSurface.OVERLAY, overlay::showPrompt)) return
+        if (show(ticket, PromptSurface.NOTIFICATION, notifications::showPrompt)) return
+        showApp(ticket)
     }
 
     private fun show(ticket: PromptTicket, surface: PromptSurface, presenter: (PromptPresentation) -> (() -> Unit)?): Boolean {
@@ -200,8 +215,11 @@ class PhonePrompts(
         val handle = runCatching { presenter(p) }.getOrNull()
         if (handle == null) { p.retire(); return false }
         if (!p.live) { handle(); return false }
-        display = ticket to handle
-        notifications.showWaiting(p)
+        display = ticket to {
+            p.retire()
+            handle()
+        }
+        if (surface == PromptSurface.OVERLAY) notifications.showWaiting(p)
         return true
     }
 

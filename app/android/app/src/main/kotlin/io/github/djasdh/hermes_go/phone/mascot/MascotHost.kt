@@ -12,6 +12,7 @@ package io.github.djasdh.hermes_go.phone.mascot
 internal interface MascotHost {
     /** 主屏操控的自动显示：true 自动出现，false 撤下自动显示（授权/反问仍保留）。 */
     fun setAutoVisible(on: Boolean)
+    fun setHostVisible(visible: Boolean) {}
 
     /** Agent 主动召唤：显示吉祥物；text 非空时同时显示一条气泡。 */
     fun show(mood: MascotMood?, text: String?, sessionId: String? = null): Boolean
@@ -71,7 +72,7 @@ internal interface MascotHost {
 }
 
 /**
- * 吉祥物上的手机操控快捷操作，由 ControlOverlay 绑定到当前显示的任务（与原胶囊同一守卫）。
+ * 吉祥物上的手机操控快捷操作，由 ControlOverlay 绑定到当前显示的任务（使用任务守卫）。
  * 未操控时 [isActive] 为 false，按钮不显示。
  */
 internal interface MascotControlHooks {

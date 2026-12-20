@@ -195,8 +195,6 @@ class FakePhoneNative {
   Future<bool> Function()? onRetryInterruption;
   Future<bool> Function(int)? onRetryCleanup;
 
-  /// The 悬浮条 settings as the native side keeps them.
-  Map<String, Object?> overlay = {'idleOpacity': 0.7, 'autoCollapse': false};
 
   /// Replies for `{ok, reason}` methods, by method name (default ok).
   final results = <String, Map<String, Object?>>{};
@@ -335,11 +333,6 @@ class FakePhoneNative {
         return accept;
       case 'actionLog':
         return log;
-      case 'overlayPrefs':
-        return overlay;
-      case 'setOverlayPrefs':
-        overlay = {...overlay, ...args};
-        return overlay;
       case 'finishTask':
         onFinish?.call();
         final reopen = args['reopen'] == true;

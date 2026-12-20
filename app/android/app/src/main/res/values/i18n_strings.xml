@@ -35,9 +35,6 @@
     <string name="overlay_stopped">Stopped</string>
     <string name="overlay_resume_description">Resume Hermes’s actions</string>
     <string name="overlay_pause_description">Pause Hermes’s actions</string>
-    <string name="overlay_steer_hint">Steer: tell Hermes what to change…</string>
-    <string name="overlay_send">Send</string>
-    <string name="overlay_steer_sent">Sent to Hermes: %1$s</string>
     <string name="overlay_first_app">First action in “%1$s”</string>
     <string name="overlay_action_title">Hermes wants to do this</string>
     <string name="overlay_timeout_hint">No choice in 30 seconds means Cancel</string>
@@ -52,8 +49,6 @@
     <string name="overlay_handoff_secret">Passwords and codes are yours to enter</string>
     <string name="overlay_handoff_system">System settings are yours to change</string>
     <string name="overlay_handoff_deny_list">Apps on your hands-off list are yours to use</string>
-    <string name="overlay_unlocked">Limits lifted</string>
-    <string name="overlay_unlocked_description">Limits lifted. Tap to review.</string>
     <string name="overlay_time_remaining">%1$s remaining</string>
     <string name="overlay_window_title">Hermes Phone control</string>
     <plurals name="overlay_seconds">

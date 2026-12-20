@@ -16,12 +16,12 @@
 - `phone/mascot/MascotOverlay.kt`：窗口/触摸/键盘/倒计时的组合实现。
   - 头像窗口与气泡/卡片窗口分离，均为 `TYPE_ACCESSIBILITY_OVERLAY`，常规不抢焦点。
   - 头像可拖动并吸附左右边缘（复用 `EdgeSnap`），位置持久化在独立偏好文件
-    `hermes_mascot_overlay`，不与手机操控胶囊/小球的偏好混用。
-  - 点按头像打开消息输入框（预览最近正文；主屏操控中发送为插话，否则发送到当前 Hermes 会话），
+    `hermes_mascot_overlay`。
+  - 点按头像打开消息输入框（可滚动回看上一轮提问和回复；主屏操控中发送为插话，否则发送到当前 Hermes 会话），
     再次点按收起；长按头像或输入框里的「隐藏」直接隐藏吉祥物，输入框也提供「收起」。
   - 浮窗调色板来自 Hermes Go 当前实际主题（`ColorScheme`：明暗模式、强调色与中性色），
     经 `hermes/dynamic_color` 的 `overlay` 方法同步并持久化，主题切换时即时重排；
-    不再使用旧 dshgo 的固定雾蓝/石板配色。`debugDark` 探针仍可强制明暗。
+    `debugDark` 探针仍可强制明暗。
   - 通知按钮和授权/反问按钮统一使用受保护点击：`PromptInputPolicy`（刚出现防误触、注入手势期间、
     被遮挡窗口拒绝）与读屏探索条件；注入手势期间窗口通过 `setPassThrough` 不可触摸，
     截屏期间通过 `setCaptureHidden` 隐藏，窗口根纳入宿主的截图隐藏回执。
@@ -32,6 +32,8 @@
 
 ## 显示规则
 
+- **前后台切换**：Hermes Go 可见期间收起普通吉祥物和后台屏预览，聊天页处理会话授权和反问。
+  退到后台后恢复尚未处理的问题，已回答或手动关闭的问题不重弹。短暂失焦不触发切换。
 - **自动出现**：仅主屏操控。`ControlOverlay` 在显示中的主屏任务状态存在、且不是后台虚拟屏
   （`onBackground()`、后台窗口/后台虚拟屏预览均排除）时启用自动显示。
   Hermes Go 退到后台、其他应用在前台时无障碍浮层照常显示；后台虚拟屏任务不自动弹出。
@@ -47,12 +49,13 @@
 - 流式文本优先，其次是工具进度（`percent` 映射为文字「正在执行工具 · NN%」，不伪造进度条），
   最后是最近一句 Agent 回复；
 - `HermesNotifications.render()` 仅在内容签名变化时调用 `publishFeed`，不因无关状态刷新重置 5 秒计时；
-- 新内容覆盖旧内容；到期只隐藏气泡，吉祥物保留；点按头像打开输入框并预览最近一条内容；
+- 新内容覆盖旧内容；到期只隐藏气泡，吉祥物保留。点按头像时从任务所属会话读取上一轮可见问答，
+  忽略隐藏消息和工具进度；输入期间预览保持稳定。暂停、继续、停止和返回应用在输入框中也可用；
 - 气泡不自动把隐藏的吉祥物弹出，符合「仅主屏操控自动出现 / 主动召唤」的范围。
 
 **输入框发送路由**：`ControlOverlay` 打开输入框时，如果主屏操控任务仍在显示，发送走该任务的
-`TaskControls.interject`（与原胶囊「插话」同一守卫与队列；若输入期间任务结束则回退当前 Hermes
-会话）；否则走 `HermesNotifications.mascotComposer()` → `HermesCoordinator.mascotComposer()`：
+`TaskControls.interject`（输入期间任务结束时只允许回退到打开时绑定的同一会话）；
+否则走 `HermesNotifications.mascotComposer()` → `HermesCoordinator.mascotComposer()`：
 - 绑定打开时的当前显示会话、连接 epoch 与回合 token；会话/连接/回合切换或出现待处理授权/反问时
   拒绝旧草稿，发送失败在输入框内提示并保留文本；
 - 生成 `desktop.request` 的 `prompt.submit`（带 `epoch`、`session_id`、`profile`、`text`；
@@ -64,7 +67,7 @@
 授权（手机确认/接手、引擎审批、会话审批）与反问（Agent 工具反问、会话澄清）优先于普通气泡：
 同一时刻只保留一个待处理卡片；其他请求不顶掉未处理卡片，调用方降级到原有通知/卡片路径。
 
-- **手机确认/审批**：`ControlOverlay.showPrompt` 先用吉祥物卡片展示，按钮点击仍调用同一
+- **手机确认/审批**：前台使用应用内对话框，后台由 `ControlOverlay.showPrompt` 优先用吉祥物卡片展示，切换时沿用同一张票据。按钮点击仍调用同一
   `PromptPresentation.choose()`（`PromptTicket` 的归属、期限和结果校验不变）。
   含「在主屏接手」动作的交接保留原卡片流程；吉祥物不可用/忙时回退原卡片与通知。
 - **会话授权/反问**：`HermesCoordinator.mascotPrompt()` 复用通知动作表（访问/网络/仅查看等

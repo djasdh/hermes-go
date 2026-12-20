@@ -13,9 +13,9 @@ class OverlayModelTest {
     private val zh = StatusLines("免确认 · %1\$s", "Hermes 正在操作 · %1\$s")
     private val en = StatusLines("No approval needed · %1\$s", "Hermes is acting · %1\$s")
 
-    // ---- 状态行：胶囊只说正在做的事 ------------------------------------------------------------------
+    // ---- 状态行：预览只说正在做的事 ------------------------------------------------------------------
 
-    @Test fun theCapsuleShowsTheActionWithoutTheCoresPrefixes() {
+    @Test fun thePreviewShowsTheActionWithoutTheCoresPrefixes() {
         assertEquals(StatusLine("点「发送」", waived = false, acting = true), zh.parse("Hermes 正在操作 · 点「发送」"))
         assertEquals(StatusLine("点「发送」", waived = true, acting = true), zh.parse("免确认 · Hermes 正在操作 · 点「发送」"))
         // Keys come through the same prefix (phone_status_press).
@@ -42,47 +42,9 @@ class OverlayModelTest {
         assertEquals("Hermes 正在操作 · 点「发送」", StatusLines("x", "y").parse("Hermes 正在操作 · 点「发送」").text)
     }
 
-    // ---- 最近几步 ------------------------------------------------------------------------------------
-
-    @Test fun theCardListsTheActionsBeforeTheLineNewestFirst() {
-        val h = StepHistory()
-        val lines = listOf("Hermes 正在看屏幕", "Hermes 正在操作 · 点「搜索」", "Hermes 正在看屏幕", "Hermes 正在操作 · 输入「张三」", "Hermes 正在看屏幕")
-        lines.forEach { h.add(zh.parse(it)) }
-        // The header reads the screen: both actions are behind it.
-        assertEquals(listOf("输入「张三」", "点「搜索」"), h.before(zh.parse("Hermes 正在看屏幕"), 3))
-        // The header is the newest action: it isn't listed twice.
-        val now = zh.parse("Hermes 正在操作 · 点「张三」")
-        h.add(now)
-        assertEquals(listOf("输入「张三」", "点「搜索」"), h.before(now, 3))
-        assertEquals(listOf("输入「张三」"), h.before(now, 1))
-    }
-
-    @Test fun repeatsAndOverflowAreDropped() {
-        val h = StepHistory()
-        repeat(3) { h.add(zh.parse("Hermes 正在操作 · 滚动")) }
-        assertEquals(listOf("滚动"), h.before(null, 3))
-        for (i in 1..10) h.add(zh.parse("Hermes 正在操作 · 点「$i」"))
-        assertEquals(listOf("点「10」", "点「9」", "点「8」"), h.before(null, 3))
-        assertEquals(listOf("点「9」", "点「8」", "点「7」"), h.before(zh.parse("Hermes 正在操作 · 点「10」"), 3))
-        h.clear()
-        assertEquals(emptyList<String>(), h.before(null, 3))
-    }
-
-    // ---- 头部：暂停（按住停止）和回到 Hermes Go，位置不变 -------------------------------------------------
-
-    @Test fun pauseAndBackAreTheKeysAndNeverMove() {
-        val running = CapsuleMetrics.slots(stopped = false)
-        assertEquals(listOf(Slot.MARK, Slot.LINE, Slot.PAUSE, Slot.BACK), running)
-        // 回到 Hermes Go at the right end, 暂停 (held a second: 停止) beside it, the same in the capsule and the card.
-        assertEquals(Slot.BACK, running.last())
-        // Once stopped there is nothing left to pause or go back from here.
-        assertEquals(listOf(Slot.MARK, Slot.LINE), CapsuleMetrics.slots(stopped = true))
-    }
-
     @Test fun stepsAreCountedPastWhatIsKept() {
         val h = StepHistory()
         for (i in 1..5) h.add(StatusLine("点「$i」", acting = true, waived = false))
-        // Only the last few are kept for the card, but the island counts them all.
         assertEquals(5, h.count)
         h.add(StatusLine("点「5」", acting = true, waived = false))
         assertEquals(5, h.count) // the same line again is the same step
@@ -98,7 +60,6 @@ class OverlayModelTest {
         assertEquals("12:05", Elapsed.format((12 * 60 + 5) * 1000L))
         assertEquals("1:02:03", Elapsed.format((3600 + 2 * 60 + 3) * 1000L))
         assertEquals("0:00", Elapsed.format(-5))
-        assertTrue(Elapsed.WIDEST.length >= Elapsed.format(59 * 60_000L + 59_000).length)
     }
 
     // ---- 后台屏小窗 ---------------------------------------------------------------------------------
@@ -130,103 +91,12 @@ class OverlayModelTest {
         assertEquals(Side.LEFT, ScreenWindow.sideFor(600, 400, 1080, -2000f))
     }
 
-    @Test fun everyKeyIsABigEnoughTarget() {
-        assertTrue(CapsuleMetrics.KEY_DP >= 48)
-        assertTrue(CapsuleMetrics.HEIGHT_DP >= CapsuleMetrics.KEY_DP)
-        // The disc sits concentric with the capsule's round end.
-        assertEquals(CapsuleMetrics.HEIGHT_DP - CapsuleMetrics.DISC_DP, CapsuleMetrics.KEY_DP - CapsuleMetrics.DISC_DP)
-        assertTrue(CapsuleMetrics.KEY_GAP_DP > 0)
-    }
-
-    // ---- 宽度：跟着这行字，长了立刻长，短了过一会儿再缩 ------------------------------------------------
-
-    private val d = 2.625f
-    private val screen = 1080
-
-    @Test fun widthsAreWholeStepsWithinTheRange() {
-        val w = CapsuleMetrics.widthPx(CapsuleMetrics.contentDp(57f, lock = false, stopped = false) * d, screen, d)
-        assertEquals(0, Math.round(w / d) % CapsuleMetrics.STEP_DP)
-        // A one-glyph-longer line keeps the same width.
-        val w2 = CapsuleMetrics.widthPx(CapsuleMetrics.contentDp(58f, lock = false, stopped = false) * d, screen, d)
-        assertEquals(w, w2)
-        // Never past the screen's sides less the gap, nor the cap.
-        val huge = CapsuleMetrics.widthPx(10_000f, screen, d)
-        assertEquals(screen - Math.round(2 * CapsuleMetrics.EDGE_DP * d), huge)
-        val tablet = CapsuleMetrics.widthPx(10_000f, 2560, 2f)
-        assertEquals(CapsuleMetrics.MAX_DP * 2, tablet)
-        // A stopped capsule (no keys) can be small, but not a sliver.
-        assertEquals(Math.round(CapsuleMetrics.MIN_DP * d), CapsuleMetrics.widthPx(10f, screen, d))
-    }
-
-    @Test fun theLockAndTheKeysTakeTheirRoom() {
-        val plain = CapsuleMetrics.contentDp(100f, lock = false, stopped = false)
-        val locked = CapsuleMetrics.contentDp(100f, lock = true, stopped = false)
-        val stopped = CapsuleMetrics.contentDp(100f, lock = false, stopped = true)
-        assertEquals((CapsuleMetrics.LOCK_DP + CapsuleMetrics.LOCK_GAP_DP).toFloat(), locked - plain)
-        assertTrue(stopped < plain - 2 * CapsuleMetrics.KEY_DP)
-    }
-
-    @Test fun aLongLineGrowsTheCapsuleAtOnce() {
-        val w = CapsuleWidth(slack = 60)
-        assertTrue(w.offer(600, 0))
-        assertTrue(w.offer(800, 10))
-        assertEquals(800, w.width)
-        assertNull(w.shrinkAt)
-    }
-
-    @Test fun aShortLineShrinksItOnlyAfterAWhile() {
-        val w = CapsuleWidth(slack = 60)
-        w.offer(800, 0)
-        assertFalse(w.offer(500, 1_000))
-        assertEquals(800, w.width)
-        assertEquals(1_000 + CapsuleWidth.SHRINK_AFTER_MS, w.shrinkAt)
-        // The agent alternates lines: still the widest since they got narrower.
-        assertFalse(w.offer(600, 1_500))
-        assertFalse(w.offer(500, 2_000))
-        assertTrue(w.offer(500, 1_000 + CapsuleWidth.SHRINK_AFTER_MS))
-        assertEquals(600, w.width)
-    }
-
-    @Test fun theAlternatingLinesKeepItSteady() {
-        val w = CapsuleWidth(slack = 60)
-        w.offer(800, 0)
-        // 「正在看屏幕」, 「点「…」」, every second: a wide line back in time keeps the width.
-        var t = 0L
-        repeat(10) {
-            t += 500
-            assertFalse(w.offer(500, t))
-            t += 500
-            assertFalse(w.offer(800, t))
-        }
-        assertEquals(800, w.width)
-    }
-
-    @Test fun nearlyAsWideIsLeftAlone() {
-        val w = CapsuleWidth(slack = 60)
-        w.offer(800, 0)
-        assertFalse(w.offer(760, 100))
-        assertNull(w.shrinkAt)
-        assertFalse(w.offer(760, 100_000))
-        assertEquals(800, w.width)
-    }
-
-    @Test fun aStateChangeResizesAtOnce() {
-        val w = CapsuleWidth(slack = 60)
-        w.offer(800, 0)
-        w.offer(300, 10)
-        assertTrue(w.force(300))
-        assertEquals(300, w.width)
-        assertNull(w.shrinkAt)
-        w.reset()
-        assertEquals(0, w.width)
-    }
-
     // ---- 按住小球停止 ---------------------------------------------------------------------------------
 
     private val arm = HoldToStop.ARM_MS
     private val full = HoldToStop.ARM_MS + HoldToStop.FILL_MS
 
-    @Test fun aTapOpensTheCapsule() {
+    @Test fun aTapOpensThePreview() {
         val h = HoldToStop()
         h.down(0)
         assertFalse(h.tick(100))
@@ -283,18 +153,6 @@ class OverlayModelTest {
         h.cancel()
         assertFalse(h.tick(10 * full))
         assertEquals(Release.NONE, h.up(10 * full))
-    }
-
-    // ---- 卡片列几步 -----------------------------------------------------------------------------------
-
-    @Test fun aShortScreenListsOneStepATallOneFive() {
-        assertEquals(1, CapsuleMetrics.steps(411f))
-        assertEquals(3, CapsuleMetrics.steps(640f))
-        assertEquals(5, CapsuleMetrics.steps(914f))
-        // Five kept, plus the one the header may be showing.
-        val h = StepHistory()
-        for (i in 1..9) h.add(zh.parse("Hermes 正在操作 · 点「$i」"))
-        assertEquals(listOf("点「8」", "点「7」", "点「6」", "点「5」", "点「4」"), h.before(zh.parse("Hermes 正在操作 · 点「9」"), 5))
     }
 
     // ---- 确认卡 / 交还卡的窗口宽度 ---------------------------------------------------------------------

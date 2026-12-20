@@ -227,13 +227,13 @@ class PhoneObjectEndpointDeviceTest : AndroidTestCase() {
                     writer.newLine()
                     writer.flush()
                 }
-                send(JSONObject().put("dshPhone", 1).put("token", config.getString("token")))
+                send(JSONObject().put("hermesPhone", 1).put("token", config.getString("token")))
                 var id = 0
                 fun invoke(name: String, args: JSONObject): JSONObject {
                     id++
                     val caller = JSONObject("""{"v":1,"sessionId":"po","runId":"r","callId":"c$id","runLifecycle":1}""")
                     val params = JSONObject().put("name", name).put("arguments", args)
-                        .put("_meta", JSONObject().put("dsh-go/phone-caller", caller))
+                        .put("_meta", JSONObject().put("hermes-go/phone-caller", caller))
                     send(JSONObject().put("jsonrpc", "2.0").put("id", id).put("method", "tools/call").put("params", params))
                     val reply = JSONObject(reader.readLine())
                     assertFalse(reply.toString(), reply.has("error"))

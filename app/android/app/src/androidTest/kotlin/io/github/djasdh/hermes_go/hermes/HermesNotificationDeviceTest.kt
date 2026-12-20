@@ -221,7 +221,8 @@ class HermesNotificationDeviceTest : InstrumentationTestCase() {
             val allowed = manager.canPostPromotedNotifications()
             val promoted = tool.flags and Notification.FLAG_PROMOTED_ONGOING != 0
             Log.i("HermesNativeTest", "allowed=$allowed eligible=${tool.hasPromotableCharacteristics()} promoted=$promoted chip=${tool.shortCriticalText}")
-            if (allowed) assertTrue(tool.hasPromotableCharacteristics())
+            assertFalse(promoted)
+            assertNull(tool.shortCriticalText)
         }
 
         emitChanged(

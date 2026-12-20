@@ -5,12 +5,11 @@ import io.github.djasdh.hermes_go.phone.PhoneTasks
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Actual selection -> posted status cleanup -> fold lifecycle; no Android window is simulated. */
+/** Actual selection -> posted status cleanup -> display lifecycle; no Android window is simulated. */
 class RepeatedStatusOwnershipTest {
     private var now = 0L
     private val selection = PhoneDisplaySelection()
     private val shown = StatusOwnership()
-    private val fold = FoldClock().apply { setAutoFold(true, now) }
     private val stop = { task: PhoneTasks, owner: PhoneTasks.Owner, reason: String -> task.stopIfCurrent(owner, reason) }
 
     private fun task() = PhoneTasks(clock = { now })
@@ -22,16 +21,14 @@ class RepeatedStatusOwnershipTest {
         val guard = selection.guard(ticket)
         selection.status("reading", guard)
         assertTrue(shown.publish(guard) { selection.controls(stop) })
-        fold.start(now) // Idempotent while ControlOverlay's existing pill remains attached.
     }
 
     private fun postedClear(): Boolean {
         val removed = shown.takeStale()
-        if (removed) fold.reset() // ControlOverlay.clearStatus -> removePill.
         return removed
     }
 
-    @Test fun repeatedReadsDoNotRecreateThePillOrPostponeItsIdleFold() {
+    @Test fun repeatedReadsKeepTheSameDisplayedTask() {
         val task = task()
         val first = select(task)
         publish(first)
@@ -45,28 +42,7 @@ class RepeatedStatusOwnershipTest {
             publish(next)
             assertFalse(selection.status("late first read", selection.guard(first)))
         }
-        assertEquals("same owner calls removed=$removed foldAt=${fold.foldAt}", 0, removed)
-        assertEquals(3_500L, fold.foldAt)
-        now = 3_500
-        assertEquals(FoldClock.Tick.FOLD, fold.tick(now))
-        val next = select(task)
-        assertFalse(postedClear())
-        publish(next)
-        assertEquals(FoldClock.Form.BALL, fold.form)
-    }
-
-    @Test fun aManualFoldSurvivesTheNextExecutionOfThatOwner() {
-        val task = task()
-        val first = select(task)
-        publish(first)
-        assertTrue(fold.foldByHand(100))
-        now = 350
-        val next = select(task)
-        assertFalse(postedClear())
-        publish(next)
-        assertEquals(FoldClock.Form.BALL, fold.form)
-        assertTrue(fold.byHand)
-        assertFalse(shown.publish(selection.guard(first)) { selection.controls(stop) })
+        assertEquals(0, removed)
     }
 
     @Test fun sameOwnerExecutionKeepsTheEditorsOriginalControls() {
@@ -84,7 +60,7 @@ class RepeatedStatusOwnershipTest {
         assertFalse(selection.status("late first execution", selection.guard(first)))
     }
 
-    @Test fun leavingAndReturningToTheSameOwnerCannotReviveItsOldDisplayedPill() {
+    @Test fun leavingAndReturningToTheSameOwnerCannotReviveItsOldDisplayedTask() {
         val a = task(); val b = task()
         val first = select(a)
         publish(first)
@@ -93,11 +69,11 @@ class RepeatedStatusOwnershipTest {
         assertEquals(first.owner.taskId, third.owner.taskId)
         assertEquals(first.owner.lifecycle, third.owner.lifecycle)
         assertTrue(postedClear()) // The queued B cleanup only now reaches the UI.
-        assertFalse(fold.running)
+        assertNull(shown.controls)
         assertFalse(shown.publish(selection.guard(first)) { selection.controls(stop) })
         publish(third)
         assertFalse(postedClear())
-        assertTrue(fold.running)
+        assertNotNull(shown.controls)
     }
 
     @Test fun differentTaskObjectsWithTheSameNumericOwnerMustStillRetire() {
@@ -108,7 +84,7 @@ class RepeatedStatusOwnershipTest {
         assertEquals(first.owner.taskId, second.owner.taskId)
         assertEquals(first.owner.lifecycle, second.owner.lifecycle)
         assertTrue(postedClear())
-        assertFalse(fold.running)
+        assertNull(shown.controls)
         assertSame(b, selection.view()!!.task)
     }
 
@@ -122,7 +98,7 @@ class RepeatedStatusOwnershipTest {
         assertTrue(shown.controls!!.isPaused())
         task.stop("synthetic stop")
         assertTrue(postedClear())
-        assertFalse(fold.running)
+        assertNull(shown.controls)
     }
 
     @Test fun lifecycleReplacementAndSelectionClearBreakDisplayContinuity() {
@@ -147,10 +123,9 @@ class RepeatedStatusOwnershipTest {
         val task = task()
         val first = select(task)
         assertTrue(shown.publish(selection.guard(first)))
-        fold.start(now)
         select(task)
         assertTrue(postedClear())
-        assertFalse(fold.running)
+        assertNull(shown.controls)
     }
 
     @Test fun finishingTheOwnerRetiresItsDisplayBeforeTheNextTask() {
@@ -159,7 +134,7 @@ class RepeatedStatusOwnershipTest {
         publish(first)
         assertTrue(task.finish(first.owner.taskId))
         assertTrue(postedClear())
-        assertFalse(fold.running)
+        assertNull(shown.controls)
         val next = select(task)
         assertNotEquals(first.owner.taskId, next.owner.taskId)
         assertFalse(shown.publish(selection.guard(first)) { selection.controls(stop) })

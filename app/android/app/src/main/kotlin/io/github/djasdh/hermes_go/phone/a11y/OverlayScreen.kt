@@ -30,22 +30,12 @@ import io.github.djasdh.hermes_go.R
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/**
- * The background screen, shown (docs/design/phone-control.md): while a task runs on the
- * background screen and 实时查看后台屏 is on, this small window takes the capsule's place — a live,
- * view-only picture of the background screen in the island's dark frame, what Hermes does under it,
- * 暂停 (held a second: 停止) and 回到 Hermes Go. A beam runs round it while Hermes works.
- *
- * It rests against the left or right side at a height the person chose (kept across tasks), in
- * one of two sizes: a tap on the picture switches them. The key in the picture's corner minimises
- * it to a ball at the same side and height (the app's icon, the beam round it while Hermes works); a
- * tap on the ball brings the window back. Only the person minimises it, never a timer, and each task
- * starts with the picture. While minimised no frames are taken.
- * Dragged, either form follows the finger and settles on the nearer side (or the side it was flung to). Its own TYPE_ACCESSIBILITY_OVERLAY window,
- * never focusable; it keeps the screen on like the capsule (the task stops if the screen goes off).
- *
- * Main thread only. [ControlOverlay] decides when it shows and feeds it frames and the line.
- */
+/** 后台虚拟屏的只读预览，支持暂停、停止、返回和最小化。 */
+internal data class PreviewStatus(
+    val line: String, val look: MarkLook, val paused: Boolean, val stopped: Boolean,
+    val sub: String, val startedAt: Long?, val icon: android.graphics.drawable.Drawable?,
+)
+
 internal class OverlayScreen(
     private val ctx: Context,
     private val wm: WindowManager,
@@ -62,7 +52,6 @@ internal class OverlayScreen(
 
     interface Actions {
         /** Any finger came down on the window. */
-        fun touched()
         fun pause()
         fun stop()
         fun back()
@@ -71,7 +60,7 @@ internal class OverlayScreen(
         fun minimized(min: Boolean)
     }
 
-    private val prefs = OverlayPrefs.prefs(ctx)
+    private val prefs = ctx.getSharedPreferences("hermes_phone_overlay", Context.MODE_PRIVATE)
     private var side = if (prefs.getString(K_SIDE, null) == "left") Side.LEFT else Side.RIGHT
     private var fraction = prefs.getFloat(K_Y, ScreenWindow.CENTRE)
     private var large = prefs.getBoolean(K_LARGE, false)
@@ -90,8 +79,8 @@ internal class OverlayScreen(
     private val pad = ctx.dp(PAD_DP)
     private val frame = ctx.dp(ScreenWindow.FRAME_DP)
     private val footerH = ctx.dp(ScreenWindow.FOOTER_DP)
-    private val edge = ctx.dp(CapsuleMetrics.EDGE_DP)
-    private val ballPx = ctx.dp(OverlayBall.BALL_DP)
+    private val edge = ctx.dp(12)
+    private val ballPx = ctx.dp(48)
 
     // ---- views -----------------------------------------------------------------------------------
 
@@ -135,13 +124,12 @@ internal class OverlayScreen(
         viewport.addView(it, FrameLayout.LayoutParams(ctx.dp(MIN_KEY_DP), ctx.dp(MIN_KEY_DP), Gravity.TOP or Gravity.END))
     }
 
-    /** The window minimised: a ball with the app's icon, the beam round it while Hermes works. */
+    /** The window minimised: a ball with the app's icon. */
     private val mini = object : View(ctx) {
         private val painter = SurfacePainter(ctx)
         private val mark = MarkPainter(ctx)
         private val iconPainter = IconPainter()
         private val rect = RectF()
-        val beam = IslandBeam(this)
         var icon: android.graphics.drawable.Drawable? = null
             set(v) { if (field !== v) { field = v; invalidate() } }
         var look = MarkLook.RUNNING
@@ -187,29 +175,18 @@ internal class OverlayScreen(
         @android.annotation.SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean = true
 
-        override fun onVisibilityAggregated(isVisible: Boolean) {
-            super.onVisibilityAggregated(isVisible)
-            beam.visible(isVisible && isAttachedToWindow)
-        }
-
-        override fun onDetachedFromWindow() {
-            beam.visible(false)
-            super.onDetachedFromWindow()
-        }
-
         override fun onDraw(canvas: Canvas) {
             rect.set(0f, 0f, width.toFloat(), height.toFloat())
             val r = width / 2f
             painter.draw(canvas, rect, r, c)
             val app = icon
             if (app != null) {
-                val s = ctx.dpf(MarkView.ICON_DP)
+                val s = ctx.dpf(30f)
                 iconPainter.draw(canvas, app, r, r, s, 1f)
                 mark.drawBadge(canvas, r + s / 2 - ctx.dpf(2f), r + s / 2 - ctx.dpf(2f), look, c, 1f, 1f)
             } else {
                 mark.draw(canvas, r, r, look, c, 1f, 1f)
             }
-            painter.drawBeam(canvas, rect, r, c, beam.turn, beam.alpha)
             if (hold > 0f) {
                 val rr = r - ctx.dpf(3f)
                 canvas.drawArc(r - rr, r - rr, r + rr, r + rr, -90f, 360f * hold, false, ringPaint)
@@ -236,7 +213,7 @@ internal class OverlayScreen(
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
-    private var state: CapsuleState? = null
+    private var state: PreviewStatus? = null
 
     val pause = RoundKey(ctx, KEY_DISC_DP, 15).apply {
         disc = c.tonal
@@ -269,12 +246,11 @@ internal class OverlayScreen(
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
     }
 
-    /** The island: the frame, its picture and footer, the beam on top. */
+    /** The preview: the frame, its picture and footer. */
     private val surface = object : LinearLayout(ctx) {
         private val painter = SurfacePainter(ctx)
         private val rect = RectF()
         private val radius = ctx.dpf(ScreenWindow.RADIUS_DP.toFloat())
-        val beam = IslandBeam(this)
 
         init {
             orientation = VERTICAL
@@ -287,38 +263,16 @@ internal class OverlayScreen(
             softShadow(c, 8f)
         }
 
-        override fun onVisibilityAggregated(isVisible: Boolean) {
-            super.onVisibilityAggregated(isVisible)
-            beam.visible(isVisible && isAttachedToWindow)
-        }
-
-        override fun onDetachedFromWindow() {
-            beam.visible(false)
-            super.onDetachedFromWindow()
-        }
-
         override fun onDraw(canvas: Canvas) {
             rect.set(0f, 0f, width.toFloat(), height.toFloat())
             painter.draw(canvas, rect, radius, c)
-        }
-
-        override fun dispatchDraw(canvas: Canvas) {
-            super.dispatchDraw(canvas)
-            painter.drawBeam(canvas, rect, radius, c, beam.turn, beam.alpha)
         }
     }.also {
         it.addView(viewport, LinearLayout.LayoutParams(viewW, ScreenWindow.viewHeight(viewW, aspect, Int.MAX_VALUE)))
         it.addView(footer, LinearLayout.LayoutParams(viewW, footerH))
     }
 
-    private val beam get() = surface.beam
-
     val root: FrameLayout = object : FrameLayout(ctx) {
-        override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-            if (ev.actionMasked == MotionEvent.ACTION_DOWN) actions.touched()
-            return super.dispatchTouchEvent(ev)
-        }
-
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = watchDrag(ev)
 
         override fun onTouchEvent(ev: MotionEvent): Boolean {
@@ -405,7 +359,7 @@ internal class OverlayScreen(
     /** Going away: no minimise or restore starts. */
     private var removing = false
 
-    /** What is on screen: the island with its picture, or the ball. */
+    /** What is on screen: the preview with its picture, or the ball. */
     private fun face(): View = if (minimized) mini else surface
 
     private fun syncForm() {
@@ -414,7 +368,7 @@ internal class OverlayScreen(
     }
 
     /**
-     * 最小化 / back: the island shrinks toward its side and the ball grows in at the same side and
+     * 最小化 / back: the preview shrinks toward its side and the ball grows in at the same side and
      * height (or the other way), the window resized between the two. Only for this task.
      */
     private fun setMinimized(min: Boolean) {
@@ -463,8 +417,8 @@ internal class OverlayScreen(
 
     // ---- content ----------------------------------------------------------------------------------
 
-    /** The line under the picture, its second line and the keys, as the capsule shows them. */
-    fun render(s: CapsuleState) {
+    /** The line under the picture, its second line and the keys,. */
+    fun render(s: PreviewStatus) {
         val old = state
         state = s
         if (line.text?.toString() != s.line) {
@@ -490,8 +444,6 @@ internal class OverlayScreen(
         pause.disc = if (s.paused) c.accentSoft else c.tonal
         pause.ink = if (s.paused) c.accent else c.ink
         pause.contentDescription = if (s.paused) strings.resume else strings.pause
-        beam.running = s.look == MarkLook.RUNNING
-        mini.beam.running = s.look == MarkLook.RUNNING
         mini.look = s.look
         mini.icon = s.icon
         minKey.visibility = if (s.stopped) View.GONE else View.VISIBLE
@@ -614,7 +566,7 @@ internal class OverlayScreen(
     private var tracker: VelocityTracker? = null
     private var glide: ValueAnimator? = null
 
-    /** The ball held: the ring fills and the task stops, as on the capsule's ball. */
+    /** The ball held: the ring fills and the task stops, without expanding the preview. */
     private val hold = HoldToStop()
     private var onBall = false
 
@@ -763,7 +715,7 @@ internal class OverlayScreen(
         private const val K_Y = "screenY"
         private const val K_LARGE = "screenLarge"
 
-        /** Room round the island for its shadow, inside the window. */
+        /** Room round the preview for its shadow, inside the window. */
         const val PAD_DP = 12
 
         /** 暂停 and 回到 Hermes Go under the picture: 40 dp to touch, a 30 dp disc. */

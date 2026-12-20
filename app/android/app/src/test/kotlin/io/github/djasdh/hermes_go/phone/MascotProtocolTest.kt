@@ -27,7 +27,7 @@ class MascotProtocolTest {
 
     private fun callLine(name: String, arguments: String, caller: String? = "sess-1", runLifecycle: Int = 1): String {
         val meta = if (caller == null) "" else
-            ""","_meta":{"dsh-go/phone-caller":{"v":1,"sessionId":"$caller","runId":"run-1","callId":"call-9","runLifecycle":$runLifecycle}}"""
+            ""","_meta":{"hermes-go/phone-caller":{"v":1,"sessionId":"$caller","runId":"run-1","callId":"call-9","runLifecycle":$runLifecycle}}"""
         return """{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"$name","arguments":$arguments$meta}}"""
     }
 

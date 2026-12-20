@@ -106,8 +106,6 @@ class PhoneA11yService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event != null) eventTexts.record(event)
         clock.tick(event?.packageName, event?.eventType)
-        // A keyboard coming or going moves the control clear of it.
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) overlay?.onWindowsChanged()
         // Readable images need source/local revalidation; unreadable images retire on a window event.
         // Only an identified control window is exempt; switching to Hermes itself is still a transition.
         if (event != null && invalidatesVisual(event.eventType) {

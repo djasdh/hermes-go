@@ -28,7 +28,7 @@ from .common import ToolError
 _CONFIG_ENV = "HERMES_PHONE_BRIDGE_CONFIG"
 _TIMEOUT_ENV = "HERMES_PHONE_TIMEOUT_MS"
 _CONNECT_TIMEOUT_ENV = "HERMES_PHONE_CONNECT_TIMEOUT_MS"
-_DEFAULT_CONFIG = "/var/lib/dsh-app/phone/bridge.json"
+_DEFAULT_CONFIG = "/opt/hermes-go/phone/bridge.json"
 _DEFAULT_TIMEOUT_MS = 660_000
 _DEFAULT_CONNECT_TIMEOUT_MS = 3_000
 _MAX_LINE = 4 * 1024 * 1024
@@ -190,7 +190,7 @@ def _connect_raw(config: dict[str, Any], timeout_s: float) -> socket.socket:
     if config.get("tcpPort"):
         targets.append(("tcp", int(config["tcpPort"])))
     hello = (
-        json.dumps({"dshPhone": 1, "token": config["token"]}, ensure_ascii=False, separators=(",", ":")) + "\n"
+        json.dumps({"hermesPhone": 1, "token": config["token"]}, ensure_ascii=False, separators=(",", ":")) + "\n"
     ).encode("utf-8")
     errors: list[str] = []
     for kind, target in targets:
@@ -235,7 +235,7 @@ def _caller_meta() -> dict[str, Any]:
         _PROCESS_SESSION_ID, _PROCESS_RUN_ID, f"call-{next(_CALL_IDS)}"
     )
     return {
-        "dsh-go/phone-caller": {
+        "hermes-go/phone-caller": {
             "v": 1,
             "sessionId": session_id,
             "runId": run_id,
@@ -253,7 +253,7 @@ def send_run_end(
     config_path: str | None = None,
     timeout_s: float = 0.5,
 ) -> bool:
-    """尽力发送一次 dsh-go/phone-run-end，使用独立短连接且不抛出。"""
+    """尽力发送一次 hermes-go/phone-run-end，使用独立短连接且不抛出。"""
     sock: socket.socket | None = None
     try:
         sock = _connect_raw(_load_config(config_path), timeout_s)
@@ -261,7 +261,7 @@ def send_run_end(
         request = {
             "jsonrpc": "2.0",
             "id": next(_CALL_IDS),
-            "method": "dsh-go/phone-run-end",
+            "method": "hermes-go/phone-run-end",
             "params": {"v": 1, "sessionId": session_id, "runId": run_id, "completion": completion},
         }
         sock.sendall((json.dumps(request, separators=(",", ":")) + "\n").encode("utf-8"))

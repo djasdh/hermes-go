@@ -1,20 +1,17 @@
 // SPDX-FileCopyrightText: 2026 CikeSeven
 // SPDX-License-Identifier: MIT
 // See THIRD_PARTY_NOTICES.md.
-// Local changes: a status control at the top in three forms (ball, capsule, card) on one
-// morphing surface, or the phone's own island instead; a beam round the screen's edge while it
-// shows; separate confirm and handoff cards; buttons that refuse injected or obscured touches;
-// pass-through and hide hooks for the Actuator and screenshots; blocking UserGate calls.
+// 主屏操控由吉祥物承载，后台屏预览与确认卡片独立管理。
 
 package io.github.djasdh.hermes_go.phone.a11y
 
 import io.github.djasdh.hermes_go.i18n.AppStrings
 import io.github.djasdh.hermes_go.R
+import io.github.djasdh.hermes_go.MainActivity
 import io.github.djasdh.hermes_go.phone.background.BackgroundPreview
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
-import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.content.res.Resources
@@ -23,17 +20,12 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.text.SpannableStringBuilder
-import android.text.Spanned
 import android.text.TextUtils
-import android.text.style.RelativeSizeSpan
-import android.text.style.StyleSpan
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Gravity
@@ -45,7 +37,6 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -57,7 +48,6 @@ import io.github.djasdh.hermes_go.phone.HandoffResult
 import io.github.djasdh.hermes_go.phone.HandoffTakeover
 import io.github.djasdh.hermes_go.phone.PhoneControl
 import io.github.djasdh.hermes_go.phone.PhoneRegistry
-import io.github.djasdh.hermes_go.phone.PhoneUnlocks
 import io.github.djasdh.hermes_go.phone.UserGate
 import io.github.djasdh.hermes_go.phone.PhoneTasks
 import io.github.djasdh.hermes_go.phone.PhonePromptPresenter
@@ -77,11 +67,6 @@ import io.github.djasdh.hermes_go.phone.mascot.MascotMood
 import io.github.djasdh.hermes_go.phone.mascot.MascotTiming
 import io.github.djasdh.hermes_go.phone.mascot.MascotVisibilityPolicy
 import io.github.djasdh.hermes_go.hermes.HermesNotifications
-import kotlin.math.roundToInt
-import io.github.djasdh.hermes_go.theme.ThemeAccent
-import android.animation.ValueAnimator
-import android.graphics.Rect
-import android.view.accessibility.AccessibilityWindowInfo
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -89,45 +74,23 @@ import java.util.concurrent.TimeUnit
  * The main-screen [UserGate]: TYPE_ACCESSIBILITY_OVERLAY windows owned by the service
  * (no SYSTEM_ALERT_WINDOW). Blocking calls come from the bridge worker; all views live on
  * the main thread.
- *
- * While a task runs the person sees one control, in three forms (docs/design/phone-control.md):
- * the capsule with the line, 暂停 and 回到 Hermes Go ([OverlayCapsule]), an island at the top centre
- * until the person drags it elsewhere, the card it grows into (what Hermes thinks and its steps), and
- * the ball it folds into ([OverlayBall]), with a band of light round the screen's edge
- * ([EdgeBeam]). Where the phone has its own island and shows the task there ([LiveActivity]), that
- * island takes the capsule's and the ball's place. [FoldClock] decides the form; this class plays
- * the morphs between them, keeps the control where the person put it and clear of the keyboard and
- * the confirm card, and keeps 停止 one step away in every form.
  */
 internal class ControlOverlay(private val service: AccessibilityService) : UserGate, PhonePromptPresenter {
     private val main = Handler(Looper.getMainLooper())
     private val wm = service.getSystemService(WindowManager::class.java)
 
-    /** Keeps the screen on while the phone's own island shows instead of the capsule ([syncAwake]). */
-    private var awake: View? = null
     private val a11y = service.getSystemService(AccessibilityManager::class.java)
-    private val ime = service.getSystemService(InputMethodManager::class.java)
 
     /** 暂停 is on: the driver refuses actions until 继续. */
     @Volatile var paused = false
         private set
 
     /** The person is typing into 插话: actions wait so the keyboard isn't fought over. */
-    @Volatile private var capsuleEditing = false
     @Volatile private var mascotEditing = false
-    val editing get() = capsuleEditing || mascotEditing
+    val editing get() = mascotEditing
 
     /** Debug probe only: draw in the dark (true) or light (false) palette whatever the system says. */
     @Volatile var debugDark: Boolean? = null
-
-    /** Debug probe only: show these lifted limits instead of the person's. */
-    @Volatile var debugUnlocks: PhoneUnlocks? = null
-
-    /** Debug probe only: the task's app, as the core would have set it. */
-    @Volatile var debugApp: String? = null
-
-    /** Debug probe only: no timer changes the form (screenshots of the card). */
-    @Volatile var debugFreeze = false
 
     /** Debug probe only: let an injected tap reach a guarded button to observe the other checks. */
     @Volatile var debugIgnoreInjectGuard = false
@@ -142,23 +105,16 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
     private var line: StatusLine? = null
     private val steps = StepHistory()
     private var stoppedNote = false
+    private var awake: View? = null
 
-    /** 「已发给 Hermes：…」 for a moment after 插话, in the line's place. */
-    private var steerNote: String? = null
-    private var pill: OverlayCapsule? = null
-
-    /** The background screen, shown in the capsule's place (§13); null when not showing. */
     private var screen: OverlayScreen? = null
 
-    /** The task the time on the island counts from, and when it started (uptime ms). */
     private var timedTask: Long? = null
     private var taskStartedAt: Long? = null
 
-    /** App icons by label, as the island shows them (null: none found for that label). */
     private val icons = HashMap<String, android.graphics.drawable.Drawable?>()
     private val previewOwner = Any()
     private var previewTaskId: Long? = null
-    private var previewPill: OverlayCapsule? = null
     @Volatile private var destroying = false
     private val previewDecoder = OverlayPreviewDecoder { bitmap ->
         val w = screen?.takeIf { previewToScreen && !destroying }
@@ -173,65 +129,12 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
     private var passThrough = false
     private val captureVisibility = CaptureVisibility()
     private val captureHidden: Boolean get() = captureVisibility.hidden
-    private var darkBuilt: Boolean? = null
-
-    // The form: FoldClock decides, the morphs follow.
-    private val fold = FoldClock()
-    private var ball: OverlayBall? = null
-
-    /** The beam round the screen's edge, on exactly while the control shows for a live task (§12). */
-    private val beam = EdgeBeam(service, wm)
-
-    /** The top of a keyboard on screen (any app's, or 插话's), from the service's windows; null when none shows. */
-    private var imeTop: Int? = null
-    private val imeRect = Rect()
-
-    /** The capsule gliding to where it rests now: over (or back from) the keyboard or the confirm card, down for the card's room, to an anchor after a drag. */
-    private var lift: ValueAnimator? = null
-
-    /** Where the person put the capsule: its anchor across and its height (kept across tasks, [OverlayPrefs]). */
-    private var spot: CapsuleSpot
-
-    /** While the capsule is dragged: its steady left and centre y on screen when the drag started, and now. */
-    private var dragFrom: WindowPos? = null
-    private var dragAt: WindowPos? = null
-
-    /** The confirm card's height settled or changed: the capsule and a resting ball keep clear of it. */
-    private val obstacleWatch = View.OnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
-        if (bottom - top != oldBottom - oldTop) main.post { avoidObstacles() }
-    }
-
-    /** What is on screen: the capsule (or card), or the ball (lags [fold] while a fold or unfold plays). */
-    private var ballShown = false
-
-    /** The ball is gliding back to the capsule's end; its glide's end swaps the windows. A finger stops it. */
-    private var unfolding = false
-    private val foldTick = Runnable { onFoldTick() }
-
-    /** A narrower line may shrink the capsule now. */
-    private val shrinkTick = Runnable { renderPill() }
-
-    // 闲置时不透明度 (the ball's), 「闲置时自动收起」, 「屏幕边缘光效」 and 「用系统灵动岛显示」
-    // (设置 → 手机操控 → 悬浮条), live while showing.
-    private val overlayPrefs = OverlayPrefs.prefs(service)
-    private var idleOpacity = OverlayPrefs.from(overlayPrefs).idleOpacity
-    private var edgeGlow = OverlayPrefs.from(overlayPrefs).edgeGlow
-    private var systemIsland = OverlayPrefs.from(overlayPrefs).systemIsland
-    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == OverlayPrefs.K_OPACITY || key == OverlayPrefs.K_AUTO_FOLD || key == OverlayPrefs.K_EDGE_GLOW ||
-            key == OverlayPrefs.K_SYSTEM_ISLAND) {
-            main.post { onPrefsChanged() }
-        }
-    }
-
-    /** The phone's own island came or went (LiveActivity found out on its thread), or Hermes said something new. */
-
-    /** 主屏操控自动显示时，吉祥物上的暂停/继续/停止/回到应用与原胶囊共用同一任务守卫。 */
+    /** 操作绑定到当前显示的任务。 */
     private val mascotHooks = object : MascotControlHooks {
-        override fun isActive(): Boolean = !destroying && pill != null && statusText != null && !onBackground() && screen == null
+        override fun isActive(): Boolean = !destroying && !stoppedNote && statusText != null && !onBackground() && screen == null
         override fun isPaused(): Boolean = paused
         override fun togglePause() = this@ControlOverlay.togglePause()
-        override fun stop() = stopFromPill()
+        override fun stop() = stopDisplayedTask()
         override fun back() = backToApp()
     }
 
@@ -245,19 +148,27 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
                 else io.github.djasdh.hermes_go.theme.DynamicColorPlugin.currentOverlay(service) ?: colors()
             },
             onEditing = { mascotEditing = it },
+            preview = { feedSession, lastText ->
+                val session = statusOwnership.controls?.takeIf { mascotHooks.isActive() && it.isCurrentDisplay() }
+                    ?.let { PhoneControl.peek()?.taskSession(it.taskId) } ?: HermesNotifications.active?.mascotSessionId
+                HermesNotifications.active?.mascotPreview(session)?.let { turn ->
+                    listOfNotNull(
+                        turn.user?.let { s(R.string.mascot_preview_user, it) },
+                        turn.reply?.let { s(R.string.mascot_preview_reply, it) },
+                    ).joinToString("\n\n")
+                } ?: lastText?.takeIf { feedSession == null || session == null || session == feedSession }
+            },
             composer = {
-                if (capsuleEditing) endEditing()
+                val fallback = HermesNotifications.active?.mascotComposer()
                 val controls = statusOwnership.controls?.takeIf { mascotHooks.isActive() && it.isCurrentDisplay() }
                 if (controls != null) {
-                    { text, done ->
+                    val session = PhoneControl.peek()?.taskSession(controls.taskId)
+                    fun(text: String, done: (Boolean) -> Unit) {
                         if (controls.isCurrentDisplay()) done(controls.interject(text))
-                        else {
-                            // 主屏操控任务在输入期间结束：退回到当前 Hermes 会话。
-                            val fallback = HermesNotifications.active?.mascotComposer()
-                            if (fallback != null) fallback(text, done) else done(false)
-                        }
+                        else if (fallback != null && session == HermesNotifications.active?.mascotSessionId) fallback(text, done)
+                        else done(false)
                     }
-                } else HermesNotifications.active?.mascotComposer()
+                } else fallback
             },
             onPromptReleased = { HermesNotifications.active?.republishMascot() },
         )
@@ -265,6 +176,12 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
 
     /** 供 PhoneControl 与 HermesNotifications 使用的吉祥物宿主；所有窗口操作回到主线程。 */
     private val mascotHost = object : MascotHost {
+        override fun setHostVisible(visible: Boolean) {
+            if (destroying) return
+            mascotUi.setHostVisible(visible)
+            renderStatus()
+        }
+
         override fun setAutoVisible(on: Boolean) {
             onMain(1_000) { if (!destroying) mascotUi.setAutoVisible(on) }
         }
@@ -327,9 +244,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
     }
 
     init {
-        spot = OverlayPrefs.spot(overlayPrefs)
-        fold.setAutoFold(OverlayPrefs.from(overlayPrefs).autoFold, SystemClock.uptimeMillis())
-        overlayPrefs.registerOnSharedPreferenceChangeListener(prefsListener)
+        mascotUi.setHostVisible(MainActivity.chatVisible)
         PhoneRegistry.mascotHost = mascotHost
         main.post { HermesNotifications.active?.republishMascot(resetHost = true) }
     }
@@ -358,23 +273,21 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         main.post {
             // This runnable and close apply on the same queue. Never hold the task lock
             // over WindowManager work or enqueue a second, unguarded status runnable.
-            // The pill's 暂停 / 停止 / 插话 are bound to this status's own task, captured inside its guard.
             if (!statusOwnership.publish(ifCurrent) { PhoneRegistry.controlListener?.shownControls() }) return@post
-            if (capsuleEditing && statusOwnership.editingControls == null) endEditing()
             statusText = text
             paused = statusOwnership.controls?.isPaused() == true
-            setStopped(false)
+            stoppedNote = false
             if (text == null) {
                 statusOwnership.clear()
                 paused = false
                 line = null
                 steps.clear()
-                removePill(animated = true, preservePrompts = true)
+                removeStatus(animated = true)
             } else {
                 val l = StatusLines(AppStrings.get(service, R.string.phone_waived_status), AppStrings.get(service, R.string.phone_acting)).parse(text)
                 line = l
                 steps.add(l)
-                showPill()
+                renderStatus()
             }
         }
     }
@@ -382,7 +295,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
     override fun clearStatus(ifCurrent: (() -> Unit) -> Unit) {
         main.post {
             // The displayed status can be stale even if this cleanup request lost selection.
-            // Prompt cards and their CONFIRM/HANDOFF holds belong to separate tickets.
+            // 确认卡片有独立的票据。
             val stale = statusOwnership.takeStale()
             var accepted = false
             ifCurrent { accepted = true }
@@ -391,9 +304,9 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
                 statusText = null
                 line = null
                 steps.clear()
-                setStopped(false)
+                stoppedNote = false
                 paused = false
-                removePill(animated = true, preservePrompts = true)
+                removeStatus(animated = true)
             }
         }
     }
@@ -410,8 +323,8 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
                 statusText = null
                 line = null
                 steps.clear()
-                setStopped(false)
-                removePill(animated = false, preservePrompts = true)
+                stoppedNote = false
+                removeStatus(animated = false)
             }
             var cleanupCurrent = false
             ifCurrent { cleanupCurrent = true }
@@ -434,9 +347,9 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
                 statusText = null
                 line = null
                 steps.clear()
-                setStopped(false)
+                stoppedNote = false
                 paused = false
-                removePill(animated = true)
+                removeStatus(animated = true)
             }
         }
     }
@@ -555,15 +468,13 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
     private fun applyCaptureHidden(hide: Boolean): Boolean {
         if (captureVisibility.update(hide)) {
             val v = if (captureHidden) View.INVISIBLE else View.VISIBLE
-            syncWindows()
             confirmCard?.root?.visibility = v
             handoffCard?.root?.visibility = v
             screen?.setHidden(captureHidden)
-            beam.setHidden(captureHidden || passThrough)
             mascotUi.setCaptureHidden(captureHidden)
         }
         return (hide || mascotUi.attachedRoots().isNotEmpty()) &&
-            (pill != null || confirmCard != null || handoffCard != null || screen != null || beam.attached || mascotUi.attachedRoots().isNotEmpty())
+            (confirmCard != null || handoffCard != null || screen != null || mascotUi.attachedRoots().isNotEmpty())
     }
 
     /** Screen off, lock, 停止 elsewhere, service going away: answer everything pending with STOP. */
@@ -580,20 +491,13 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
             if (pendingHandoff === handoff) { handoff?.resolve(HandoffResult.STOP); dismissHandoff() }
             paused = false
             clearPreview()
-            endEditing()
-            if (statusText != null) { setStopped(true); renderPill(); clearStoppedLater() }
+            if (statusText != null) { stoppedNote = true; renderStatus(); clearStoppedLater() }
         }
     }
 
-    /** "已停止" stays briefly; if the core doesn't clear or replace the status, the control (and its KEEP_SCREEN_ON) goes. */
+    /** "已停止" stays briefly; if the core doesn't clear or replace the status, the control goes. */
     private fun clearStoppedLater() {
-        main.postDelayed({ if (stoppedNote) { statusText = null; line = null; steps.clear(); setStopped(false); paused = false; removePill(animated = true) } }, 4_000)
-    }
-
-    /** The 已停止 note: holds the capsule (or the ball) as it is, the card folding back first. */
-    private fun setStopped(on: Boolean) {
-        stoppedNote = on
-        if (on) holdFold(FoldClock.Hold.STOPPED) else releaseFold(FoldClock.Hold.STOPPED)
+        main.postDelayed({ if (stoppedNote) { statusText = null; line = null; steps.clear(); stoppedNote = false; paused = false; removeStatus(animated = true) } }, 4_000)
     }
 
     /** Debug probe: screen centre of the visible button labelled [label], if any. */
@@ -603,7 +507,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
             if (v is android.view.ViewGroup) for (i in 0 until v.childCount) find(v.getChildAt(i))?.let { return it }
             return null
         }
-        val roots = listOfNotNull(confirmCard?.root, handoffCard?.root, pill?.root?.takeIf { it.isShown }, ball?.root?.takeIf { it.isShown },
+        val roots = listOfNotNull(confirmCard?.root, handoffCard?.root,
             screen?.root?.takeIf { it.isShown })
         val center = roots.firstNotNullOfOrNull { find(it) }?.let { v ->
             val loc = IntArray(2)
@@ -613,53 +517,12 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         center ?: mascotUi.findTextCenter(label)
     }
 
-    /** Debug probe: puts the control in [form] (ball, capsule, card) as the person's taps would. */
-    fun debugForm(form: String) {
-        main.post {
-            when (form) {
-                "ball" -> if (!fold.folded) collapseByHand()
-                "capsule" -> if (fold.folded) onBallTapped() else if (fold.expanded) onLineTapped()
-                "card" -> if (fold.folded) { onBallTapped(); main.postDelayed({ onLineTapped() }, 700) } else if (!fold.expanded) onLineTapped()
-            }
-        }
-    }
-
-    /** Debug probe: 暂停 / 继续 / 停止 / the steer field, as the keys do. */
-    fun debugKey(key: String) {
-        main.post {
-            when (key) {
-                "pause" -> togglePause()
-                "stop" -> stopFromPill()
-                "steer" -> startSteer()
-                "done" -> endEditing()
-            }
-        }
-    }
-
-    /** Debug probe: what the control is showing. */
-    fun debugState(): String = onMain(1_000) {
-        "form=${fold.form} ballShown=$ballShown shape=${pill?.shape} paused=$paused stopped=$stoppedNote line=${line?.text} " +
-            "window=${pill?.params?.let { "${it.width}x${it.height}@${it.x},${it.y}" }} spot=$spot ball=${ball?.let { "${it.pos}" }} steps=${steps.before(line, 3)}"
-    } ?: "timeout"
-
     fun onConfigurationChanged() {
         main.post {
-            val dark = isDark()
-            if (darkBuilt != null && darkBuilt != dark) {
-                // Rebuild in the new palette; pending questions keep their latches.
-                pill?.let { removePill(animated = false); if (statusText != null) showPill() }
-            } else {
-                pill?.let { p ->
-                    imeTop = imeWindowTop()
-                    placeCapsule(p)
-                    ball?.let { b -> if (ballResting()) b.move(b.dockPos()) }
-                }
-                beam.relayout()
-                screen?.relayout()
-                mascotUi.relayout()
-                confirmCard?.let { place(it.root, it.params, top = false) }
-                handoffCard?.let { place(it.root, it.params, top = true) }
-            }
+            screen?.relayout()
+            mascotUi.relayout()
+            confirmCard?.let { place(it.root, it.params, top = false) }
+            handoffCard?.let { place(it.root, it.params, top = true) }
         }
     }
 
@@ -669,35 +532,27 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         sharedPrompt?.ticket?.stop()
         pendingConfirm?.resolve(Decision.STOP)
         pendingHandoff?.resolve(HandoffResult.STOP)
-        overlayPrefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
         main.post {
             clearPreview()
             dismissConfirm()
             dismissHandoff()
-            removePill(animated = false)
-            syncAwake()
+            removeStatus(animated = false)
             runCatching { mascotUi.destroy() }
         }
     }
 
-    /**
-     * Subscription follows what shows: the background-screen window, never the mere existence of a
-     * View. (The card has no picture of the background screen: it shows what Hermes thinks and does.)
-     */
     private fun syncPreview() {
-        val p = pill
         val control = PhoneControl.peek()
         // A minimised window shows no picture: no frames are taken for it.
         val toScreen = screen?.let { it.attached && !it.isMinimized } == true && !captureHidden
-        val taskId = if (!destroying && p != null && toScreen) control?.liveTask()?.id else null
-        if (taskId == previewTaskId && toScreen == previewToScreen && (taskId == null || previewPill === p)) return
+        val taskId = if (!destroying && toScreen) control?.liveTask()?.id else null
+        if (taskId == previewTaskId && toScreen == previewToScreen) return
         clearPreview()
-        if (taskId == null || p == null || control == null) return
+        if (taskId == null || control == null) return
         previewTaskId = taskId
-        previewPill = p
         previewToScreen = toScreen
         control.preview.addConsumer(previewOwner, taskId, BackgroundPreview.ConsumerKind.OVERLAY) { frame ->
-            if (destroying || previewTaskId != taskId || previewPill !== p) return@addConsumer
+            if (destroying || previewTaskId != taskId) return@addConsumer
             when (frame["state"]) {
                 "frame" -> (frame["imageBytes"] as? ByteArray)?.let(previewDecoder::offer)
                 else -> {
@@ -718,33 +573,20 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
     private fun clearPreview() {
         PhoneControl.peek()?.preview?.removeConsumer(previewOwner)
         previewDecoder.clear()
-        previewPill = null
         previewTaskId = null
         previewToScreen = false
     }
 
     private var previewToScreen = false
 
-    /**
-     * The live task runs on the background screen: the person's own screen isn't being operated
-     * (no edge glow), and with 实时查看后台屏 on its picture shows in the capsule's place.
-     */
     private fun onBackground(): Boolean {
         val control = PhoneControl.peek() ?: return false
         val id = control.liveTask()?.id ?: return false
         return control.background.previewTarget(id) != null
     }
 
-    /**
-     * The phone's own island shows the task (HyperOS 超级岛, ColorOS 流体云, MagicOS; [LiveActivity])
-     * and 「用系统灵动岛显示」 is on: the capsule and the ball stay away (§14). The edge glow, the
-     * confirm card and the handoff card are still this overlay's.
-     */
-    private fun islandMode(): Boolean = false
-
-    /** The background-screen window instead of the capsule and the ball (§13). Kept through 已停止 once shown. */
     private fun screenMode(): Boolean {
-        if (destroying || pill == null || handoffCard != null) return false
+        if (destroying || MainActivity.chatVisible || statusText == null || handoffCard != null) return false
         if (stoppedNote) return screen != null
         return onBackground() && PhoneControl.peek()?.preview?.enabled == true
     }
@@ -762,7 +604,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
             }
         } else if (!want && w != null) {
             screen = null
-            w.remove(animated = animationsOn())
+            w.remove(animated = !MainActivity.chatVisible && animationsOn())
             return true
         }
         return false
@@ -775,10 +617,9 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
             view = s(R.string.overlay_screen_view), separator = s(R.string.overlay_meta_separator),
             minimize = s(R.string.overlay_screen_minimize), restore = s(R.string.overlay_screen_restore),
         )
-        return OverlayScreen(service, wm, islandColors(), strings, ::safeArea, object : OverlayScreen.Actions {
-            override fun touched() = onPillTouched()
+        return OverlayScreen(service, wm, colors(), strings, ::safeArea, object : OverlayScreen.Actions {
             override fun pause() = togglePause()
-            override fun stop() = stopFromPill()
+            override fun stop() = stopDisplayedTask()
             override fun back() = backToApp()
             override fun minimized(min: Boolean) = syncPreview()
         })
@@ -790,40 +631,16 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         update(root, params)
     }
 
-    // ---- capsule ----------------------------------------------------------------------------------
-
     private fun s(id: Int, vararg args: Any): String = AppStrings.get(service, id, *args)
-
-    private fun unlocks(): PhoneUnlocks = debugUnlocks ?: PhoneRegistry.unlocks()
 
     /** A confirm (or a shared prompt) is up: the line points at it. */
     private fun waiting() = pendingConfirm != null || sharedPrompt != null
 
-    private fun showPill() {
-        if (pill == null) {
-            darkBuilt = isDark()
-            imeTop = imeWindowTop()
-            val p = buildPill()
-            // The beam's window first, so the control's windows come over it.
-            beam.attach(s(R.string.overlay_window_title), isDark(), ThemeAccent.notificationColor(service), captureHidden || passThrough)
-            if (!add(p.root, p.params)) { beam.detach(animated = false); return }
-            pill = p
-            ballShown = false
-            fold.start(now())
-            syncWindows()
-            renderPill(animated = false)
-            enter(p.root)
-            scheduleFold()
-            return
-        }
-        renderPill()
-    }
-
-    /** What the capsule, the card and the ball say now; [animated] cross-fades what changed. */
-    private fun renderPill(animated: Boolean = true) {
-        val p = pill ?: return
+    private fun renderStatus() {
+        if (destroying) return
+        syncWindows()
+        val preview = screen ?: return
         val base = line ?: return
-        val u = unlocks()
         val look = when {
             stoppedNote -> MarkLook.STOPPED
             waiting() -> MarkLook.WAITING
@@ -834,59 +651,27 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
             stoppedNote -> s(R.string.overlay_stopped)
             waiting() -> s(R.string.overlay_waiting)
             paused -> s(R.string.overlay_paused_short)
-            else -> steerNote ?: base.text
+            else -> base.text
         }
         val sep = s(R.string.overlay_meta_separator)
         val control = PhoneControl.peek()
         val live = control?.liveTask()
-        val app = debugApp ?: live?.app
-        // The app is on the second line already: the card's meta only says approvals are off.
-        val meta = if (base.waived) s(R.string.overlay_waived) else null
-        val thought: String? = null
-        // The island's second line: 「微信 · 第 6 步」 and the time since the task started.
+        val app = live?.app
         if (live != null && live.id != timedTask) { timedTask = live.id; taskStartedAt = now() }
         val stepsDone = steps.count
         val sub = listOfNotNull(app, if (stepsDone > 0) s(R.string.overlay_step, stepsDone) else null).joinToString(sep)
             .ifEmpty { s(R.string.overlay_hermes_working) }
         val icon = app?.let(::iconFor)
-        val state = CapsuleState(
+        val state = PreviewStatus(
             line = text,
             look = look,
             paused = paused,
             stopped = stoppedNote,
-            expandable = !stoppedNote && !waiting(),
-            unlocked = u.any,
-            unlockedLine = if (u.any) unlockedLine(u) else null,
-            meta = meta,
-            steps = steps.before(base, StepHistory.CAPACITY),
             sub = sub,
             startedAt = if (stoppedNote) null else taskStartedAt,
             icon = icon,
-            thought = thought,
         )
-        p.render(state, animated && p.root.isShown && !ballShown, now())
-        val switched = syncScreen()
-        screen?.render(state)
-        main.removeCallbacks(shrinkTick)
-        p.shrinkAt?.let { main.postAtTime(shrinkTick, it + 1) }
-        ball?.setLook(
-            look,
-            s(
-                when (look) {
-                    MarkLook.STOPPED -> R.string.overlay_ball_stopped
-                    MarkLook.WAITING -> R.string.overlay_ball_waiting
-                    MarkLook.PAUSED -> R.string.overlay_ball_paused
-                    MarkLook.RUNNING -> R.string.overlay_ball_running
-                },
-            ),
-            badge = u.any && !stoppedNote,
-            stopLabel = if (stoppedNote) null else s(R.string.overlay_stop_description),
-            icon = icon,
-        )
-        // Window visibility is only re-laid when the screen window came or went: mid-morph the
-        // capsule may be up, transparent, while the ball still shows.
-        if (switched) syncWindows() else { syncPreview(); syncBeam() }
-        syncMascotAuto()
+        preview.render(state)
     }
 
     /**
@@ -899,7 +684,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
     private fun syncMascotAuto() {
         if (destroying) return
         val auto = MascotVisibilityPolicy.autoVisible(
-            hasMainControl = pill != null,
+            hasMainControl = !stoppedNote,
             hasStatus = statusText != null,
             backgroundPreview = onBackground(),
             backgroundTask = PhoneControl.peek()?.liveTaskOnBackground() == true,
@@ -909,13 +694,11 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
             lastMascotAuto = auto
             lastMascotPaused = null
             mascotUi.setAutoVisible(auto)
+            if (!auto) mascotUi.setControlHooks(null)
         }
         if (auto && lastMascotPaused != paused) {
             lastMascotPaused = paused
             mascotUi.setControlHooks(mascotHooks)
-        } else if (!auto && lastMascotPaused != null) {
-            lastMascotPaused = null
-            mascotUi.setControlHooks(null)
         }
     }
 
@@ -943,351 +726,17 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
 
     private val iconMiss = HashMap<String, Long>()
 
-    /**
-     * The edge beam: on while the control shows for a live task on the person's own screen (not on
-     * the background screen, not once 已停止, not while the handoff card has the screen, never with
-     * 屏幕边缘光效 off), still and faint while paused, not drawn during a screenshot or an injected
-     * stroke.
-     */
-    private fun syncBeam() {
-        beam.set(on = edgeGlow && pill != null && !stoppedNote && handoffCard == null && !onBackground(), paused = paused)
-        beam.setHidden(captureHidden || passThrough)
-    }
-
-    /** 「已解除限制」 in bold over what is lifted (「系统设置、密码和验证码」), a size smaller. */
-    private fun unlockedLine(u: PhoneUnlocks): CharSequence {
-        val names = listOfNotNull(
-            if (u.systemPages) s(R.string.overlay_unlock_system) else null,
-            if (u.secretFields) s(R.string.overlay_unlock_secrets) else null,
-            if (u.ownApp) s(R.string.overlay_unlock_own_app) else null,
-        ).joinToString(s(R.string.overlay_list_separator))
-        val title = s(R.string.overlay_unlocked)
-        return SpannableStringBuilder(title).apply {
-            setSpan(StyleSpan(Typeface.BOLD), 0, title.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            append('\n')
-            val at = length
-            append(names)
-            setSpan(RelativeSizeSpan(12f / 13f), at, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        }
-    }
-
-    /** Takes the control away; [animated]: it fades first (a task that ended, not a rebuild). */
-    private fun removePill(animated: Boolean, preservePrompts: Boolean = false) {
+    private fun removeStatus(animated: Boolean) {
         clearPreview()
         screen?.let { screen = null; it.remove(animated && animationsOn()) }
         timedTask = null
         taskStartedAt = null
-        val p = pill ?: return
-        endEditing()
-        main.removeCallbacks(foldTick)
-        main.removeCallbacks(shrinkTick)
-        lift?.cancel()
-        lift = null
-        beam.detach(animated && animationsOn())
-        fold.reset()
-        if (preservePrompts) {
-            if (waiting()) fold.hold(FoldClock.Hold.CONFIRM, now())
-            if (handoffCard != null) fold.hold(FoldClock.Hold.HANDOFF, now())
-        }
-        val b = ball
-        pill = null
         syncAwake()
         syncMascotAuto()
-        // A capsule taken away under the finger: endDrag finds no capsule, so the drag ends here.
-        dragFrom = null
-        dragAt = null
-        ball = null
-        ballShown = false
-        unfolding = false
-        steerNote = null
-        p.cancelMorph()
-        val roots = listOfNotNull(p.root.takeIf { it.isShown }, b?.root?.takeIf { it.isShown })
-        if (!animated || !animationsOn() || roots.isEmpty()) {
-            remove(p.root)
-            b?.detach()
-            return
-        }
-        b?.cancelGlide()
-        var left = roots.size
-        for (r in roots) {
-            r.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setDuration(180).setInterpolator(OverlayMotion.emphasized).withEndAction {
-                if (--left == 0) { remove(p.root); b?.detach() }
-            }.start()
-        }
     }
 
-    private fun buildPill(): OverlayCapsule {
-        val c = islandColors()
-        val strings = OverlayCapsule.Strings(
-            fold = s(R.string.overlay_fold), expand = s(R.string.overlay_expand), collapse = s(R.string.overlay_collapse),
-            pause = s(R.string.overlay_pause_description), resume = s(R.string.overlay_resume_description),
-            stop = s(R.string.overlay_stop_description), back = s(R.string.overlay_back_description), stopRow = s(R.string.overlay_stop_row),
-            steerHint = s(R.string.overlay_steer_hint), send = s(R.string.overlay_send),
-            unlocksDescription = s(R.string.overlay_unlocked_description), review = s(R.string.overlay_unlocks_review),
-            foldRow = s(R.string.overlay_fold_row), holdHint = s(R.string.overlay_hold_hint), separator = s(R.string.overlay_meta_separator),
-            moveLeft = s(R.string.overlay_move_left), moveCentre = s(R.string.overlay_move_centre), moveRight = s(R.string.overlay_move_right),
-            thought = s(R.string.overlay_thought),
-        )
-        lateinit var capsule: OverlayCapsule
-        val actions = object : OverlayCapsule.Actions {
-            override fun touched() = onPillTouched()
-            override fun dragStart() = startDrag()
-            override fun dragMove(dx: Float, dy: Float) = dragTo(dx, dy)
-            override fun dragEnd(velocityX: Float) = endDrag(velocityX)
-            override fun place(anchor: CapsuleAnchor) = moveTo(anchor)
-            override fun mark() = collapseByHand()
-            override fun line() = onLineTapped()
-            override fun pause() = togglePause()
-            override fun stop() = stopFromPill()
-            override fun back() = backToApp()
-            override fun unlocks() = openUnlocks()
-            override fun steer() = startSteer()
-            override fun send() = sendInterjection()
-            override fun inputDone() = endEditing()
-        }
-        // A new size (a longer line, the card) keeps the capsule on its anchor, or under the finger.
-        capsule = OverlayCapsule(service, c, strings, actions) { capsule.params.x = capsuleX(capsule); update(capsule.root, capsule.params) }
-        capsule.root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(view: View) = Unit
-            override fun onViewDetachedFromWindow(view: View) {
-                if (previewPill === capsule) clearPreview()
-            }
-        })
-        // Hung from the top under an island at the top (the card grows down out of it), from the
-        // bottom lower down (it grows up); either way the header stays put ([syncDirection]).
-        // Placed from the left (capsuleX), and free to go past a side while it is dragged there.
-        capsule.params = params(top = false, keepScreenOn = true).apply {
-            gravity = Gravity.BOTTOM or Gravity.LEFT
-            flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        }
-        capsule.anchor = spot.anchor
-        placeCapsule(capsule)
-        return capsule
-    }
-
-    /** Where the person put it (by default an island at the top centre), clear of the bars, a keyboard and the confirm card ([CapsulePlacement]); sizes for this screen. */
-    private fun placeCapsule(p: OverlayCapsule) {
-        val a = safeArea()
-        lift?.cancel()
-        lift = null
-        syncDirection(p, a)
-        p.params.y = capsuleY(p, a)
-        p.place(CapsulePlacement.roomW(a), a.screenH)
-        p.params.x = capsuleX(p)
-        update(p.root, p.params)
-    }
-
-    /** The capsule's centre y with nothing in the way: where a ball the person never moved rests too. */
-    private fun capsuleCentre(a: SafeArea = safeArea(), obstacle: Int? = null, cardH: Int = 0) =
-        CapsulePlacement.centreY(a, dp(CapsuleMetrics.HEIGHT_DP), dp(CapsulePlacement.GAP_DP), obstacle, spot.fraction, cardH)
-
-    /**
-     * The capsule's window offset clear of what is in the way. Opening down, it stays put and the
-     * card gets the room below it (over the keyboard while 插话 is typed); opening up, it goes low
-     * enough for the open card, which gets the room above it.
-     */
-    private fun capsuleY(p: OverlayCapsule, a: SafeArea): Int {
-        val headerH = dp(CapsuleMetrics.HEIGHT_DP)
-        if (p.down) {
-            val obstacle = obstacleTop()
-            val cardH = if (fold.expanded) p.naturalCardHeight() else 0
-            val centre = CapsulePlacement.liftForCard(a, capsuleCentre(a, obstacle), headerH, dp(CapsulePlacement.GAP_DP), obstacle, cardH)
-            p.maxCardHeight = CapsulePlacement.cardRoomBelow(a, centre, headerH, dp(CapsulePlacement.GAP_DP), obstacleTop())
-            return CapsulePlacement.windowTopY(centre, headerH, p.padTop)
-        }
-        val centre = capsuleCentre(a, obstacleTop(), if (fold.expanded) p.naturalCardHeight() else 0)
-        p.maxCardHeight = CapsulePlacement.cardRoom(a, centre, headerH, dp(CapsulePlacement.GAP_DP))
-        return CapsulePlacement.windowY(a.screenH, centre, headerH, p.padBottom)
-    }
-
-    /**
-     * Which way the card opens: down from an island in the upper half, up from a capsule lower
-     * down, the window hanging from that end so the header stays put as it grows. Changed only on a
-     * capsule at rest, keeping its place on screen; the caller moves it on from there.
-     */
-    private fun syncDirection(p: OverlayCapsule, a: SafeArea = safeArea()) {
-        if (p.morphing || p.shape != OverlayCapsule.Shape.CAPSULE) return
-        val down = CapsulePlacement.opensDown(a, capsuleCentre(a))
-        val vertical = if (down) Gravity.TOP else Gravity.BOTTOM
-        val now = p.params.gravity and Gravity.VERTICAL_GRAVITY_MASK
-        if (p.down == down && now == vertical) return
-        val h = p.params.height.coerceAtLeast(0)
-        val top = if (now == Gravity.TOP) p.params.y else a.screenH - p.params.y - h
-        p.setDown(down)
-        p.params.gravity = vertical or Gravity.LEFT
-        p.params.y = if (down) top else a.screenH - top - h
-        update(p.root, p.params)
-    }
-
-    /** The capsule window's x: its steady capsule on the anchor, or where the finger has it. */
-    private fun capsuleX(p: OverlayCapsule): Int {
-        val left = dragAt?.x ?: CapsulePlacement.capsuleLeft(p.anchor, safeArea(), p.capsuleWidth, dp(CapsulePlacement.EDGE_DP))
-        return CapsulePlacement.windowX(left, p.padX, p.steadyLeft())
-    }
-
-    // ---- dragging the capsule -------------------------------------------------------------------
-
-    /** The header is being dragged: the card goes back to the capsule first, nothing folds meanwhile. */
-    private fun startDrag() {
-        val p = pill ?: return
-        lift?.cancel()
-        lift = null
-        main.removeCallbacks(foldTick)
-        if (fold.expanded) {
-            endEditing()
-            // Let go before the card is back in: the way it opens is settled once it is.
-            if (fold.collapse(now())) p.collapse(animationsOn()) { if (dragAt == null && pill === p) { syncDirection(p); avoidObstacles() } }
-        }
-        val a = safeArea()
-        val headerH = dp(CapsuleMetrics.HEIGHT_DP)
-        val centreY = if (p.down) p.params.y + p.padTop + headerH / 2 else a.screenH - p.params.y - p.padBottom - headerH / 2
-        val from = WindowPos(p.params.x + p.padX + p.steadyLeft(), centreY)
-        dragFrom = from
-        dragAt = from
-    }
-
-    /** Follows the finger: anywhere across (past a side too), up and down within the bars. */
-    private fun dragTo(dx: Float, dy: Float) {
-        val p = pill ?: return
-        val from = dragFrom ?: return
-        val a = safeArea()
-        val headerH = dp(CapsuleMetrics.HEIGHT_DP)
-        val at = WindowPos(from.x + dx.roundToInt(), CapsulePlacement.clampCentre(a, from.y + dy.roundToInt(), headerH, dp(CapsulePlacement.GAP_DP)))
-        dragAt = at
-        p.params.x = capsuleX(p)
-        p.params.y = if (p.down) CapsulePlacement.windowTopY(at.y, headerH, p.padTop) else CapsulePlacement.windowY(a.screenH, at.y, headerH, p.padBottom)
-        update(p.root, p.params)
-    }
-
-    /**
-     * Let go: past a side (or thrown out of it) the capsule folds into the ball there, at that
-     * height; otherwise it keeps the height and glides to the nearest anchor. Either is kept.
-     */
-    private fun endDrag(velocityX: Float) {
-        val p = pill ?: return
-        val at = dragAt ?: return
-        dragAt = null
-        dragFrom = null
-        val a = safeArea()
-        val headerH = dp(CapsuleMetrics.HEIGHT_DP)
-        val side = CapsulePlacement.foldSide(at.x, p.capsuleWidth, a.screenW, dp(CapsulePlacement.FOLD_OUT_DP), velocityX)
-        val anchor = when (side) {
-            Side.LEFT -> CapsuleAnchor.LEFT
-            Side.RIGHT -> CapsuleAnchor.RIGHT
-            null -> CapsulePlacement.anchorFor(at.x, p.capsuleWidth, a, dp(CapsulePlacement.EDGE_DP), velocityX)
-        }
-        spot = CapsuleSpot(anchor, CapsulePlacement.fractionFor(a, at.y, headerH, dp(CapsulePlacement.GAP_DP)))
-        OverlayPrefs.saveSpot(overlayPrefs, spot)
-        fold.touch(now())
-        if (side != null && !stoppedNote) {
-            val b = ensureBall()
-            if (b != null && fold.foldByHand(now())) {
-                // The capsule folds where it was let go and moves to its new anchor once it is hidden.
-                b.dropAt(side, at.y)
-                foldPill(animationsOn())
-                scheduleFold()
-                return
-            }
-        }
-        p.anchor = anchor
-        // Let go in the other half: the card opens the other way from now on.
-        syncDirection(p, a)
-        avoidObstacles()
-        scheduleFold()
-    }
-
-    /** The screen reader's 移到左侧 / 中间 / 右侧: the same anchors, at the same height. */
-    private fun moveTo(anchor: CapsuleAnchor) {
-        val p = pill ?: return
-        spot = spot.copy(anchor = anchor)
-        OverlayPrefs.saveSpot(overlayPrefs, spot)
-        p.anchor = anchor
-        avoidObstacles()
-    }
-
-    /** The higher of a keyboard's top and the confirm card's, on screen; null when neither shows. */
-    private fun obstacleTop(): Int? = listOfNotNull(imeTop, confirmTop()).minOrNull()
-
-    private fun confirmTop(): Int? {
-        val card = confirmCard ?: return null
-        val h = card.root.height.takeIf { it > 0 } ?: return null
-        return CapsulePlacement.windowTop(safeArea().screenH, card.params.y, h)
-    }
-
-    /** The top of the keyboard window on screen, if one shows. */
-    private fun imeWindowTop(): Int? = runCatching {
-        service.windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.let { w ->
-            w.getBoundsInScreen(imeRect)
-            imeRect.top.takeIf { !imeRect.isEmpty }
-        }
-    }.getOrNull()
-
-    /** The service's windows changed: a keyboard may have come or gone. */
-    fun onWindowsChanged() {
-        if (pill == null) return
-        val top = imeWindowTop()
-        if (top == imeTop) return
-        imeTop = top
-        avoidObstacles()
-    }
-
-    /**
-     * The capsule glides to where it rests now: over a keyboard or the confirm card or back, down
-     * for the open card's room or back up, to its anchor after a drag; a resting ball keeps clear
-     * of the confirm card too. Not while the finger has the capsule.
-     */
-    private fun avoidObstacles() {
-        val p = pill ?: return
-        if (dragAt != null) return
-        val toY = capsuleY(p, safeArea())
-        val toX = capsuleX(p)
-        lift?.cancel()
-        lift = null
-        if (toX != p.params.x || toY != p.params.y) {
-            if (!animationsOn() || !p.root.isShown) {
-                p.params.x = toX
-                p.params.y = toY
-                update(p.root, p.params)
-            } else {
-                val fromX = p.params.x
-                val fromY = p.params.y
-                lift = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = OverlayMotion.RESIZE_MS
-                    interpolator = OverlayMotion.glide
-                    addUpdateListener { a ->
-                        val f = a.animatedValue as Float
-                        p.params.x = (fromX + (toX - fromX) * f).roundToInt()
-                        p.params.y = (fromY + (toY - fromY) * f).roundToInt()
-                        update(p.root, p.params)
-                    }
-                    start()
-                }
-            }
-        }
-        ball?.let { b -> if (ballResting() && !b.touching) b.glideTo(b.dockPos(), animationsOn()) }
-    }
-
-    /**
-     * The ball is the form on screen and not on its way back into the capsule: an unfold's glide
-     * ends in the window swap, so nothing may move it (moving cancels the glide, and the swap with it).
-     */
-    private fun ballResting() = ballShown && !unfolding
-
-    /** The 「已解除限制」 row: 设置 › 手机操控 › 解除限制, through the app's own page link. */
-    private fun openUnlocks() {
-        val intent = Intent(service, io.github.djasdh.hermes_go.MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        try { service.startActivity(intent) } catch (e: Exception) { Log.w(TAG, "unlocks page: ${e.javaClass.simpleName}") }
-    }
-
-    /**
-     * 回到 Hermes Go: A task on the person's own screen is paused first —
-     * Hermes would otherwise go on tapping in whatever app is in front, now Hermes Go itself; one on the
-     * background screen goes on.
-     */
     private fun backToApp() {
         if (!stoppedNote && !paused && !onBackground()) togglePause()
-        endEditing()
         val control = PhoneControl.peek()
         if (control == null || !control.reopen()) {
             val intent = service.packageManager.getLaunchIntentForPackage(service.packageName)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -1304,98 +753,29 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
             return
         }
         paused = next
-        renderPill()
+        renderStatus()
         announce(s(if (paused) R.string.overlay_paused_short else R.string.overlay_resume_description))
     }
 
     /** Stop only the displayed task; its native owner chain cancels its own prompt tickets. */
-    private fun stopFromPill() {
+    private fun stopDisplayedTask() {
         if (stoppedNote) return
         val controls = statusOwnership.controls ?: return
         // l10n:keep agent stop reason
-        if (!controls.stop("你在悬浮条上点了停止")) {
+        if (!controls.stop("你停止了手机操控")) {
             announce(s(R.string.overlay_control_rejected))
             return
         }
         paused = false
-        endEditing()
-        setStopped(true)
-        renderPill()
+        stoppedNote = true
+        renderStatus()
         clearStoppedLater()
         announce(s(R.string.overlay_stopped))
     }
 
     private fun announce(text: String) {
-        val v = screen?.root ?: if (ballShown) ball?.root else pill?.root
+        val v = screen?.root ?: mascotUi.attachedRoots().firstOrNull { it.isShown }
         if (a11y.isEnabled) v?.announceForAccessibility(text)
-    }
-
-    /** The line: the capsule opens into the card, the card closes. */
-    private fun onLineTapped() {
-        val p = pill ?: return
-        if (stoppedNote || ballShown) return
-        if (fold.expanded) {
-            endEditing()
-            if (fold.collapse(now())) p.collapse(animationsOn()) { avoidObstacles() }
-        } else if (fold.expand(now())) {
-            applyIdle(animated = true)
-            renderPill(animated = false)
-            // A capsule dragged up high moves down while the card is open, so the card fits above it.
-            avoidObstacles()
-            p.expand(animationsOn())
-        }
-        scheduleFold()
-    }
-
-    /** The steer field in the card: the window takes the keyboard until the text goes or is sent. */
-    private fun startSteer() {
-        val p = pill ?: return
-        if (stoppedNote || !fold.expanded || editing || !statusOwnership.beginEditing()) return
-        capsuleEditing = true
-        holdFold(FoldClock.Hold.EDITING)
-        p.params.flags = p.params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-        update(p.root, p.params)
-        p.startEditing()
-        p.input.post { if (capsuleEditing) ime.showSoftInput(p.input, InputMethodManager.SHOW_IMPLICIT) }
-    }
-
-    private fun endEditing() {
-        statusOwnership.endEditing()
-        val p = pill
-        p?.input?.setText("")
-        p?.input?.error = null
-        if (p != null && (capsuleEditing || p.editing)) {
-            ime.hideSoftInputFromWindow(p.input.windowToken, 0)
-            p.stopEditing()
-            if (p.params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE == 0) {
-                p.params.flags = p.params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                update(p.root, p.params)
-            }
-        }
-        capsuleEditing = false
-        releaseFold(FoldClock.Hold.EDITING)
-    }
-
-    private fun sendInterjection() {
-        val p = pill ?: return
-        val text = p.input.text?.toString()?.trim().orEmpty()
-        if (text.isEmpty()) return
-        val controls = statusOwnership.editingControls
-        if (controls == null || !controls.interject(text)) {
-            val failure = s(R.string.overlay_steer_rejected)
-            p.input.error = failure
-            announce(failure)
-            return
-        }
-        p.input.error = null
-        endEditing()
-        val note = s(R.string.overlay_steer_sent, text)
-        steerNote = note
-        // Back to the capsule: the note shows where the line is.
-        if (fold.collapse(now())) p.collapse(animationsOn()) { avoidObstacles() }
-        renderPill()
-        scheduleFold()
-        main.postDelayed({ if (pill === p && steerNote == note) { steerNote = null; renderPill() } }, 2_500)
     }
 
     // ---- confirm --------------------------------------------------------------------------------
@@ -1404,11 +784,6 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
     override fun showPrompt(presentation: PromptPresentation): (() -> Unit)? {
         val p = presentation
         if (Looper.myLooper() != Looper.getMainLooper() || !p.live || confirmCard != null || handoffCard != null) return null
-        val root = FrameLayout(service).apply {
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            addView(PhonePromptUi.card(service, p), FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
-        }
         // 授权/反问优先展示在吉祥物卡片内：两条确认路径共用同一输入守卫、计时与回执票据；
         // 有「在主屏接手」动作的交接保留原卡片（特殊按钮流程），吉祥物不可用/忙时也回退原卡片。
         val content = p.ticket.content
@@ -1443,19 +818,22 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
                     return null
                 }
                 sharedPrompt = p
-                holdFold(FoldClock.Hold.CONFIRM)
-                renderPill()
+                renderStatus()
                 return {
                     val wasCurrent = sharedPrompt === p
                     if (wasCurrent) sharedPrompt = null
                     mascotUi.dismissPrompt(key, "settled")
                     if (wasCurrent) {
-                        releaseFold(FoldClock.Hold.CONFIRM)
-                        renderPill()
+                        renderStatus()
                     }
                     p.retire()
                 }
             }
+        }
+        val root = FrameLayout(service).apply {
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            addView(PhonePromptUi.card(service, p), FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         }
         showWindow(root)
         val layout = params(top = false, keepScreenOn = true)
@@ -1464,9 +842,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         if (!p.markShown()) { remove(root); return null }
         sharedPrompt = p
         confirmCard = Card(root, layout, null)
-        root.addOnLayoutChangeListener(obstacleWatch)
-        holdFold(FoldClock.Hold.CONFIRM)
-        renderPill()
+        renderStatus()
         return {
             if (sharedPrompt === p) {
                 sharedPrompt = null
@@ -1481,7 +857,6 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         pendingConfirm?.resolve(Decision.DENY)
         dismissConfirm()
         val c = colors()
-        darkBuilt = isDark()
         val deadline = SystemClock.uptimeMillis() + request.timeoutMs
         val root = FrameLayout(service).apply { setPadding(dp(6), dp(8), dp(6), dp(6)); clipToPadding = false }
         val card = LinearLayout(service).apply {
@@ -1569,25 +944,20 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         if (!add(root, params)) return false
         if (pending.value != null) { remove(root); return false }
         confirmCard = Card(root, params, tick)
-        root.addOnLayoutChangeListener(obstacleWatch)
         pendingConfirm = pending
         tick.run()
         enter(root)
-        holdFold(FoldClock.Hold.CONFIRM)
-        renderPill()
+        renderStatus()
         return true
     }
 
     private fun dismissConfirm() {
         val card = confirmCard ?: return
         card.tick?.let(main::removeCallbacks)
-        card.root.removeOnLayoutChangeListener(obstacleWatch)
         remove(card.root)
         confirmCard = null
         pendingConfirm = null
-        releaseFold(FoldClock.Hold.CONFIRM)
-        renderPill()
-        avoidObstacles()
+        renderStatus()
     }
 
     // ---- handoff --------------------------------------------------------------------------------
@@ -1597,7 +967,6 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         pendingHandoff?.resolve(HandoffResult.STOP)
         dismissHandoff()
         val c = colors()
-        darkBuilt = isDark()
         val deadline = SystemClock.uptimeMillis() + timeoutMs
         val root = FrameLayout(service).apply { setPadding(dp(6), dp(4), dp(6), dp(8)); clipToPadding = false }
         val card = LinearLayout(service).apply {
@@ -1656,8 +1025,6 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         if (pending.value != null) { remove(root); return false }
         handoffCard = Card(root, params, tick)
         pendingHandoff = pending
-        // The card says it all: capsule and ball step aside, and the capsule comes back after.
-        holdFold(FoldClock.Hold.HANDOFF)
         syncWindows()
         tick.run()
         enter(root)
@@ -1704,7 +1071,6 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         handoffCard = null
         pendingHandoff = null
         syncWindows()
-        releaseFold(FoldClock.Hold.HANDOFF)
     }
 
     // ---- guarded buttons ------------------------------------------------------------------------
@@ -1759,276 +1125,17 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         }
     }
 
-    // ---- forms -----------------------------------------------------------------------------------
-    //
-    // Folding: the surface narrows to the circle at its end on the ball's side, the row fading
-    // first; the ball takes its place and glides to its dock. Unfolding: the ball glides back to
-    // that end and the capsule grows out of it. Capsule ↔ card: the same surface grows up and
-    // out from the header, the body fading in behind (OverlayCapsule). One window shows at a time, except a few
-    // frames of overlap at the swap (both are the same circle there), so neither ever blinks.
-
     private fun now() = SystemClock.uptimeMillis()
 
-    private fun scheduleFold() {
-        syncPreview()
-        main.removeCallbacks(foldTick)
-        // Nothing folds or fades under a dragging finger; the drag's end counts again.
-        if (debugFreeze || dragAt != null) return
-        val at = fold.nextAt ?: return
-        main.postAtTime(foldTick, at)
-    }
-
-    private fun onFoldTick() {
-        if (debugFreeze || dragAt != null) return
-        when (fold.tick(now())) {
-            FoldClock.Tick.FOLD -> foldPill(animationsOn())
-            FoldClock.Tick.COLLAPSE -> pill?.collapse(animationsOn()) { avoidObstacles() }
-            FoldClock.Tick.DIM -> applyIdle(animated = true)
-            FoldClock.Tick.NONE -> Unit
-        }
-        scheduleFold()
-    }
-
-    private fun onPillTouched() {
-        // A touch on a capsule that is still shrinking into the ball opens it again.
-        if (fold.folded && !ballShown) {
-            fold.unfold(now())
-            pill?.cancelMorph()
-        } else if (fold.touch(now())) applyIdle(animated = true)
-        scheduleFold()
-    }
-
-    private fun onBallTouched() {
-        // A finger stops an unfold's glide: the capsule it had brought up (transparent) goes again.
-        unfolding = false
-        syncWindows()
-        fold.touch(now())
-        applyIdle(animated = true)
-        scheduleFold()
-    }
-
-    private fun onBallTapped() {
-        if (fold.unfold(now())) unfoldPill(animationsOn())
-        applyIdle(animated = true)
-        scheduleFold()
-    }
-
-    /** The mark (or the card's 收成小球): folded until the ball is tapped, for the rest of this task. */
-    private fun collapseByHand() {
-        endEditing()
-        if (fold.foldByHand(now())) foldPill(animationsOn())
-        scheduleFold()
-    }
-
-    private fun holdFold(hold: FoldClock.Hold) {
-        // A handoff hides both anyway: change form without a show.
-        if (fold.hold(hold, now())) syncForm(animationsOn() && hold != FoldClock.Hold.HANDOFF)
-        applyIdle(animated = true)
-        scheduleFold()
-    }
-
-    private fun releaseFold(hold: FoldClock.Hold) {
-        fold.release(hold, now())
-        scheduleFold()
-    }
-
-    /** Brings what is on screen to the form [fold] says. */
-    private fun syncForm(animated: Boolean) {
-        val p = pill ?: return
-        when (fold.form) {
-            FoldClock.Form.BALL -> if (!ballShown) foldPill(animated)
-            FoldClock.Form.CAPSULE -> when {
-                ballShown -> unfoldPill(animated)
-                p.shape == OverlayCapsule.Shape.CARD -> { endEditing(); p.collapse(animated) { avoidObstacles() } }
-            }
-            FoldClock.Form.CARD -> if (!ballShown && p.shape != OverlayCapsule.Shape.CARD) { avoidObstacles(); p.expand(animated) }
-        }
-    }
-
-    private fun onPrefsChanged() {
-        val p = OverlayPrefs.from(overlayPrefs)
-        idleOpacity = p.idleOpacity
-        if (p.systemIsland != systemIsland) {
-            systemIsland = p.systemIsland
-            if (pill != null) syncWindows()
-        }
-        fold.setAutoFold(p.autoFold, now())
-        // 屏幕边缘光效 turned off fades the glow out at once; turned on, it fades in for a live task.
-        if (p.edgeGlow != edgeGlow) {
-            edgeGlow = p.edgeGlow
-            syncBeam()
-        }
-        // A new 不透明度 shows at once on a faded ball or capsule.
-        applyIdle(animated = false)
-        scheduleFold()
-    }
-
-    /**
-     * The ball or the capsule fades, all of it alike, to the idle opacity, or comes back to full:
-     * slowly going idle, quickly on a touch. The card never fades. The form not on screen is kept
-     * at full, ready for the next fold or unfold.
-     */
-    private fun applyIdle(animated: Boolean) {
-        val target = if (fold.dimmed) idleOpacity else 1f
-        val durationMs = if (target < 1f) DIM_FADE_MS else UNDIM_FADE_MS
-        ball?.setIdle(if (fold.folded) target else 1f, animated, durationMs)
-        pill?.setIdle(if (fold.folded) 1f else target, animated, durationMs)
-        // An idle ball also slides half out over its side; a touch, a confirm or a handoff brings it back whole.
-        ball?.let { b ->
-            val tuck = fold.folded && fold.dimmed
-            if (b.tucked == tuck) return@let
-            b.tucked = tuck
-            // Never tucked away from under a finger; brought back out the moment one lands.
-            if (ballResting() && !(tuck && b.touching)) b.glideTo(b.dockPos(), animated, if (tuck) DIM_FADE_MS else UNTUCK_MS)
-        }
-    }
-
-    /** The ball's window for this control, added (hidden) on first use; null when the system refused it. */
-    private fun ensureBall(): OverlayBall? {
-        ball?.let { return it }
-        val b = OverlayBall(
-            service, wm, ::safeArea, islandColors(), ::onBallTapped, ::stopFromPill, ::onBallTouched,
-            capsuleCentre = { capsuleCentre() },
-            bottomLimit = { obstacleTop()?.minus(dp(CapsulePlacement.GAP_DP)) },
-            islandAtTop = { pill?.down == true },
-            topCentreY = {
-                if (pill?.down == true) capsuleCentre()
-                else CapsulePlacement.centreY(safeArea(), dp(CapsuleMetrics.HEIGHT_DP), dp(CapsulePlacement.GAP_DP), fraction = CapsulePlacement.TOP)
-            },
-        )
-        if (!b.attach(s(R.string.overlay_window_title), passThrough, b.dockPos())) return null
-        ball = b
-        renderPill(animated = false)
-        return b
-    }
-
-    /** The ball window over the surface's circle at ([circle]) in the capsule window. */
-    private fun ballOver(p: OverlayCapsule, b: OverlayBall, circle: Pair<Int, Int>): WindowPos {
-        val a = safeArea()
-        return BallGeometry.ballOver(
-            windowX = p.params.x,
-            windowY = if (p.down) p.params.y else CapsulePlacement.windowTop(a.screenH, p.params.y, p.params.height),
-            padX = p.padX, padTop = p.padTop, circleLeft = circle.first, circleTop = circle.second, pad = b.pad,
-        )
-    }
-
-    private fun foldPill(animated: Boolean) {
-        val p = pill ?: return
-        if (ballShown) return
-        endEditing()
-        val b = ensureBall()
-        if (b == null) {
-            // No second window: the capsule stays as it was.
-            fold.unfold(now())
-            scheduleFold()
-            return
-        }
-        // Folding is a change worth seeing: at full from here, fading again later.
-        applyIdle(animated = false)
-        val shown = animated && p.root.isShown && p.surface.width > 0
-        if (!shown) {
-            p.cancelMorph()
-            p.settle(OverlayCapsule.Shape.CAPSULE)
-            b.move(b.dockPos())
-            b.fadeMark(1f, animated = false)
-            ballShown = true
-            syncWindows()
-            parkCapsule(p)
-            renderPill(animated = false)
-            return
-        }
-        val side = b.foldSide
-        b.move(ballOver(p, b, p.endCircle(side)))
-        p.foldTo(side, animated = true) {
-            ballShown = true
-            b.fadeMark(0f, animated = false)
-            showWindow(b.root)
-            b.fadeMark(1f, animated = true)
-            // The capsule goes (and gets its plain layout back) once the ball is surely drawn over it.
-            b.root.postDelayed({ if (pill === p && ballShown) { syncWindows(); p.settle(OverlayCapsule.Shape.CAPSULE); parkCapsule(p) } }, SWAP_MS)
-            renderPill(animated = false)
-            b.glideTo(b.dockPos(), animated = true)
-        }
-    }
-
-    /** The hidden capsule goes to where it rests (its anchor may have changed with a drag off a side), for the next unfold. */
-    private fun parkCapsule(p: OverlayCapsule) {
-        lift?.cancel()
-        lift = null
-        p.anchor = spot.anchor
-        syncDirection(p)
-        p.params.x = capsuleX(p)
-        p.params.y = capsuleY(p, safeArea())
-        update(p.root, p.params)
-    }
-
-    private fun unfoldPill(animated: Boolean) {
-        val p = pill ?: return
-        val b = ball
-        if (b == null || !ballShown) {
-            ballShown = false
-            syncWindows()
-            renderPill()
-            return
-        }
-        if (!animated || captureHidden || !b.root.isShown) {
-            p.settle(OverlayCapsule.Shape.CAPSULE)
-            b.move(b.dockPos())
-            ballShown = false
-            syncWindows()
-            renderPill(animated = false)
-            return
-        }
-        // Only the ball shows from here (a fold may have just ended with both up).
-        syncWindows()
-        val side = b.foldSide
-        // The capsule window comes up now, transparent, as the circle the ball is heading for:
-        // drawn before the swap, so the morph starts on its first frame instead of popping in late.
-        renderPill(animated = false)
-        p.prepareUnfold(side)
-        p.root.alpha = 0f
-        p.root.visibility = if (screen != null) View.GONE else if (captureHidden) View.INVISIBLE else View.VISIBLE
-        // The ball goes back to the capsule's end first, its mark fading.
-        b.fadeMark(0f, animated = true, durationMs = UNFOLD_GLIDE_MS)
-        unfolding = true
-        b.glideTo(ballOver(p, b, p.capsuleEndCircle(side)), animated = true, durationMs = UNFOLD_GLIDE_MS) {
-            unfolding = false
-            if (pill !== p || !ballShown) return@glideTo
-            ballShown = false
-            showWindow(p.root)
-            p.unfoldFrom(side, animated = true) {}
-            // The ball goes once the capsule is surely drawn over it, back to its dock for next time.
-            b.root.postDelayed({
-                if (pill === p && !ballShown) { syncWindows(); b.move(b.dockPos()); b.fadeMark(1f, animated = false) }
-            }, SWAP_MS)
-        }
-    }
-
-    /**
-     * Capsule and ball visibility from the state: the handoff card, the background-screen window
-     * and the phone's own island hide both, a screenshot makes them invisible for its moment,
-     * otherwise the one [ballShown] says. GONE windows take no touches, so the hidden one is never
-     * in the way.
-     */
     private fun syncWindows() {
         syncScreen()
         syncPreview()
-        syncBeam()
-        val p = pill ?: return
-        val away = handoffCard != null || screen != null || islandMode()
-        val shown = if (captureHidden) View.INVISIBLE else View.VISIBLE
-        p.root.visibility = if (away || ballShown) View.GONE else shown
-        ball?.root?.visibility = if (away || !ballShown) View.GONE else shown
         syncAwake()
+        syncMascotAuto()
     }
 
-    /**
-     * While the phone's own island stands in for the capsule and the ball (GONE windows keep
-     * nothing awake), a 1 px window that takes no touches keeps the screen on: the screen going
-     * off stops the task (PhoneA11yService).
-     */
     private fun syncAwake() {
-        val want = !destroying && pill != null && islandMode()
+        val want = !destroying && !MainActivity.chatVisible && statusText != null && !stoppedNote && !onBackground()
         if (want == (awake != null)) return
         if (!want) {
             awake?.let { remove(it) }
@@ -2052,12 +1159,10 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
 
     private fun showWindow(root: View) {
         root.alpha = 1f
-        // While the background screen or the phone's own island shows, the capsule and the ball stay away.
-        val away = (screen != null || islandMode()) && (root === pill?.root || root === ball?.root)
-        root.visibility = if (away) View.GONE else if (captureHidden) View.INVISIBLE else View.VISIBLE
+        root.visibility = if (captureHidden) View.INVISIBLE else View.VISIBLE
     }
 
-    /** The screen and its bars and cutout, in px (the ball's dock is kept clear of them). */
+    /** The screen and its bars and cutout, in px. */
     private fun safeArea(): SafeArea {
         if (Build.VERSION.SDK_INT >= 30) {
             val m = wm.currentWindowMetrics
@@ -2146,25 +1251,18 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
             update(root, params)
             any = true
         }
-        // The beam never takes a touch; while a stroke is injected it is not drawn at all.
-        if (beam.attached) {
-            beam.setHidden(captureHidden || on)
-            any = true
-        }
         // 吉祥物全部窗口同样在注入手势期间不可触摸（含授权/反问卡片与输入框）。
         mascotUi.setPassThrough(on)
-        return any
+        return any || mascotUi.attachedRoots().isNotEmpty()
     }
 
-    /** The windows whose touchability follows pass-through (the beam is never touchable). */
+    /** The windows whose touchability follows pass-through. */
     private fun windows(): List<Pair<View, WindowManager.LayoutParams>> = listOfNotNull(
-        pill?.let { it.root to it.params }, ball?.let { it.root to it.params },
         confirmCard?.let { it.root to it.params }, handoffCard?.let { it.root to it.params },
         screen?.let { it.root to it.params },
     )
 
-    /** Every window of this control, the beam's and mascot's included. */
-    private fun ownRoots(): List<View> = windows().map { it.first } + listOfNotNull(beam.root.takeIf { beam.attached }) +
+    private fun ownRoots(): List<View> = windows().map { it.first } +
         mascotUi.attachedRoots()
 
     /** Main-thread identity check, including invisible roots during a display capture. */
@@ -2222,9 +1320,6 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         ?: (service.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
     private fun colors() = if (isDark()) OverlayPalette.DARK else OverlayPalette.LIGHT
 
-    /** The capsule, the card, the ball and the background-screen window: one dark island in either theme. */
-    private fun islandColors() = OverlayPalette.island(ThemeAccent.notificationColor(service))
-
     /** The confirm and handoff cards' surface: the control's, as a drawable. */
     private fun surface(c: OverlayPalette, radius: Float) = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(c.surfaceTop, c.surfaceBottom)).apply {
         cornerRadius = radius
@@ -2265,22 +1360,7 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
         private const val TAG = "HermesA11y"
         private const val ARM_MS = 600L
 
-        /** The app's page link for 解除限制 (lib/ui/settings/index/spots.dart). */
-
         /** An app icon not found in the active window is looked for again after this long. */
         private const val ICON_RETRY_MS = 3_000L
-
-        /** The ball's way back to the capsule on a tap: quicker than the way out. */
-        private const val UNFOLD_GLIDE_MS = 220L
-
-        /** Frames both windows show at a swap, so the one going is surely covered (≈ 3 frames). */
-        private const val SWAP_MS = 48L
-
-        /** Going idle is slow and quiet; a touch brings it back at once. */
-        private const val DIM_FADE_MS = 400L
-        private const val UNDIM_FADE_MS = 120L
-
-        /** A touched half-hidden ball slides back out under the finger: quick, so a tap lands on it whole. */
-        private const val UNTUCK_MS = 200L
     }
 }

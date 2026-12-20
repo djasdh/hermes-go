@@ -34,6 +34,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import io.github.djasdh.hermes_go.R
 import io.github.djasdh.hermes_go.i18n.AppStrings
@@ -71,6 +72,7 @@ internal class MascotOverlay(
     private val wm: WindowManager,
     private val area: () -> SafeArea,
     private val palette: () -> OverlayPalette,
+    private val preview: (String?, String?) -> String?,
     private val composer: () -> ((String, (Boolean) -> Unit) -> Unit)?,
     private val onEditing: (Boolean) -> Unit,
     private val clock: () -> Long = { SystemClock.uptimeMillis() },
@@ -120,6 +122,7 @@ internal class MascotOverlay(
 
     private var dock: Dock = readDock()
     private var destroyed = false
+    private var hostVisible = false
     private val state = MascotState()
     private val visibility get() = state.visibility
     private val feed get() = state.feed
@@ -172,6 +175,15 @@ internal class MascotOverlay(
     }
 
     // ---- host API -----------------------------------------------------------------------------
+
+    fun setHostVisible(visible: Boolean) {
+        if (destroyed || hostVisible == visible) return
+        hostVisible = visible
+        if (activePrompt == null) {
+            if (visible) clearPanelContent() else refreshBubble()
+        }
+        syncVisibility()
+    }
 
     fun setAutoVisible(on: Boolean) {
         if (destroyed) return
@@ -284,7 +296,9 @@ internal class MascotOverlay(
 
     fun setControlHooks(hooks: MascotControlHooks?) {
         this.hooks = hooks
-        (panelContent as? BubbleCardView)?.bindControls()
+        (panelContent as? BubbleCardView)?.let { bindControls(it.controls) }
+        (panelContent as? ComposerCard)?.let { bindControls(it.controls) }
+        if (panelAttached) positionPanel()
     }
 
     fun setPassThrough(on: Boolean) {
@@ -416,7 +430,7 @@ internal class MascotOverlay(
 
     // ---- panel / bubble -----------------------------------------------------------------------
 
-    private fun avatarVisible(): Boolean = visibility.avatarVisible(activePrompt != null)
+    private fun avatarVisible(): Boolean = visibility.avatarVisible(activePrompt != null, hostVisible)
 
     private fun panelVisible(): Boolean = panelAttached && panelRoot.visibility == View.VISIBLE
 
@@ -444,10 +458,7 @@ internal class MascotOverlay(
 
     private fun refreshBubble() {
         if (activePrompt != null) return
-        (panelContent as? ComposerCard)?.let {
-            it.syncPreview()
-            return
-        }
+        if (panelContent is ComposerCard) return
         val shown = feed.shown
         if (shown == null || !avatarVisible()) {
             clearPanelContent()
@@ -1032,11 +1043,11 @@ internal class MascotOverlay(
 
     private inner class ComposerCard(val submit: ((String, (Boolean) -> Unit) -> Unit)?) : LinearLayout(context) {
         private val colors = palette()
-        val preview = TextView(context).apply {
+        val controls = LinearLayout(context)
+        private val transcript = TextView(context).apply {
             setTextColor(colors.ink)
             textSize = 14f
-            maxLines = 3
-            ellipsize = TextUtils.TruncateAt.END
+            text = preview(feed.sessionId, feed.last?.text)
             setPadding(0, 0, 0, context.dp(10))
         }
         val input = object : EditText(context) {
@@ -1062,11 +1073,6 @@ internal class MascotOverlay(
         private var pending = false
         private fun live() = !destroyed && panelContent === this && activePrompt == null && !injectGuard.active()
 
-        fun syncPreview() {
-            preview.text = feed.last?.text
-            preview.visibility = if (feed.last == null) View.GONE else View.VISIBLE
-        }
-
         init {
             orientation = VERTICAL
             filterTouchesWhenObscured = true
@@ -1074,8 +1080,18 @@ internal class MascotOverlay(
             minimumWidth = context.dp(296)
             val inset = context.dp(12)
             setPadding(inset, inset, inset, inset)
-            syncPreview()
-            addView(preview)
+            if (transcript.text.isNotBlank()) {
+                val history = object : ScrollView(context) {
+                    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                        val safe = area()
+                        val limit = minOf(context.dp(164), (safe.screenH - safe.top - safe.bottom) / 5)
+                        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
+                    }
+                }
+                history.addView(transcript)
+                addView(history, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+                history.post { history.scrollTo(0, transcript.height) }
+            }
             addView(input, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(46)))
             val row = LinearLayout(context)
             row.setPadding(0, context.dp(10), 0, 0)
@@ -1089,6 +1105,8 @@ internal class MascotOverlay(
             button(R.string.mascot_collapse) { collapse() }
             button(R.string.mascot_submit, true) { sendText() }
             addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            addView(controls, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            bindControls(controls)
         }
 
         private fun sendText() {
@@ -1128,7 +1146,7 @@ internal class MascotOverlay(
             ellipsize = TextUtils.TruncateAt.END
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
-        private val controls = LinearLayout(context).apply {
+        val controls = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, context.dp(8), 0, 0)
@@ -1149,27 +1167,27 @@ internal class MascotOverlay(
                 textView.text = notice.text
                 boundText = notice.text
             }
-            bindControls()
+            bindControls(controls)
         }
+    }
 
-        fun bindControls() {
-            controls.removeAllViews()
-            val h = hooks
-            if (h == null || !h.isActive()) {
-                controls.visibility = View.GONE
-                return
-            }
-            controls.visibility = View.VISIBLE
-            val armedAt = SystemClock.elapsedRealtime() + ARM_MS
-            val live = { !destroyed && activePrompt == null && avatarVisible() }
-            val pauseLabel = AppStrings.get(context, if (h.isPaused()) R.string.mascot_resume else R.string.mascot_pause)
-            val pause = actionButton(pauseLabel, false, live, armedAt) { h.togglePause() }
-            controls.addView(pause, LinearLayout.LayoutParams(0, context.dp(36), 1f).apply { marginEnd = context.dp(6) })
-            val stop = actionButton(AppStrings.get(context, R.string.mascot_stop), false, live, armedAt) { h.stop() }
-            controls.addView(stop, LinearLayout.LayoutParams(0, context.dp(36), 1f).apply { marginEnd = context.dp(6) })
-            val back = actionButton(AppStrings.get(context, R.string.mascot_back), false, live, armedAt) { h.back() }
-            controls.addView(back, LinearLayout.LayoutParams(0, context.dp(36), 1f))
+    private fun bindControls(controls: LinearLayout) {
+        controls.removeAllViews()
+        val h = hooks
+        if (h == null || !h.isActive()) {
+            controls.visibility = View.GONE
+            return
         }
+        controls.visibility = View.VISIBLE
+        val armedAt = SystemClock.elapsedRealtime() + ARM_MS
+        val live = { !destroyed && activePrompt == null && avatarVisible() && h.isActive() && controls.isShown }
+        val pauseLabel = AppStrings.get(context, if (h.isPaused()) R.string.mascot_resume else R.string.mascot_pause)
+        val pause = actionButton(pauseLabel, false, live, armedAt) { h.togglePause() }
+        controls.addView(pause, LinearLayout.LayoutParams(0, context.dp(36), 1f).apply { marginEnd = context.dp(6) })
+        val stop = actionButton(AppStrings.get(context, R.string.mascot_stop), false, live, armedAt) { h.stop() }
+        controls.addView(stop, LinearLayout.LayoutParams(0, context.dp(36), 1f).apply { marginEnd = context.dp(6) })
+        val back = actionButton(AppStrings.get(context, R.string.mascot_back), false, live, armedAt) { h.back() }
+        controls.addView(back, LinearLayout.LayoutParams(0, context.dp(36), 1f))
     }
 
     /**

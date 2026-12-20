@@ -302,7 +302,8 @@ internal class HermesNotifications(
         } else if (mascotPromptDismissed != null && mascotPromptDismissed != prompt.promptId) {
             mascotPromptDismissed = null
         }
-        val showPrompt = port != null && prompt != null && prompt !in inFlight && prompt.promptId != mascotPromptDismissed
+        val showPrompt = !MainActivity.chatVisible && port != null && prompt != null &&
+            prompt !in inFlight && prompt.promptId != mascotPromptDismissed
         if (port != null && showPrompt) {
             val key = promptKeyFor(port)
             val oldKey = lastMascotPromptKey
@@ -320,8 +321,8 @@ internal class HermesNotifications(
             return
         }
         lastMascotPromptKey?.let { old ->
-            host.dismissPrompt(old, "settled")
             lastMascotPromptKey = null
+            host.dismissPrompt(old, if (MainActivity.chatVisible) "foreground" else "settled")
         }
         val feed = state.mascotFeed()
         if (feed != null) {
@@ -350,6 +351,8 @@ internal class HermesNotifications(
     /** 吉祥物卡片回答/取消：经 HermesCoordinator 再次核对当前 prompt 后才生成回执并发送。 */
     private fun onMascotAnswer(port: HermesMascotPrompt, request: MascotPromptRequest, response: MascotPromptResponse) {
         if (lastMascotPromptKey == request.key) lastMascotPromptKey = null
+        // 仅切换展示位置，不把未回答的问题记为用户已关闭。
+        if (response is MascotPromptResponse.Cancelled && response.reason == "foreground") return
         // 同一 prompt 在状态结算前不再反复弹出；通知继续展示，避免重复打扰。
         mascotPromptDismissed = port.prompt.promptId
         when (response) {
@@ -423,6 +426,9 @@ internal class HermesNotifications(
         binding = null
         send(ticket.prompt, command) {}
     }
+
+    internal fun mascotPreview(sessionId: String?) = state.mascotPreview(sessionId)
+    internal val mascotSessionId get() = state.sessionId
 
     fun mascotComposer(): ((String, (Boolean) -> Unit) -> Unit)? {
         val compose = state.mascotComposer() ?: return null

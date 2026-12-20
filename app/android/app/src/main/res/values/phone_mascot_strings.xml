@@ -10,6 +10,8 @@
     <string name="mascot_prompt_remaining">%1$d s left</string>
     <string name="mascot_input_hint">Type an answer</string>
     <string name="mascot_message_hint">Type a message</string>
+    <string name="mascot_preview_user">You: %1$s</string>
+    <string name="mascot_preview_reply">Hermes: %1$s</string>
     <string name="mascot_submit">Send</string>
     <string name="mascot_send_failed">Not sent. Try again</string>
     <string name="mascot_hide">Hide</string>

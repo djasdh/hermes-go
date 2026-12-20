@@ -20,18 +20,9 @@ import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.util.TypedValue
 import android.view.View
-import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
-import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.roundToInt
 
-/**
- * The control's colours: the app's 雾蓝 (mist) neutrals, accent and brick-rose danger
- * (app/lib/ui/theme/palette.dart, surfaces.dart). Every surface is solid — the chrome glass's
- * no-blur fill, made opaque — with the glass's hairline, top rim and cool-ink shadow, so it reads
- * the same over any page and its text keeps its contrast (ink ≥ 13 : 1, faint ≥ 4.6 : 1).
- */
 internal class OverlayPalette(
     val surfaceTop: Int, val surfaceBottom: Int, val hairline: Int, val rim: Int, val shadow: Int,
     val ink: Int, val muted: Int, val faint: Int,
@@ -39,38 +30,8 @@ internal class OverlayPalette(
     val tonal: Int, val field: Int, val ripple: Int, val outline: Int,
     val danger: Int, val dangerSoft: Int, val onDangerSoft: Int,
     val dark: Boolean,
-    /** The running beam round the island's edge (empty: no beam); the screen edge's own tones. */
-    val beam: IntArray = IntArray(0),
 ) {
     companion object {
-        /**
-         * The island: the capsule, the card, the ball and the background-screen window are one dark
-         * object in light and dark themes alike (a Dynamic-Island-like 灵动岛), so it reads the same
-         * over any app. Its accent is the app's [seed] lifted for a dark ground; its beam runs in the
-         * screen edge's tones (EdgeBeamPalette.edge).
-         */
-        fun island(seed: Int): OverlayPalette {
-            val (h, s, _) = EdgeBeamPalette.hsl(seed)
-            val accent = EdgeBeamPalette.fromHsl(h, s.coerceIn(0.45f, 0.8f), 0.76f)
-            val ground = 0xFF17181D.toInt()
-            return OverlayPalette(
-                surfaceTop = 0xFF212228.toInt(), surfaceBottom = 0xFF131418.toInt(),
-                hairline = 0x17FFFFFF, rim = 0x2EFFFFFF, shadow = 0xFF000000.toInt(),
-                ink = 0xFFF4F5F8.toInt(), muted = 0xBDFFFFFF.toInt(), faint = 0x8FFFFFFF.toInt(),
-                accent = accent, accentSoft = blend(ground, accent, 0.24f), onAccentSoft = accent, onAccent = 0xFF121318.toInt(),
-                tonal = 0x1CFFFFFF, field = 0x14FFFFFF, ripple = 0x2EFFFFFF, outline = 0x33FFFFFF,
-                danger = 0xFFFF8F86.toInt(), dangerSoft = blend(ground, 0xFFFF7A70.toInt(), 0.2f), onDangerSoft = 0xFFFFD9D5.toInt(),
-                dark = true,
-                beam = EdgeBeamPalette.edge(seed, dark = true),
-            )
-        }
-
-        /** [over] laid on opaque [under] at [share] (opaque result). */
-        private fun blend(under: Int, over: Int, share: Float): Int {
-            fun ch(shift: Int) = ((under shr shift and 0xFF) * (1 - share) + (over shr shift and 0xFF) * share).roundToInt()
-            return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
-        }
-
         val LIGHT = OverlayPalette(
             surfaceTop = 0xFFFDFDFF.toInt(), surfaceBottom = 0xFFF5F7FC.toInt(),
             hairline = 0x1A0B152D, rim = 0xE6FFFFFF.toInt(), shadow = 0xFF0B152D.toInt(),
@@ -92,7 +53,6 @@ internal class OverlayPalette(
     }
 }
 
-/** What the mark in the ball and at the capsule's start says. */
 internal enum class MarkLook { RUNNING, PAUSED, WAITING, STOPPED }
 
 internal object OverlayMotion {
@@ -102,30 +62,11 @@ internal object OverlayMotion {
     /** iOS-style long tail for things that travel (AppMotion.glide). */
     val glide = PathInterpolator(0.32f, 0.72f, 0f, 1f)
 
-    /** Structural changes: fold, unfold, capsule ↔ card (AppMotion.emphasized). */
-    const val MORPH_MS = 340L
-
-    /** The capsule following a longer or shorter line (AppMotion.standard). */
-    const val RESIZE_MS = 240L
-
     /** Cross-fades of text and marks (AppMotion.quick). */
     const val QUICK_MS = 160L
 
-    /** The running mark's breath (AppMotion.breath). */
-    const val BREATH_MS = 2_400L
-
     /** 系统设置 → 移除动画 sets the animator scale to 0. */
     fun on(): Boolean = if (Build.VERSION.SDK_INT >= 26) ValueAnimator.areAnimatorsEnabled() else true
-
-    /** The 闲置时不透明度 fade of a whole form: [view] to [alpha], over [durationMs] when [animated]. */
-    fun fadeIdle(view: View, alpha: Float, animated: Boolean, durationMs: Long) {
-        view.animate().cancel()
-        if (!animated || !on()) {
-            view.alpha = alpha
-            return
-        }
-        view.animate().alpha(alpha).setDuration(durationMs).setInterpolator(emphasized).start()
-    }
 }
 
 internal fun Context.dp(v: Int): Int = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).roundToInt()
@@ -137,7 +78,7 @@ internal fun Context.dpf(v: Float): Float = TypedValue.applyDimension(TypedValue
  * filled: Phosphor-like, the weight of the app's own icons.
  */
 internal enum class Glyph(val filled: Boolean) {
-    PAUSE(true), PLAY(true), STOP(true), CHEVRON(false), LOCK(false), SEND(false), BALL(false), BACK(false), SPARK(true),
+    PAUSE(true), PLAY(true), BACK(false),
     MINIMIZE(false);
 
     fun path(): Path = Path().apply {
@@ -156,22 +97,6 @@ internal enum class Glyph(val filled: Boolean) {
                 cubicTo(9.9f, 19.1f, 9f, 18.6f, 9f, 17.8f)
                 close()
             }
-            STOP -> addRoundRect(RectF(7f, 7f, 17f, 17f), 2.5f, 2.5f, Path.Direction.CW)
-            CHEVRON -> {
-                moveTo(6f, 9.5f); lineTo(12f, 15.5f); lineTo(18f, 9.5f)
-            }
-            LOCK -> {
-                // An open padlock: the shackle swung up off the right post.
-                addRoundRect(RectF(5f, 11f, 19f, 20.5f), 2.5f, 2.5f, Path.Direction.CW)
-                moveTo(8.5f, 11f); lineTo(8.5f, 7.5f)
-                cubicTo(8.5f, 3.5f, 14.5f, 2.8f, 15.4f, 6.6f)
-                moveTo(12f, 14.5f); lineTo(12f, 17f)
-            }
-            SEND -> {
-                moveTo(12f, 19f); lineTo(12f, 5.5f)
-                moveTo(6.5f, 11f); lineTo(12f, 5.5f); lineTo(17.5f, 11f)
-            }
-            BALL -> addCircle(12f, 12f, 6.5f, Path.Direction.CW)
             // 最小化: a short bar low in the square, the window's own minimise sign.
             MINIMIZE -> { moveTo(7f, 15f); lineTo(17f, 15f) }
             BACK -> {
@@ -181,15 +106,6 @@ internal enum class Glyph(val filled: Boolean) {
                 cubicTo(17.9f, 8.75f, 20.5f, 11.1f, 20.5f, 14f)
                 cubicTo(20.5f, 16.9f, 17.9f, 19.25f, 15f, 19.25f)
                 lineTo(8.5f, 19.25f)
-            }
-            SPARK -> {
-                // What Hermes thinks: a four-pointed sparkle, its sides drawn in.
-                moveTo(12f, 2.5f)
-                cubicTo(12.7f, 8.1f, 15.9f, 11.3f, 21.5f, 12f)
-                cubicTo(15.9f, 12.7f, 12.7f, 15.9f, 12f, 21.5f)
-                cubicTo(11.3f, 15.9f, 8.1f, 12.7f, 2.5f, 12f)
-                cubicTo(8.1f, 11.3f, 11.3f, 8.1f, 12f, 2.5f)
-                close()
             }
         }
     }
@@ -221,11 +137,6 @@ internal enum class Glyph(val filled: Boolean) {
     }
 }
 
-/**
- * The state mark, shared by the ball and the capsule's start so the two read as one object: a
- * ring with a dot that breathes while Hermes works (the engine page's ring), two bars when paused,
- * three dots when it waits for the person, a rounded square when stopped. 22 dp across.
- */
 internal class MarkPainter(private val context: Context) {
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -331,7 +242,7 @@ internal class MarkPainter(private val context: Context) {
 }
 
 /**
- * An app's icon as the island shows it: [sizePx] square, a rounded square whatever the launcher's
+ * An app's icon as the preview shows it: [sizePx] square, a rounded square whatever the launcher's
  * shape — its corners rounded to [CORNER] of its side — centred on ([cx], [cy]). An adaptive icon
  * is drawn from its layers (they reach a quarter of the side past each edge, as the system lays
  * them out) under that mask, not the system's own (often a circle); any other icon is cut to it.
@@ -367,7 +278,7 @@ internal class IconPainter {
             icon.draw(canvas)
         }
         canvas.restoreToCount(save)
-        // A hairline round it, so a white icon still has an edge on the dark island.
+        // A hairline round it, so a white icon still has an edge on the dark preview.
         rim.strokeWidth = sizePx / 40f
         rim.color = 0x26FFFFFF
         rim.alpha = (0x26 * alpha).roundToInt()
@@ -399,12 +310,10 @@ internal class SurfacePainter(private val context: Context) {
     private var shadedWith: OverlayPalette? = null
 
     fun draw(canvas: Canvas, rect: RectF, radius: Float, c: OverlayPalette) {
-        // The fall of colour is over the capsule's own height, so a card is no darker at its foot.
         val top = rect.top
         if (c !== shadedWith) {
-            val span = context.dpf(CapsuleMetrics.HEIGHT_DP.toFloat())
+            val span = context.dpf(48f)
             fill.shader = LinearGradient(0f, 0f, 0f, span, c.surfaceTop, c.surfaceBottom, Shader.TileMode.CLAMP)
-            // The rim: light on the upper edge, gone by a third of the capsule's height.
             rim.shader = LinearGradient(0f, 0f, 0f, span / 3, c.rim, c.rim and 0x00FFFFFF, Shader.TileMode.CLAMP)
             shadedWith = c
             shadedTop = Float.NaN
@@ -426,112 +335,8 @@ internal class SurfacePainter(private val context: Context) {
         canvas.drawRoundRect(r, radius - hair / 2, radius - hair / 2, rim)
         canvas.drawRoundRect(r, radius - hair / 2, radius - hair / 2, hairline)
     }
-
-    private val beamLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val beamGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private var beamWith: IntArray? = null
-    private val turnM = Matrix()
-
-    /**
-     * Border beam on the island (Libraries.dev Border beam's rotate): a bright arc of [c]'s beam
-     * tones running round the edge, [turn] 0–1 of a lap, with a softer, wider glow inside it. The
-     * surface clips to its outline, so the glow only shows inward. [alpha] fades it in and out.
-     */
-    fun drawBeam(canvas: Canvas, rect: RectF, radius: Float, c: OverlayPalette, turn: Float, alpha: Float) {
-        if (alpha <= 0f || c.beam.size < 3) return
-        if (beamWith !== c.beam) {
-            val t = Color.TRANSPARENT
-            val b = c.beam
-            // Two arcs half a lap apart, each fading in from nothing and out again.
-            val colours = intArrayOf(t, b[0], b[3 % b.size], b[6 % b.size], t, t, b[1], b[4 % b.size], b[7 % b.size], t, t)
-            val stops = floatArrayOf(0f, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1f)
-            val shader = android.graphics.SweepGradient(0f, 0f, colours, stops)
-            beamLine.shader = shader
-            beamGlow.shader = shader
-            beamWith = c.beam
-        }
-        turnM.setRotate(360f * turn)
-        turnM.postTranslate(rect.centerX(), rect.centerY())
-        beamLine.shader.setLocalMatrix(turnM)
-        val line = context.dpf(1.6f)
-        val glow = context.dpf(5f)
-        r.set(rect)
-        r.inset(line / 2, line / 2)
-        beamGlow.strokeWidth = glow * 2
-        beamGlow.alpha = (255 * 0.22f * alpha).roundToInt()
-        canvas.drawRoundRect(rect, radius, radius, beamGlow)
-        beamLine.strokeWidth = line
-        beamLine.alpha = (255 * alpha).roundToInt()
-        canvas.drawRoundRect(r, radius - line / 2, radius - line / 2, beamLine)
-    }
 }
 
-/**
- * The beam's lap and fade for one island surface: turns while [running] (one lap in
- * [LAP_MS]), fades in and out with it, and asks [view] for frames only while it shows. Without
- * animations it never turns or shows.
- */
-internal class IslandBeam(private val view: View) {
-    private var spin: ValueAnimator? = null
-    private var fade: ValueAnimator? = null
-    private var shown = false
-
-    var turn = 0f
-        private set
-    var alpha = 0f
-        private set
-
-    var running = false
-        set(value) {
-            if (field == value) return
-            field = value
-            sync()
-        }
-
-    fun visible(v: Boolean) {
-        shown = v
-        sync()
-    }
-
-    private fun sync() {
-        val want = running && shown && OverlayMotion.on()
-        val target = if (want) 1f else 0f
-        if (want && spin == null) {
-            spin = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = LAP_MS
-                repeatCount = ValueAnimator.INFINITE
-                interpolator = LinearInterpolator()
-                addUpdateListener { turn = it.animatedValue as Float; view.invalidate() }
-                start()
-            }
-        }
-        if (!OverlayMotion.on() || !shown) {
-            fade?.cancel(); fade = null
-            spin?.cancel(); spin = null
-            alpha = 0f
-            view.invalidate()
-            return
-        }
-        fade?.cancel()
-        fade = ValueAnimator.ofFloat(alpha, target).apply {
-            duration = if (want) 600L else 400L
-            interpolator = OverlayMotion.emphasized
-            addUpdateListener { alpha = it.animatedValue as Float; view.invalidate() }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    // Faded out (and still wanted out: a cancelled fade-out may have been overtaken).
-                    if (!(running && shown)) { spin?.cancel(); spin = null }
-                }
-            })
-            start()
-        }
-    }
-
-    companion object {
-        /** One lap: Border beam's 1.96 s for a card, a little slower for the larger window. */
-        const val LAP_MS = 2_800L
-    }
-}
 
 /** A soft cool-ink shadow for a view with an outline (API 28+ tints it; older ones draw grey). */
 internal fun View.softShadow(c: OverlayPalette, elevationDp: Float) {
@@ -594,7 +399,7 @@ internal class RoundKey(context: Context, private val discDp: Int, private val g
     }
 
     fun setRipple(color: Int) {
-        val inset = ((context.dp(CapsuleMetrics.KEY_DP) - context.dp(discDp)) / 2)
+        val inset = (context.dp(48) - context.dp(discDp)) / 2
         val mask = InsetDrawable(GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Color.WHITE) }, inset)
         foreground = RippleDrawable(ColorStateList.valueOf(color), null, mask)
     }
@@ -701,136 +506,4 @@ internal fun RoundKey.holdToStop(stopLabel: () -> CharSequence?, onStop: () -> U
             return super.performAccessibilityAction(host, action, args)
         }
     }
-}
-
-/** A glyph on its own (the lock, the chevron, the steer field's send arrow), [sizeDp] square. */
-internal class GlyphView(context: Context, private val glyph: Glyph, private val sizeDp: Float) : View(context) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-
-    var color: Int = Color.BLACK
-        set(v) { if (field != v) { field = v; invalidate() } }
-
-    /** Degrees; the chevron turns over as the card opens. */
-    var turn: Float = 0f
-        set(v) { if (field != v) { field = v; invalidate() } }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        paint.color = color
-        Glyph.draw(canvas, glyph, width / 2f, height / 2f, context.dpf(sizeDp), paint, turn)
-    }
-}
-
-/**
- * The mark at the capsule's start, the ball's twin: breathes while Hermes works and visible,
- * cross-fades between looks.
- */
-internal class MarkView(context: Context, private val palette: OverlayPalette) : View(context) {
-    private val painter = MarkPainter(context)
-    private var breath: ValueAnimator? = null
-    private var phase = 1f
-    private var shown = false
-    private var from: MarkLook? = null
-    private var fade: ValueAnimator? = null
-    private var fadeT = 1f
-
-    var look: MarkLook = MarkLook.RUNNING
-        private set
-
-    /** The mark's own opacity, under the view's (the fold fades the row, not this). */
-    var markAlpha = 1f
-        set(v) { val x = v.coerceIn(0f, 1f); if (field != x) { field = x; invalidate() } }
-
-    init {
-        isClickable = true
-        isFocusable = true
-    }
-
-    override fun getAccessibilityClassName(): CharSequence = android.widget.Button::class.java.name
-
-    fun setLook(next: MarkLook, animated: Boolean) {
-        if (next == look) return
-        from = look
-        look = next
-        fade?.cancel()
-        syncBreath()
-        if (!animated || !OverlayMotion.on()) {
-            from = null
-            fadeT = 1f
-            invalidate()
-            return
-        }
-        fadeT = 0f
-        fade = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = OverlayMotion.QUICK_MS
-            interpolator = OverlayMotion.emphasized
-            addUpdateListener { fadeT = it.animatedValue as Float; invalidate() }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) { from = null }
-            })
-            start()
-        }
-    }
-
-    override fun onVisibilityAggregated(isVisible: Boolean) {
-        super.onVisibilityAggregated(isVisible)
-        shown = isVisible
-        syncBreath()
-    }
-
-    override fun onDetachedFromWindow() {
-        shown = false
-        syncBreath()
-        super.onDetachedFromWindow()
-    }
-
-    private fun syncBreath() {
-        val want = shown && look == MarkLook.RUNNING && OverlayMotion.on()
-        if (want && breath == null) {
-            breath = breathing { phase = it; invalidate() }
-        } else if (!want && breath != null) {
-            breath?.cancel()
-            breath = null
-            phase = 1f
-            invalidate()
-        }
-    }
-
-    /** The app Hermes works in: drawn in the mark's place, the state as a badge on its corner. Null: the mark alone. */
-    var icon: android.graphics.drawable.Drawable? = null
-        set(v) { if (field !== v) { field = v; invalidate() } }
-
-    private val iconPainter = IconPainter()
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val cx = width / 2f
-        val cy = height / 2f
-        val app = icon
-        if (app != null) {
-            val size = context.dpf(ICON_DP)
-            iconPainter.draw(canvas, app, cx, cy, size, markAlpha)
-            val bx = cx + size / 2 - context.dpf(2f)
-            val by = cy + size / 2 - context.dpf(2f)
-            from?.let { painter.drawBadge(canvas, bx, by, it, palette, phase, markAlpha * (1f - fadeT)) }
-            painter.drawBadge(canvas, bx, by, look, palette, phase, markAlpha * if (from != null) fadeT else 1f)
-            return
-        }
-        from?.let { painter.draw(canvas, cx, cy, it, palette, phase, markAlpha * (1f - fadeT)) }
-        painter.draw(canvas, cx, cy, look, palette, phase, markAlpha * if (from != null) fadeT else 1f)
-    }
-
-    companion object {
-        /** The app icon in the capsule's mark column (48 dp): a 30 dp rounded square. */
-        const val ICON_DP = 30f
-    }
-}
-
-/** The breath: 1 → 0 → 1 over [OverlayMotion.BREATH_MS], eased at both ends (a cosine). */
-internal fun breathing(onPhase: (Float) -> Unit): ValueAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-    duration = OverlayMotion.BREATH_MS
-    repeatCount = ValueAnimator.INFINITE
-    interpolator = LinearInterpolator()
-    addUpdateListener { onPhase((0.5f + 0.5f * cos(2 * PI * (it.animatedValue as Float))).toFloat()) }
-    start()
 }

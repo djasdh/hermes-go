@@ -25,7 +25,7 @@ if pidfile:
 line = sys.stdin.readline()
 log = os.environ.get("HOST_LOG")
 if log:
-    env_seen = {k: v for k, v in os.environ.items() if k.startswith(("HERMES_MEDIA_", "HERMES_PHONE_", "DSH_PHONE_")) or k == "PHONE_BRIDGE_CONFIG"}
+    env_seen = {k: v for k, v in os.environ.items() if k.startswith(("HERMES_MEDIA_", "HERMES_PHONE_", "LEGACY_PHONE_")) or k == "PHONE_BRIDGE_CONFIG"}
     open(log, "a", encoding="utf-8").write(json.dumps({"argv": sys.argv[1:], "request": json.loads(line), "env": env_seen}, ensure_ascii=False) + "\n")
 if mode == "sleep":
     time.sleep(30)
@@ -443,7 +443,7 @@ class PersonalToolTests(unittest.TestCase):
         self.assertNotIn(text, error.message)
 
     def test_host_env_excludes_media_and_phone_secrets(self) -> None:
-        env = self.host_env("ok", HERMES_MEDIA_ARK_API_KEY="media-secret", HERMES_MEDIA_DOWNLOAD_DIR="/secret", HERMES_PHONE_TOKEN="phone-token", HERMES_PHONE_CONFIG="/secret.json", DSH_PHONE_BRIDGE_CONFIG="/secret2", PHONE_BRIDGE_CONFIG="/secret3")
+        env = self.host_env("ok", HERMES_MEDIA_ARK_API_KEY="media-secret", HERMES_MEDIA_DOWNLOAD_DIR="/secret", HERMES_PHONE_TOKEN="phone-token", HERMES_PHONE_CONFIG="/secret.json", LEGACY_PHONE_BRIDGE_CONFIG="/secret2", PHONE_BRIDGE_CONFIG="/secret3")
         with mock.patch.dict(os.environ, env, clear=False):
             data, _ = Backend().call("notify_user", {"text": "x"})
         self.assertEqual(data, {"posted": True, "notification_id": "n-1"})

@@ -80,6 +80,12 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
     val phoneView: PhoneView? get() = shown?.takeIf { it.state.active }?.let { phones.forSession(it.id) }
     val connectionEpoch: String? get() = currentEpoch
 
+    fun mascotPreview(sessionId: String? = null): ConversationPreview? {
+        val target = shown?.takeIf { sessionId == null || it.id == sessionId }
+            ?: sessions.values.singleOrNull { it.id == sessionId }
+        return target?.state?.conversationPreview()
+    }
+
     /** 输入框打开时绑定目标；会话、连接或回合发生切换时拒绝旧草稿。 */
     fun mascotComposer(): ((String) -> BridgeCall?)? {
         val target = shown ?: return null
@@ -464,7 +470,7 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
         return extensions.extend(card, HermesExtensions.LIVE_UPDATE, 1, buildMap {
             put("shortText", short)
             put("ongoing", state.active)
-            put("promote", state.active && (phone != null || request != null || sessionPhase == "tool"))
+            put("promote", state.active && phone == null && (request != null || sessionPhase == "tool") && !state.runningPhoneTool)
             put("startedAt", state.turnStartedAt ?: session.started)
             if (request == null) state.toolPercent?.let { put("percent", it) }
         })

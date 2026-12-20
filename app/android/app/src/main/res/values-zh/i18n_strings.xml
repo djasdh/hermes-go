@@ -34,9 +34,6 @@
     <string name="overlay_stopped">已停止</string>
     <string name="overlay_resume_description">继续让 Hermes 操作</string>
     <string name="overlay_pause_description">暂停 Hermes 的操作</string>
-    <string name="overlay_steer_hint">插话：告诉 Hermes 换个做法…</string>
-    <string name="overlay_send">发送</string>
-    <string name="overlay_steer_sent">已发给 Hermes：%1$s</string>
     <string name="overlay_first_app">首次操作「%1$s」</string>
     <string name="overlay_action_title">Hermes 想做这件事</string>
     <string name="overlay_timeout_hint">30 秒内不选，按「取消」处理</string>
@@ -51,8 +48,6 @@
     <string name="overlay_handoff_secret">密码和验证码需要你来输入</string>
     <string name="overlay_handoff_system">系统设置需要你来操作</string>
     <string name="overlay_handoff_deny_list">不碰名单里的 App 需要你来操作</string>
-    <string name="overlay_unlocked">已解除限制</string>
-    <string name="overlay_unlocked_description">已解除限制，点按查看</string>
     <string name="overlay_time_remaining">还剩 %1$s</string>
     <string name="overlay_window_title">Hermes 手机操控</string>
     <plurals name="overlay_seconds">

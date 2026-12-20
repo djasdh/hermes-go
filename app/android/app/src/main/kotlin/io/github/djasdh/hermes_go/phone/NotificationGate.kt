@@ -106,7 +106,7 @@ class NotificationGate(
 
     override fun status(text: String?, ifCurrent: (() -> Unit) -> Boolean) = onStatus(text, ifCurrent)
 
-    /** Announce an overlay/app prompt without duplicating its buttons or exposing request text. */
+    /** 只读通知跟随本次浮层展示，切回应用时一起撤回。 */
     fun showWaiting(p: PromptPresentation) = p.showNotice {
         if (!available()) return@showNotice null
         val id = ids.incrementAndGet()

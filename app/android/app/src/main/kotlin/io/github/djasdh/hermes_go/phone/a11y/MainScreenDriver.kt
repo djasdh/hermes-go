@@ -827,9 +827,9 @@ internal class MainScreenDriver(private val service: PhoneA11yService, private v
             actionDeadline = SystemClock.uptimeMillis() + 30_000L // PhoneCore default action budget; worker interruption remains authoritative.
             availability().let { if (!it.ok) return ActionResult(false, it.reason!!).beforeWrite() }
             // l10n:keep agent screen result
-            if (!allowed()) return ActionResult(false, "用户在悬浮条上按了暂停。等用户点「继续」后再操作，不要换别的方式绕过。").beforeWrite()
+            if (!allowed()) return ActionResult(false, "用户在操控浮层上按了暂停。等用户点「继续」后再操作，不要换别的方式绕过。").beforeWrite()
             // l10n:keep agent screen result
-            if (!awaitInputIdle()) return ActionResult(false, "用户正在悬浮条上输入插话，稍等再操作。").beforeWrite()
+            if (!awaitInputIdle()) return ActionResult(false, "用户正在操控浮层上输入插话，稍等再操作。").beforeWrite()
             if (cancelled(gen)) throw InterruptedException()
             // Editing may have held this invocation for seconds after its first admission check.
             refuseHalted(allowed)?.let { return it.beforeWrite() }

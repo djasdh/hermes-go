@@ -10,7 +10,7 @@ data class HermesProcessCommand(
 
 /**
  * Builds the PRoot invocation that runs the Node Bridge inside the Ubuntu
- * rootfs. Mirrors the launch template DSH Go uses for its engine:
+ * rootfs. Mirrors the launch template Hermes Go uses for its engine:
  *
  *   libproot.so ... --rootfs=<rootfs> --cwd=/root
  *     -b <files>/home:/root

@@ -2883,7 +2883,7 @@ class PhoneCore(
         val reason = a.str("reason") ?: return Out("handoff 需要 reason：一句话告诉用户要做什么。", error = true)
         val gate = env.gate() ?: return Out(
             // l10n:keep agent tool result
-            "现在没办法把手机交给用户（Hermes 不能发通知，悬浮条也没开）。直接在回复里告诉用户要做什么。",
+            "现在没办法把手机交给用户（Hermes 不能发通知，操控浮层也没开）。直接在回复里告诉用户要做什么。",
             error = true,
             summary = ui.get("phone_log_handoff", "交还用户"), // l10n:keep test default
             decision = "refused:no-gate",

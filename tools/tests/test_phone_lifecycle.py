@@ -51,7 +51,7 @@ def ok_handler(request: dict) -> dict:
 
 
 def meta_of(call: dict) -> dict:
-    return call["params"]["_meta"]["dsh-go/phone-caller"]
+    return call["params"]["_meta"]["hermes-go/phone-caller"]
 
 
 def calls_of(bridge: object) -> list[dict]:
@@ -159,7 +159,7 @@ class PhoneLifecycleTests(unittest.TestCase):
             try:
                 lifecycle.call("screen", {"display": "main"}, session_id="s", turn_id="t1", tool_call_id="c1")
                 ctx.fire("on_session_end", session_id="s", turn_id="t1", completed=True)
-                ends = [r for r in bridge.requests if r.get("method") == "dsh-go/phone-run-end"]
+                ends = [r for r in bridge.requests if r.get("method") == "hermes-go/phone-run-end"]
                 self.assertEqual(len(ends), 1)
                 self.assertEqual(ends[0]["params"]["runId"], "t1")
 
@@ -171,10 +171,10 @@ class PhoneLifecycleTests(unittest.TestCase):
                 ctx.fire("on_session_end", session_id="s", turn_id="t1", completed=False, interrupted=True)
                 lifecycle.call("screen", {"display": "main"}, session_id="s", turn_id="t2", tool_call_id="c3")
                 self.assertEqual(meta_of(calls_of(bridge)[-1])["runId"], "t2")
-                self.assertEqual(len([r for r in bridge.requests if r.get("method") == "dsh-go/phone-run-end"]), 1)
+                self.assertEqual(len([r for r in bridge.requests if r.get("method") == "hermes-go/phone-run-end"]), 1)
 
                 ctx.fire("on_session_end", session_id="s", turn_id="t2", completed=True)
-                ends = [r for r in bridge.requests if r.get("method") == "dsh-go/phone-run-end"]
+                ends = [r for r in bridge.requests if r.get("method") == "hermes-go/phone-run-end"]
                 self.assertEqual(len(ends), 2)
                 self.assertEqual(ends[1]["params"]["runId"], "t2")
                 self.assertEqual(ends[1]["params"]["completion"], "completed")
@@ -225,16 +225,16 @@ class PhoneLifecycleTests(unittest.TestCase):
                 self.assertFalse(second.is_alive())
                 self.assertEqual(len(errors), 2)
                 self.assertTrue(all(isinstance(error, ToolError) for error in errors))
-                self.assertEqual([c["params"]["_meta"]["dsh-go/phone-caller"]["callId"] for c in calls_of(bridge)], ["c1"])
-                ends = [r for r in bridge.requests if r.get("method") == "dsh-go/phone-run-end"]
+                self.assertEqual([c["params"]["_meta"]["hermes-go/phone-caller"]["callId"] for c in calls_of(bridge)], ["c1"])
+                ends = [r for r in bridge.requests if r.get("method") == "hermes-go/phone-run-end"]
                 self.assertEqual(len(ends), 1)
                 self.assertEqual(ends[0]["params"]["completion"], "other")
             finally:
                 release.set()
                 lifecycle.close()
 
-    def test_unload_cleans_up_and_config_paths_are_split(self) -> None:
-        self.assertEqual(device_module._DEFAULT_CONFIG, "/var/lib/dsh-app/phone/bridge.json")
+    def test_unload_cleans_up_and_config_paths_match(self) -> None:
+        self.assertEqual(device_module._DEFAULT_CONFIG, "/opt/hermes-go/phone/bridge.json")
         self.assertEqual(lifecycle_module.PLUGIN_BRIDGE_CONFIG, "/opt/hermes-go/phone/bridge.json")
         with bridge_env(ok_handler) as (bridge, _):
             lifecycle = PhoneLifecycle()
@@ -242,7 +242,7 @@ class PhoneLifecycleTests(unittest.TestCase):
             lifecycle.register(ctx)
             lifecycle.call("screen", {"display": "main"}, session_id="s", turn_id="t", tool_call_id="c")
             ctx.unload[0]()  # type: ignore[operator]
-            ends = [r for r in bridge.requests if r.get("method") == "dsh-go/phone-run-end"]
+            ends = [r for r in bridge.requests if r.get("method") == "hermes-go/phone-run-end"]
             self.assertEqual(len(ends), 1)
             self.assertEqual(ends[0]["params"]["sessionId"], "s")
             with self.assertRaises(ToolError) as caught:
@@ -252,7 +252,7 @@ class PhoneLifecycleTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HERMES_PHONE_BRIDGE_CONFIG": ""}, clear=False):
             with self.assertRaises(ToolError) as stdio:
                 device_module._load_config()
-            self.assertIn("/var/lib/dsh-app/phone/bridge.json", stdio.exception.message)
+            self.assertIn("/opt/hermes-go/phone/bridge.json", stdio.exception.message)
             with device_module.caller_context("s", "t", "c", config_path=lifecycle_module.PLUGIN_BRIDGE_CONFIG):
                 with self.assertRaises(ToolError) as plugin:
                     device_module._load_config()

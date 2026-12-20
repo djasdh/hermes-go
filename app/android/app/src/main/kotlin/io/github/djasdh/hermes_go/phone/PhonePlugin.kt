@@ -10,7 +10,6 @@ import android.os.Looper
 import android.os.SystemClock
 import io.github.djasdh.hermes_go.R
 import io.github.djasdh.hermes_go.i18n.AppStrings
-import io.github.djasdh.hermes_go.phone.a11y.OverlayPrefs
 import io.github.djasdh.hermes_go.phone.background.BackgroundPreview
 import io.github.djasdh.hermes_go.phone.background.PrivilegedActionGate
 import io.github.djasdh.hermes_go.phone.trace.PhoneTraceChannel
@@ -346,8 +345,6 @@ class PhonePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandle
                 val id = call.argument<String>("requestId")
                 result.success(id != null && id.length in 1..200 && control.prompts.cancel(id))
             }
-            "overlayPrefs" -> result.success(OverlayPrefs.read(appContext).toMap())
-            "setOverlayPrefs" -> result.success(OverlayPrefs.write(appContext, call.arguments as? Map<*, *>).toMap())
             else -> result.notImplemented()
         }
         if (call.method == "setBackgroundMode" || call.method == "adbConnect" || call.method == "requestShizukuPermission") {

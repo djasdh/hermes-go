@@ -257,7 +257,7 @@ class FixturePhoneBridgeServer:
                 parsed = json.loads(hello.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError):
                 return
-            if parsed.get("dshPhone") != 1 or parsed.get("token") != self.token:
+            if parsed.get("hermesPhone") != 1 or parsed.get("token") != self.token:
                 return
             for line in reader:
                 if not line.strip():
@@ -268,13 +268,13 @@ class FixturePhoneBridgeServer:
                     return
                 method = request.get("method")
                 params = request.get("params") if isinstance(request.get("params"), dict) else {}
-                if method == "dsh-go/phone-run-end":
+                if method == "hermes-go/phone-run-end":
                     response = {"jsonrpc": "2.0", "id": request.get("id"), "result": {}}
                 elif method == "tools/call":
                     name = params.get("name")
                     args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
                     meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
-                    caller = meta.get("dsh-go/phone-caller")
+                    caller = meta.get("hermes-go/phone-caller")
                     safe_caller = {}
                     if isinstance(caller, dict):
                         for key in ("v", "sessionId", "runId", "callId", "runLifecycle"):

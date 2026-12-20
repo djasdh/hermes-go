@@ -3,6 +3,8 @@ package io.github.djasdh.hermes_go.hermes
 import io.github.djasdh.hermes_go.hermes.interaction.HermesInteraction
 import kotlin.math.floor
 
+internal data class ConversationPreview(val user: String?, val reply: String?)
+
 /**
  * Node Bridge 发布的单个会话业务状态。
  *
@@ -45,6 +47,17 @@ internal class HermesSessionState(
     val active: Boolean get() = busy || interactions.isNotEmpty()
     val prompt: HermesInteraction? get() = interactions.firstOrNull()
     val title: String? get() = values["title"] as? String
+
+    // 工具调用可能早于手机任务快照到达；此时也不能短暂提升通知。
+    val runningPhoneTool: Boolean get() {
+        val last = messages.lastOrNull() as? Map<*, *> ?: return false
+        if (last["role"] != "assistant") return false
+        return (last["parts"] as? List<*>)?.any { item ->
+            val part = item as? Map<*, *> ?: return@any false
+            part["type"] == "tool-call" && (part["toolName"] as? String)?.startsWith("phone_") == true &&
+                part["result"] == null && part["completedAt"] == null
+        } == true
+    }
 
     fun reset() {
         epoch = null
@@ -162,6 +175,27 @@ internal class HermesSessionState(
         val body = if (visibleAssistant) partsText(last["parts"]).trim() else ""
         latestAssistantText = capText(body, BODY_MAX)
         streaming = visibleAssistant && last["pending"] == true && body.isNotEmpty()
+    }
+
+    /** 只在打开输入框时回看对话，跳过工具、隐藏消息和新一轮尚未完成的占位。 */
+    fun conversationPreview(): ConversationPreview? {
+        var latest: ConversationPreview? = null
+        var reply: String? = null
+        for (item in messages.asReversed()) {
+            val message = item as? Map<*, *> ?: continue
+            if (message["hidden"] == true) continue
+            val role = message["role"]
+            if (role != "assistant" && role != "user") continue
+            val text = partsText(message["parts"]).trim().takeIf { it.isNotEmpty() }
+            if (role == "user") {
+                if (reply != null) return ConversationPreview(text, reply)
+                if (latest == null && text != null) latest = ConversationPreview(text, null)
+            } else if (text != null && reply == null) {
+                if (message["pending"] != true && message["interim"] != true) reply = text
+                else if (latest == null) latest = ConversationPreview(null, text)
+            }
+        }
+        return reply?.let { ConversationPreview(null, it) } ?: latest
     }
 
     private fun partsText(raw: Any?): String {

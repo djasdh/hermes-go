@@ -28,7 +28,7 @@ MAX_STEPS = 30
 MAX_ELEMENTS = 20
 MAX_BODY = 2000
 MAX_BG_BODY = 500
-DIAG_PATH = "/data/user/0/io.github.ccch1mneyyy.dsh_app/files/diagnostics"
+DIAG_PATH = "/data/user/0/io.github.djasdh.hermes_go/files/diagnostics"
 
 TOOL_NAMES = frozenset({
     "apps", "open", "intent", "calendar_list", "notify", "clipboard", "screen",
@@ -1212,8 +1212,8 @@ class Synthetic:
         _fields(args, {"title", "text"}, ("title", "text"))
         title, text = _req_str(args, "title", max_len=200), _req_str(args, "text", max_len=2000)
         self.notice_seq += 1
-        notice = {"id": f"notice_dsh_{self.notice_seq}", "package": "io.github.ccch1mneyyy.dsh_app",
-                  "app": "DSH Go", "title": title, "text": text, "posted_at": self._now()}
+        notice = {"id": f"notice_hermes_{self.notice_seq}", "package": "io.github.djasdh.hermes_go",
+                  "app": "Hermes Go", "title": title, "text": text, "posted_at": self._now()}
         self.notices.insert(0, notice)
         return {"delivered": True, "notification_id": notice["id"], "title": title, "text": text,
                 "posted_at": notice["posted_at"]}, None
@@ -1784,10 +1784,10 @@ class Synthetic:
     def _tool_notify_user(self, args: dict[str, Any]) -> ToolResult:
         _fields(args, {"text", "title"}, ("text",))
         text = _req_str(args, "text", max_len=2000)
-        title = _opt_str(args, "title", max_len=100) or "DSH 伙伴"
+        title = _opt_str(args, "title", max_len=100) or "Hermes 伙伴"
         self.notice_seq += 1
         record = {"id": f"notice_user_{self.notice_seq}",
-                  "package": "io.github.ccch1mneyyy.dsh_app.companion", "app": "DSH 伙伴",
+                  "package": "io.github.djasdh.hermes_go.companion", "app": "Hermes 伙伴",
                   "title": title, "text": text, "posted_at": self._now()}
         self.notices.insert(0, record)
         return {"delivered": True, "posted": True, "notification_id": record["id"],

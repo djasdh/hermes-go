@@ -9,6 +9,18 @@ import org.junit.Test
 
 /** 吉祥物纯逻辑：气泡 5 秒生命周期、工具严格校验、授权/反问答案规范化。 */
 class MascotModelTest {
+    @Test fun foregroundTemporarilyHidesTheAvatarWithoutUndoingManualHide() {
+        val visibility = MascotVisibilityState()
+        visibility.setAutoVisible(true)
+        assertFalse(visibility.avatarVisible(promptActive = false, hostVisible = true))
+        assertTrue(visibility.avatarVisible(promptActive = false, hostVisible = false))
+        visibility.setAutoVisible(false)
+        assertFalse(visibility.avatarVisible(promptActive = false, hostVisible = true))
+        visibility.hideManual()
+        assertFalse(visibility.avatarVisible(promptActive = false, hostVisible = false))
+        assertTrue(visibility.avatarVisible(promptActive = true, hostVisible = true))
+    }
+
     @Test fun newNoticeReplacesOldRestartsFiveSecondTimerAndKeepsLastForRecall() {
         val feed = MascotFeedState()
         assertTrue(feed.update("第一句", MascotNoticeKind.REPLY, now = 100))
@@ -53,7 +65,7 @@ class MascotModelTest {
         v.setAutoVisible(false)
         assertFalse(v.avatarVisible(promptActive = false))
 
-        // 手机操控主屏任务自动唤起：任务结束（悬浮条移除）后小球保留。
+        // 手机操控主屏任务自动唤起：任务结束（操控浮层移除）后小球保留。
         v.setAutoVisible(true)
         assertTrue(v.avatarVisible(promptActive = false))
         v.setAutoVisible(false)
@@ -81,7 +93,7 @@ class MascotModelTest {
         assertTrue(state.avatarVisible())
         assertTrue(state.feed.update("正在执行工具", MascotNoticeKind.TOOL, now = 1_000, sessionId = "s1"))
 
-        // 真实任务收尾：悬浮条移除（自动范围关闭），但不清理会话；小球和气泡都保留。
+        // 真实任务收尾：操控浮层移除（自动范围关闭），但不清理会话；小球和气泡都保留。
         state.setAutoVisible(false)
         assertTrue("任务结束后小球保留", state.avatarVisible())
         assertEquals("正在执行工具", state.feed.shown?.text)

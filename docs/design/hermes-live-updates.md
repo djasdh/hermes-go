@@ -28,7 +28,7 @@
 
 `startedAt` 为 Unix 毫秒，`percent` 为可选的工具进度数据。通知按 `title`、`body`、`shortText` 和 `actions` 的原文和顺序展示，不把 `percent` 映射为进度条、进度环或下载分类。
 
-`promote` 是请求提升的意图，最终是否提升由系统决定。Android 16 起使用 AndroidX Core 1.17.0（Apache-2.0）请求 [Live Updates](https://developer.android.com/develop/ui/views/notifications/live-update)。普通消息只更新通知；执行工具、操控手机、等待用户处理时请求提升。无提升能力时保留标准通知、按钮与内联回复。用户从聊天页铃铛进入通知或实时活动授权设置。划掉后本轮不重复发布。
+`promote` 是请求提升的意图，最终是否提升由系统决定。Android 16 起使用 AndroidX Core 1.17.0（Apache-2.0）请求 [Live Updates](https://developer.android.com/develop/ui/views/notifications/live-update)。手机操控使用标准通知，保留任务按钮，不请求提升；其他会话执行工具或等待用户处理时可请求提升。用户从聊天页铃铛进入通知或实时活动授权设置。划掉后本轮不重复发布。
 
 ## 吉祥物气泡与授权/反问
 

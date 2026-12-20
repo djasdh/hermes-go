@@ -28,9 +28,9 @@ class HermesPhoneEndpointDeviceTest : AndroidTestCase() {
                     writer.newLine()
                     writer.flush()
                 }
-                send(JSONObject().put("dshPhone", 1).put("token", settings.getString("token")).toString())
+                send(JSONObject().put("hermesPhone", 1).put("token", settings.getString("token")).toString())
                 fun apps(id: Int): JSONObject {
-                    val meta = """{"dsh-go/phone-caller":{"v":1,"sessionId":"test","runId":"r1","callId":"c$id","runLifecycle":1}}"""
+                    val meta = """{"hermes-go/phone-caller":{"v":1,"sessionId":"test","runId":"r1","callId":"c$id","runLifecycle":1}}"""
                     send("""{"jsonrpc":"2.0","id":$id,"method":"tools/call","params":{"name":"apps","arguments":{"query":"com.android.settings"},"_meta":$meta}}""")
                     return JSONObject(reader.readLine()).getJSONObject("result")
                 }
@@ -41,7 +41,7 @@ class HermesPhoneEndpointDeviceTest : AndroidTestCase() {
                 val listing = apps(2)
                 assertFalse(listing.toString(), listing.getBoolean("isError"))
                 assertTrue(listing.getJSONArray("content").getJSONObject(0).getString("text").contains("com.android.settings"))
-                send("""{"jsonrpc":"2.0","id":3,"method":"dsh-go/phone-run-end","params":{"v":1,"sessionId":"test","runId":"r1","completion":"completed"}}""")
+                send("""{"jsonrpc":"2.0","id":3,"method":"hermes-go/phone-run-end","params":{"v":1,"sessionId":"test","runId":"r1","completion":"completed"}}""")
                 assertTrue(JSONObject(reader.readLine()).has("result"))
                 assertTrue(apps(4).getBoolean("isError"))
             }

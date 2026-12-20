@@ -521,7 +521,7 @@ class DeviceTests(unittest.TestCase):
                 req = bridge.requests[0]["params"]
                 self.assertEqual(req["name"], "screen")
                 self.assertEqual(req["arguments"], {"background": True, "image": True, "detail": True})
-                self.assertEqual(bridge.hellos[0], {"dshPhone": 1, "token": "tok-123"})
+                self.assertEqual(bridge.hellos[0], {"hermesPhone": 1, "token": "tok-123"})
 
                 data2, img2 = dev.call("tap_xy", {"observation": "b3", "x": 42, "y": 36})
                 self.assertEqual(data2["observation"], "b4")
@@ -660,7 +660,7 @@ class DeviceTests(unittest.TestCase):
                             "collectedAt": "t",
                             "section": "appErrors",
                             "text": "log",
-                            "reportPath": "/root/.dsh/dsh-app/diagnostics.md",
+                            "reportPath": "/root/.hermes/diagnostics.md",
                             "refreshed": False,
                         }
                     )
@@ -691,8 +691,8 @@ class DeviceTests(unittest.TestCase):
                 self.assertEqual(data["text"], "log")
 
                 dev2.call("clipboard", {"action": "read"})
-                caller1 = seen[0]["params"]["_meta"]["dsh-go/phone-caller"]
-                caller2 = seen[1]["params"]["_meta"]["dsh-go/phone-caller"]
+                caller1 = seen[0]["params"]["_meta"]["hermes-go/phone-caller"]
+                caller2 = seen[1]["params"]["_meta"]["hermes-go/phone-caller"]
                 self.assertEqual(caller1["v"], 1)
                 self.assertEqual(caller1["runLifecycle"], 1)
                 self.assertEqual(caller1["sessionId"], caller2["sessionId"])
@@ -701,7 +701,7 @@ class DeviceTests(unittest.TestCase):
                 self.assertNotEqual(caller1["sessionId"], "")
                 for request in seen:
                     if request["method"] == "tools/call":
-                        self.assertEqual(request["params"]["_meta"]["dsh-go/phone-caller"]["runLifecycle"], 1)
+                        self.assertEqual(request["params"]["_meta"]["hermes-go/phone-caller"]["runLifecycle"], 1)
 
                 data, _ = dev1.call("android_shell", {"command": "id", "timeout_ms": 1500})
                 self.assertTrue(data["started"])
@@ -732,7 +732,7 @@ class DeviceTests(unittest.TestCase):
                 data, _ = dev1.call("handoff", {"reason": "请手动验证", "display": "background", "timeout_ms": 5000})
                 self.assertEqual(seen[-1]["params"]["arguments"], {"reason": "请手动验证"})
                 self.assertEqual(data["observation"], "s7")
-                self.assertTrue(all(r["params"]["_meta"]["dsh-go/phone-caller"]["v"] == 1 for r in bridge.requests if r["method"] == "tools/call"))
+                self.assertTrue(all(r["params"]["_meta"]["hermes-go/phone-caller"]["v"] == 1 for r in bridge.requests if r["method"] == "tools/call"))
             finally:
                 dev1.close()
                 dev2.close()
@@ -762,7 +762,7 @@ class DeviceTests(unittest.TestCase):
                     "action": "ask", "question": "选哪些？", "choices": ["A", "B"],
                     "free_form": False, "multi_select": True, "timeout_ms": 5000,
                 })
-                self.assertEqual(seen[-1]["params"]["_meta"]["dsh-go/phone-caller"]["runLifecycle"], 1)
+                self.assertEqual(seen[-1]["params"]["_meta"]["hermes-go/phone-caller"]["runLifecycle"], 1)
                 data, _ = dev.call("mascot", {"action": "show", "mood": "happy"})
                 self.assertFalse(data["visible"])
                 self.assertEqual(data["text"], "你好")
@@ -912,7 +912,7 @@ class DeviceTests(unittest.TestCase):
 
     def test_process_exit_sends_run_end_best_effort(self) -> None:
         def handler(request: dict[str, Any]) -> dict[str, Any]:
-            if request.get("method") == "dsh-go/phone-run-end":
+            if request.get("method") == "hermes-go/phone-run-end":
                 return {}
             if request.get("method") == "tools/call":
                 return text_result("屏幕 s1·Proc")
@@ -937,15 +937,15 @@ class DeviceTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             deadline = time.monotonic() + 2
             while time.monotonic() < deadline:
-                ended = [r for r in bridge.requests if r.get("method") == "dsh-go/phone-run-end"]
+                ended = [r for r in bridge.requests if r.get("method") == "hermes-go/phone-run-end"]
                 if ended:
                     break
                 time.sleep(0.02)
             calls = [r for r in bridge.requests if r.get("method") == "tools/call"]
-            ended = [r for r in bridge.requests if r.get("method") == "dsh-go/phone-run-end"]
+            ended = [r for r in bridge.requests if r.get("method") == "hermes-go/phone-run-end"]
             self.assertEqual(len(calls), 1)
             self.assertEqual(len(ended), 1)
-            call_meta = calls[0]["params"]["_meta"]["dsh-go/phone-caller"]
+            call_meta = calls[0]["params"]["_meta"]["hermes-go/phone-caller"]
             end_params = ended[0]["params"]
             self.assertEqual(end_params["v"], 1)
             self.assertEqual(end_params["sessionId"], call_meta["sessionId"])
