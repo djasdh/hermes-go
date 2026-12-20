@@ -1198,7 +1198,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
       builder: (context, constraints) {
         final compact = constraints.maxWidth < 430;
         return Padding(
-          padding: const EdgeInsets.fromLTRB(14, 8, 14, 6),
+          padding: EdgeInsets.fromLTRB(compact ? 10 : 14, 8, compact ? 10 : 14, 6),
           child: Row(
             children: [
               _CircleButton(
@@ -1206,19 +1206,18 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
                 tooltip: '历史会话',
                 onTap: () => unawaited(showHermesHistorySheet(context, _controller)),
               ),
-              const SizedBox(width: 12),
+              SizedBox(width: compact ? 8 : 12),
               if (_inHeader) ...[
                 _flight.slot(
                   header: true,
                   child: MiniPetAvatar(
-                    key: ValueKey(_controller.sessionId),
                     mood: miniPet.mood,
                     toolName: miniPet.toolName,
                     toolSeed: miniPet.toolSeed,
                     celebrate: miniPet.celebrate,
                   ),
                 ),
-                const SizedBox(width: 10),
+                SizedBox(width: compact ? 8 : 10),
               ],
               Expanded(
                 child: Text(
@@ -1237,7 +1236,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
                 const SizedBox(width: 6),
               ],
               _LiveButton(onTap: _openLive),
-              const SizedBox(width: 8),
+              SizedBox(width: compact ? 6 : 8),
               _CircleButton(icon: Icons.more_horiz_rounded, tooltip: '更多', onTap: () => unawaited(_showMoreSheet())),
             ],
           ),
@@ -1250,7 +1249,11 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
     final scheme = Theme.of(context).colorScheme;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final petSize = (constraints.maxHeight * 0.32).clamp(148.0, 184.0).toDouble();
+        // 相对旧版 148–184dp 整体放大 50% 到 222–276dp；窄屏按可用宽度收口，
+        // 外层可滚动，避免被父约束缩回或裁剪。
+        final sizeByHeight = (constraints.maxHeight * 0.48).clamp(222.0, 276.0).toDouble();
+        final sizeByWidth = (constraints.maxWidth - 48).clamp(0.0, 276.0).toDouble();
+        final petSize = sizeByHeight.clamp(0.0, sizeByWidth).toDouble();
         return SingleChildScrollView(
           physics: const ClampingScrollPhysics(),
           child: ConstrainedBox(
@@ -1912,7 +1915,7 @@ class _PetEntry extends _ChatEntry {
   final bool exiting;
 
   @override
-  String get itemKey => exiting ? 'pet:outgoing' : 'pet:current:${state.session}';
+  String get itemKey => exiting ? 'pet:outgoing' : 'pet:current';
 }
 
 sealed class _ContentEntry extends _ChatEntry {

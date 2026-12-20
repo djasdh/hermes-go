@@ -17,6 +17,8 @@ class MascotAvatarArtTest {
         assertClose(1f, rest.ballScaleY)
         assertClose(1f, rest.eyeScaleY)
         assertFalse(rest.happyEyes)
+        // 平视中性眼位在脸部中部，与工具正视帧 y=156.5 同高。
+        assertClose(156.5f, MascotAvatarArt.EYE_CENTER_Y)
 
         val inhale = MascotAvatarArt.pose(MascotMood.IDLE, speaking = false, phase = 4000f / 6250f)
         assertClose(272f / 260f, inhale.ballScaleX)

@@ -215,7 +215,7 @@ Future<void> _pumpFrames(WidgetTester tester, double seconds) async {
   }
 }
 
-Future<void> _settleTurn(WidgetTester tester, {int milliseconds = 900}) async {
+Future<void> _settleTurn(WidgetTester tester, {int milliseconds = 2500}) async {
   await tester.pump(Duration(milliseconds: milliseconds));
   await tester.pump(const Duration(milliseconds: 40));
 }
@@ -623,14 +623,17 @@ void main() {
     expect(mini.toolSeed, turn.toolSeed);
     expect(mini.toolSeed, isNot(firstSeed));
 
-    // 子代理优先于仍在运行的工具。
+    // 子代理优先于仍在运行的工具（先让视觉过渡到达分身，再结束回合）。
     controller.hasActiveSubagents = true;
     controller.emit();
     await tester.pump();
     expect(tester.widget<MiniPetAvatar>(find.byType(MiniPetAvatar)).mood, PetMood.agents);
     expect(tester.widget<TurnPetAvatar>(find.byType(TurnPetAvatar)).mood, PetMood.agents);
+    await _pumpFrames(tester, 1.2);
+    expect(find.byKey(const ValueKey('hermes-mini-pet-agents')), findsOneWidget);
+    expect(find.byKey(const ValueKey('hermes-turn-pet-agents')), findsOneWidget);
 
-    // 工具与子代理一起完成：先合体，再成功轻跳，最后待机。
+    // 工具与子代理一起完成：先完整合体，再成功轻跳，最后待机。
     secondTool.running = false;
     controller.hasActiveSubagents = false;
     controller.turnRunning = false;
@@ -638,15 +641,15 @@ void main() {
     controller.emit();
     await tester.pump();
     expect(find.byKey(const ValueKey('hermes-mini-pet-agents')), findsOneWidget);
-    await tester.pump(const Duration(milliseconds: 620));
+    await _pumpFrames(tester, 0.75);
     expect(find.byKey(const ValueKey('hermes-mini-pet-completed')), findsOneWidget);
     expect(find.byKey(const ValueKey('hermes-turn-pet-completed')), findsOneWidget);
-    await tester.pump(const Duration(milliseconds: 800));
+    await _pumpFrames(tester, 1.0);
     expect(find.byKey(const ValueKey('hermes-mini-pet-idle')), findsOneWidget);
     expect(find.byKey(const ValueKey('hermes-turn-pet-idle')), findsOneWidget);
   });
 
-  testWidgets('connecting, reconnecting and installing show single-ball spin in empty and conversation states', (
+  testWidgets('connecting, reconnecting and installing show in-place spin in empty and conversation states', (
     tester,
   ) async {
     final harness = await _mountChat(tester);
@@ -661,8 +664,14 @@ void main() {
     );
     controller.emit();
     await tester.pump();
-    expect(tester.widget<PetView>(find.byType(PetView)).controller.mood, PetMood.spin);
-
+    final spinController = tester.widget<PetView>(find.byType(PetView)).controller;
+    expect(spinController.mood, PetMood.spin);
+    await _pumpFrames(tester, 0.3);
+    final spinPose = spinController.visualPose().actors.single;
+    expect(spinPose.center, const Offset(160, 160));
+    expect(spinPose.width, 260);
+    expect(spinPose.eyes[0].center.dy, 156.5);
+    expect(spinPose.eyes[1].center.dy, 156.5);
     controller.status = const HermesRuntimeStatus(
       phase: HermesRuntimePhase.running,
       connection: 'reconnecting',
@@ -690,6 +699,32 @@ void main() {
     expect(tester.widget<MiniPetAvatar>(find.byType(MiniPetAvatar)).mood, PetMood.spin);
     expect(tester.widget<TurnPetAvatar>(find.byType(TurnPetAvatar)).mood, PetMood.spin);
     expect(find.byKey(const ValueKey('hermes-mini-pet-spin')), findsOneWidget);
+    final miniSpin =
+        (tester
+                    .widget<CustomPaint>(
+                      find.descendant(of: find.byType(MiniPetAvatar), matching: find.byType(CustomPaint)),
+                    )
+                    .painter!
+                as MiniPetPainter)
+            .pose
+            .actors
+            .single;
+    final turnSpin =
+        (tester
+                    .widget<CustomPaint>(
+                      find.descendant(of: find.byType(TurnPetAvatar), matching: find.byType(CustomPaint)),
+                    )
+                    .painter!
+                as MiniPetPainter)
+            .pose
+            .actors
+            .single;
+    for (final actor in [miniSpin, turnSpin]) {
+      expect(actor.center, const Offset(160, 160));
+      expect(actor.width, 260);
+      expect(actor.eyes[0].center.dy, 156.5);
+      expect(actor.eyes[1].center.dy, 156.5);
+    }
 
     controller.status = _connectedStatus;
     controller.emit();
@@ -795,5 +830,63 @@ void main() {
     expect(find.byType(Image), findsOneWidget);
     expect(find.text('图片'), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('60dp/63dp mascots and enlarged empty mascot are actually visible at 1.5x without clipping', (
+    tester,
+  ) async {
+    final harness = await _mountChat(tester);
+    final controller = harness.controller;
+
+    // 空会话中央吉祥物相对旧版 148–184dp 放大 50%（222–276dp）。
+    final emptySize = tester.getSize(find.byType(PetView));
+    expect(emptySize.width, greaterThanOrEqualTo(222));
+    expect(emptySize.height, greaterThanOrEqualTo(222));
+    expect(emptySize.width, lessThanOrEqualTo(276));
+
+    // 顶栏 42→63dp、轮次 40→60dp，实际布局尺寸必须被放大而非被约束缩回。
+    controller.messages.addAll([
+      HermesChatMessage(id: 1, role: HermesChatRole.user, text: '看尺寸'),
+      HermesChatMessage(id: 2, role: HermesChatRole.assistant, text: '好的'),
+    ]);
+    controller.emit();
+    await tester.pump();
+    await _pumpFrames(tester, 1.0);
+    final miniSize = tester.getSize(find.byType(MiniPetAvatar));
+    final turnSize = tester.getSize(find.byType(TurnPetAvatar));
+    expect(miniSize, const Size(63, 63));
+    expect(turnSize, const Size(60, 60));
+    expect(miniSize.width / 42, greaterThanOrEqualTo(1.5));
+    expect(turnSize.width / 40, greaterThanOrEqualTo(1.5));
+    // 顶栏与消息条目实际未被裁剪到更小。
+    final miniRect = tester.getRect(find.byType(MiniPetAvatar));
+    final turnRect = tester.getRect(find.byType(TurnPetAvatar));
+    expect(miniRect.height, 63);
+    expect(turnRect.height, 60);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('narrow 320dp screen fits enlarged top-bar/turn avatars and enlarged empty mascot', (tester) async {
+    final harness = await _mountChat(tester);
+    tester.view.physicalSize = const Size(960, 1704); // 320×568 @3x
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    final emptySize = tester.getSize(find.byType(PetView));
+    expect(emptySize.width, greaterThanOrEqualTo(222));
+    expect(emptySize.height, greaterThanOrEqualTo(222));
+    expect(emptySize.width, lessThanOrEqualTo(272));
+    expect(emptySize.height, lessThanOrEqualTo(272));
+    expect(tester.takeException(), isNull);
+
+    harness.controller.messages.addAll([
+      HermesChatMessage(id: 1, role: HermesChatRole.user, text: '窄屏检查'),
+      HermesChatMessage(id: 2, role: HermesChatRole.assistant, text: '已显示'),
+    ]);
+    harness.controller.emit();
+    await tester.pump();
+    await _pumpFrames(tester, 1.0);
+    expect(tester.getSize(find.byType(MiniPetAvatar)), const Size(63, 63));
+    expect(tester.getSize(find.byType(TurnPetAvatar)), const Size(60, 60));
+    expect(tester.takeException(), isNull, reason: '320dp 窄屏顶栏/消息行不能溢出');
   });
 }

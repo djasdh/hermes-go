@@ -245,6 +245,57 @@ PetToolMorphFrame resolveToolMorphFrame(double elapsed, {int toolSeed = 0, bool 
   return _holdFrame(_normalSource(order.first), order.first);
 }
 
+/// 当前已经开始、必须自然走完的最小工具形变需要播放到的绝对时间。
+///
+/// Flow 3 中每组形状先停在标准帧，再依次做膨胀 / 收缩并回到标准帧，最后才做
+/// 400ms 主形状切换。因此：
+/// - 停在标准帧的初始 / 收尾停留里，可以直接过渡（返回 null）；
+/// - 一旦开始组内膨胀 / 收缩，返回本轮最后一次回到标准帧的绝对时间，确保
+///   膨胀后的收缩回弹完整播完；
+/// - 主形状 400ms 切换已经开始时，返回切换完成（下一形状标准帧）的绝对时间。
+double? petToolMorphFinishTime(double elapsed, {int toolSeed = 0}) {
+  if (!elapsed.isFinite || elapsed <= 0) return null;
+  final cycle = (elapsed / _cycleSeconds).floor();
+  final cycleStart = cycle * _cycleSeconds;
+  final localCycle = (elapsed - cycleStart).clamp(0.0, _cycleSeconds).toDouble();
+  final order = _cycleOrder(toolSeed, cycle);
+
+  var cursor = 0.0;
+  for (var i = 0; i < order.length; i++) {
+    final kind = order[i];
+    final internal = _internalDurations[kind]!;
+    final total = internal + petToolShapeTransitionSeconds;
+    final isLast = i == order.length - 1;
+    if (localCycle < cursor + total - 1e-12 || isLast) {
+      final local = (localCycle - cursor).clamp(0.0, total).toDouble();
+      if (local < internal - 1e-12) {
+        final segments = _segments[kind]!;
+        var segmentStart = 0.0;
+        var firstMorph = -1.0;
+        var lastMorphEnd = -1.0;
+        for (final segment in segments) {
+          final segmentEnd = segmentStart + segment.duration;
+          if (!identical(segment.from, segment.to)) {
+            if (firstMorph < 0) firstMorph = segmentStart;
+            lastMorphEnd = segmentEnd;
+          }
+          segmentStart = segmentEnd;
+        }
+        if (firstMorph < 0 || local <= firstMorph + 1e-9 || local >= lastMorphEnd - 1e-9) {
+          // 尚未开始形变，或已经回到标准帧的收尾停留：当前就是稳定形状。
+          return null;
+        }
+        return cycleStart + cursor + lastMorphEnd;
+      }
+      // 组间 400ms 主形状过渡：已经开始就走到下一形状的标准帧。
+      if (local < total - 1e-9) return cycleStart + cursor + total;
+      return null;
+    }
+    cursor += total;
+  }
+  return null;
+}
+
 PetToolMorphFrame _resolveInternal(PetToolShapeKind kind, double local) {
   final segments = _segments[kind]!;
   var cursor = 0.0;
@@ -395,6 +446,20 @@ PetToolMorphFrame retractToolMorphFrame(PetToolMorphFrame frame, double retracti
     fromSource: frame.fromSource,
     toSource: circle,
   );
+}
+
+/// 平滑过渡两个 320×320 画布坐标下的轮廓路径（共用顶部中心对齐的等距采样）。
+Path lerpPetContours(Path from, Path to, double t) {
+  final u = t.clamp(0.0, 1.0).toDouble();
+  if (u <= 0) return from;
+  if (u >= 1) return to;
+  final a = _sampleContour(from, petToolMorphSamples);
+  final b = _sampleContour(to, petToolMorphSamples);
+  final path = Path()..moveTo(_lerp(a[0].dx, b[0].dx, u), _lerp(a[0].dy, b[0].dy, u));
+  for (var i = 1; i < petToolMorphSamples; i++) {
+    path.lineTo(_lerp(a[i].dx, b[i].dx, u), _lerp(a[i].dy, b[i].dy, u));
+  }
+  return path..close();
 }
 
 double _lerp(double a, double b, double t) => a + (b - a) * t;

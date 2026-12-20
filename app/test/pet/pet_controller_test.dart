@@ -5,6 +5,7 @@ import 'dart:ui' show Offset, Size;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hermes_go/pet/pet_controller.dart';
+import 'package:hermes_go/pet/pet_painter.dart';
 import 'package:hermes_go/pet/pet_theme.dart';
 
 void advance(PetController c, double seconds, {double dt = 1 / 60}) {
@@ -49,6 +50,8 @@ void main() {
     c.setAmbient(null);
     expect(c.ambient, isNull);
     expect(c.mood, PetMood.idle);
+    expect(c.needsFullRate, isTrue, reason: '经中性姿态的视觉过渡期间仍需全帧率');
+    advance(c, 2.0);
     expect(c.needsFullRate, isFalse);
 
     // PetMood.idle 与 null 等价。
@@ -275,6 +278,45 @@ void main() {
     c.flashMood(PetMood.alert, 0.3);
     expect(c.merging, isFalse);
     expect(c.mood, PetMood.alert);
+  });
+
+  test('controller poses keep neutral eyes horizontal, spin stays in place, and transitions pass neutral', () {
+    final c = PetController();
+    addTearDown(c.dispose);
+    final neutral = buildControllerPose(c).actors.single;
+    expect(neutral.center, const Offset(160, 160));
+    expect(neutral.width, 260);
+    expect(neutral.eyes[0].center, const Offset(124, 156.5));
+    expect(neutral.eyes[1].center, const Offset(194, 156.5));
+
+    // 初始化原地自转：主体固定居中，眼睛平视水平扫过。
+    c.setAmbient(PetMood.spin);
+    advance(c, 0.3);
+    final spin = buildControllerPose(c).actors.single;
+    expect(spin.center, const Offset(160, 160));
+    expect(spin.width, 260);
+    expect(spin.eyes[0].center.dy, 156.5);
+    expect(spin.eyes[1].center.dy, 156.5);
+    expect(spin.eyes[0].center, isNot(const Offset(124, 156.5)));
+
+    // 自转转完后经统一中性姿态衔接 wake，再回待机；全程不出现旧上看眼位。
+    c.setAmbient(null);
+    c.flashMood(PetMood.wake, 0.9);
+    var sawNeutral = false;
+    for (var i = 0; i < 180; i++) {
+      c.tick(1 / 60);
+      final pose = buildControllerPose(c);
+      final actor = pose.actors.single;
+      expect(actor.eyes[0].center.dy, closeTo(actor.eyes[1].center.dy, 1e-6));
+      if ((actor.center - const Offset(160, 160)).distance < 0.2 &&
+          (actor.width - 260).abs() < 0.2 &&
+          actor.eyes[0].center == const Offset(124, 156.5) &&
+          actor.eyes[1].center == const Offset(194, 156.5)) {
+        sawNeutral = true;
+      }
+    }
+    expect(sawNeutral, isTrue, reason: '自转结束与唤醒之间经过标准圆平视中间姿态');
+    expect(c.mood, PetMood.idle);
   });
 
   test('reducedMotion can be toggled through setter', () {

@@ -7,7 +7,7 @@ import 'package:flutter/painting.dart';
 /// - [sleeping]：长闲置后的休眠闭眼；
 /// - [poked]：单击被戳时的压缩回弹；
 /// - [lookAround]：张望六方向巡视（curious 为疑惑歪头）；
-/// - [spin]：Chat 初始化时的单球转圈（[loading] 保留给 Live）。
+/// - [spin]：Chat 初始化 / 加载时的原地自转（[loading] 保留给 Live）。
 enum PetMood {
   idle,
   thinking,
@@ -92,7 +92,7 @@ abstract final class PetColors {
   static const Color badgeInk = Color(0xFF101C4A);
 }
 
-/// 顶栏 42×42 小宠物徽标的工具分类。
+/// 顶栏 63×63 小宠物徽标的工具分类。
 enum MiniPetToolKind { generic, phone, search, terminal }
 
 /// 把任意工具名归入四种可绘制的徽标类别。

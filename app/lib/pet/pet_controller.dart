@@ -1,9 +1,12 @@
 import 'dart:math' as math;
 
+import 'package:flutter/animation.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/painting.dart';
 
+import 'pet_painter.dart';
 import 'pet_theme.dart';
+
+enum _ControllerVisualStage { playing, finishing, toNeutral, neutral, intro, merge }
 
 /// 蓝色吉祥物的状态机与交互物理。
 ///
@@ -95,12 +98,32 @@ class PetController extends ChangeNotifier {
   /// 拉伸轴方向（弧度），让身体长轴沿拖拽方向。
   double dragAngle = 0;
 
+  // ── 视觉过渡（经过统一中性姿态）─────────────────────────────────
+  PetMood _vMood = PetMood.idle;
+  PetMood _vGoal = PetMood.idle;
+  double _vPhase = 0;
+  _ControllerVisualStage _vStage = _ControllerVisualStage.playing;
+  double _vStageElapsed = 0;
+  double? _vFinishTarget;
+  PetPose? _vExitPose;
+  PetPose? _vMergeStartPose;
+
+  static const double _neutralSeconds = 0.15;
+  static const double _neutralHoldSeconds = 0.03;
+  static const double _introSeconds = 0.15;
+
   bool get dragActive =>
       dragging || dragOffset.distance > 0.25 || dragVelocity.distance > 1 || dragStretch.abs() > 0.012;
 
   /// 是否应该用 60fps 驱动（待机 / 休眠用 20fps）。
   bool get needsFullRate =>
-      _transient != null || (_ambient != null && _ambient != PetMood.idle) || _merging || dragging || dragActive;
+      _transient != null ||
+      (_ambient != null && _ambient != PetMood.idle) ||
+      _merging ||
+      dragging ||
+      dragActive ||
+      _vStage != _ControllerVisualStage.playing ||
+      _vMood != PetMood.idle;
 
   /// 写入父级环境状态；null 或 [PetMood.idle] 表示回到普通待机。
   ///
@@ -113,6 +136,7 @@ class PetController extends ChangeNotifier {
     if (previous == normalized) return;
 
     final wasAgents = previous == PetMood.agents;
+    final visualBefore = visualPose();
 
     _ambient = normalized;
     _idleElapsed = 0;
@@ -127,12 +151,20 @@ class PetController extends ChangeNotifier {
       // 离开多子代理：先播放三球合体，合体完成后再进入目标状态。
       _merging = true;
       _mergeElapsed = 0;
+      if (!reducedMotion) {
+        _vMergeStartPose = visualBefore;
+        _vStage = _ControllerVisualStage.merge;
+        _vStageElapsed = 0;
+        _vFinishTarget = null;
+        _vExitPose = null;
+      }
     } else {
       _merging = false;
       _mergeElapsed = 0;
     }
 
     _moodElapsed = 0;
+    _syncVisualTarget();
     notifyListeners();
   }
 
@@ -147,6 +179,7 @@ class PetController extends ChangeNotifier {
     _merging = false;
     _mergeElapsed = 0;
     _moodElapsed = 0;
+    _syncVisualTarget(force: true);
     notifyListeners();
   }
 
@@ -154,6 +187,14 @@ class PetController extends ChangeNotifier {
   void setReducedMotion(bool value) {
     if (reducedMotion == value) return;
     reducedMotion = value;
+    if (reducedMotion) {
+      _snapVisual(mood);
+    } else {
+      _vGoal = mood;
+      _vStage = _ControllerVisualStage.playing;
+      _vMood = mood;
+      _vPhase = 0;
+    }
     notifyListeners();
   }
 
@@ -164,6 +205,7 @@ class PetController extends ChangeNotifier {
     _transient = PetMood.wake;
     _transientLeft = wakeSeconds;
     _moodElapsed = 0;
+    _syncVisualTarget(force: true);
   }
 
   // ── 指针跟随 ──────────────────────────────────────────────────────
@@ -296,7 +338,224 @@ class PetController extends ChangeNotifier {
     lookY += ((pointerActive ? _lookTarget.dy : 0) - lookY) * lk;
 
     _stepDrag(dt);
+    _syncVisualTarget();
+    _advanceVisual(dt);
     notifyListeners();
+  }
+
+  PetPose visualPose() => _visualPose();
+
+  void _snapVisual(PetMood target) {
+    _vStage = _ControllerVisualStage.playing;
+    _vMood = target;
+    _vGoal = target;
+    _vPhase = 0;
+    _vStageElapsed = 0;
+    _vFinishTarget = null;
+    _vExitPose = null;
+    _vMergeStartPose = null;
+  }
+
+  void _syncVisualTarget({bool force = false}) {
+    final target = mood;
+    if (reducedMotion) {
+      if (force || _vStage != _ControllerVisualStage.playing || _vMood != target) _snapVisual(target);
+      return;
+    }
+    if (_vStage == _ControllerVisualStage.merge) {
+      _vGoal = target;
+      return;
+    }
+    if (!force && _vGoal == target) return;
+    _vGoal = target;
+    if (_vStage != _ControllerVisualStage.playing) return;
+    if (_vMood == target && !force) return;
+    if (force && _vMood == target) {
+      _vPhase = 0;
+      return;
+    }
+    if (_vMood == PetMood.agents) {
+      final start = _visualPose();
+      _vMergeStartPose = start;
+      _vStage = _ControllerVisualStage.merge;
+      _vStageElapsed = 0;
+      _vFinishTarget = null;
+      _vExitPose = null;
+      return;
+    }
+    final finish = petMoodFinishTime(_vMood, _vPhase);
+    if (finish != null && finish > _vPhase + 1e-6) {
+      _vStage = _ControllerVisualStage.finishing;
+      _vFinishTarget = finish;
+      return;
+    }
+    _beginVisualExit();
+  }
+
+  void _beginVisualExit() {
+    final pose = _visualPose();
+    if (_isNeutralPose(pose)) {
+      _startVisualFromNeutral();
+      return;
+    }
+    _vExitPose = pose;
+    _vStage = _ControllerVisualStage.toNeutral;
+    _vStageElapsed = 0;
+  }
+
+  bool _isNeutralPose(PetPose pose) {
+    if (pose.actors.length != 1 || pose.opacity < 0.999 || pose.spots.any((s) => s.opacity > 0.001)) return false;
+    final actor = pose.actors.single;
+    if (actor.bodyPath != null || actor.opacity < 0.999) return false;
+    if (actor.wave >= 0 && actor.waveOpacity > 0.001) return false;
+    if ((actor.center - const Offset(160, 160)).distance > 0.05) return false;
+    if ((actor.width - 260).abs() > 0.05 || (actor.height - 260).abs() > 0.05) return false;
+    if (actor.cornerRadius < 129.999 || actor.rotation.abs() > 1e-4) return false;
+    if (actor.eyes.length != 2) return false;
+    const expected = <Offset>[Offset(124, 156.5), Offset(194, 156.5)];
+    for (var i = 0; i < 2; i++) {
+      final eye = actor.eyes[i];
+      if ((eye.center - expected[i]).distance > 0.05) return false;
+      if ((eye.size.width - 30).abs() > 0.05 || (eye.size.height - 49).abs() > 0.05) return false;
+      if (eye.rotation.abs() > 1e-4 || eye.smile > 1e-4 || eye.opacity < 0.999) return false;
+    }
+    return true;
+  }
+
+  void _startVisualFromNeutral() {
+    final target = mood;
+    _vGoal = target;
+    _vMood = target;
+    _vPhase = 0;
+    _vStageElapsed = 0;
+    _vFinishTarget = null;
+    _vExitPose = null;
+    _vMergeStartPose = null;
+    if (!reducedMotion && (target == PetMood.tool || petMoodNeedsNeutralIntro(target))) {
+      _vStage = _ControllerVisualStage.intro;
+    } else {
+      _vStage = _ControllerVisualStage.playing;
+    }
+  }
+
+  void _advanceVisual(double dt) {
+    var remaining = dt;
+    var guard = 0;
+    while (remaining > 1e-9 && guard++ < 12) {
+      switch (_vStage) {
+        case _ControllerVisualStage.playing:
+          _vPhase += remaining;
+          return;
+        case _ControllerVisualStage.finishing:
+          final target = _vFinishTarget;
+          if (target == null) return;
+          final previous = _vPhase;
+          _vPhase += remaining;
+          if (_vPhase >= target - 1e-9) {
+            final consumed = target - previous;
+            _vPhase = target;
+            _vFinishTarget = null;
+            remaining -= consumed > 0 ? consumed : 0;
+            _beginVisualExit();
+            continue;
+          }
+          return;
+        case _ControllerVisualStage.toNeutral:
+          final previous = _vStageElapsed;
+          _vStageElapsed += remaining;
+          if (_vStageElapsed >= _neutralSeconds - 1e-9) {
+            final consumed = _neutralSeconds - previous;
+            _vStageElapsed = _neutralSeconds;
+            remaining -= consumed > 0 ? consumed : 0;
+            _vMood = PetMood.idle;
+            _vPhase = 0;
+            _vStage = _ControllerVisualStage.neutral;
+            _vStageElapsed = 0;
+            continue;
+          }
+          return;
+        case _ControllerVisualStage.neutral:
+          final previous = _vStageElapsed;
+          _vStageElapsed += remaining;
+          if (_vStageElapsed >= _neutralHoldSeconds - 1e-9) {
+            final consumed = _neutralHoldSeconds - previous;
+            remaining -= consumed > 0 ? consumed : 0;
+            _vStageElapsed = 0;
+            _startVisualFromNeutral();
+            continue;
+          }
+          return;
+        case _ControllerVisualStage.intro:
+          final previous = _vStageElapsed;
+          _vStageElapsed += remaining;
+          if (_vStageElapsed >= _introSeconds - 1e-9) {
+            final consumed = _introSeconds - previous;
+            _vStageElapsed = _introSeconds;
+            remaining -= consumed > 0 ? consumed : 0;
+            final goal = mood;
+            if (goal == _vMood) {
+              _vStage = _ControllerVisualStage.playing;
+              _vPhase = 0;
+              _vGoal = goal;
+              continue;
+            }
+            _vGoal = goal;
+            _beginVisualExit();
+            continue;
+          }
+          return;
+        case _ControllerVisualStage.merge:
+          final previous = _vStageElapsed;
+          _vStageElapsed += remaining;
+          if (_vStageElapsed >= mergeSeconds - 1e-9) {
+            final consumed = mergeSeconds - previous;
+            _vStageElapsed = mergeSeconds;
+            remaining -= consumed > 0 ? consumed : 0;
+            _vMood = PetMood.idle;
+            _vPhase = 0;
+            _vStage = _ControllerVisualStage.playing;
+            _vMergeStartPose = null;
+            _vGoal = mood;
+            _startVisualFromNeutral();
+            continue;
+          }
+          return;
+      }
+    }
+  }
+
+  PetPose _visualPose() {
+    if (_vStage == _ControllerVisualStage.neutral) return buildPetNeutralPose();
+    if (_vStage == _ControllerVisualStage.merge) {
+      final start = _vMergeStartPose ?? buildPetNeutralPose();
+      final p = (_vStageElapsed / mergeSeconds).clamp(0.0, 1.0).toDouble();
+      return buildAgentsMergePoseFrom(start, Curves.easeInOut.transform(p));
+    }
+    if (_vStage == _ControllerVisualStage.toNeutral) {
+      final p = (_vStageElapsed / _neutralSeconds).clamp(0.0, 1.0).toDouble();
+      final eased = Curves.easeInOut.transform(p);
+      if (_vMood == PetMood.tool) {
+        return buildMoodPose(PetMood.tool, elapsed: _vPhase, toolSeed: 0, toolRetraction: eased);
+      }
+      return lerpPetPose(_vExitPose ?? buildPetNeutralPose(), buildPetNeutralPose(), eased);
+    }
+    if (_vStage == _ControllerVisualStage.intro) {
+      final p = (_vStageElapsed / _introSeconds).clamp(0.0, 1.0).toDouble();
+      final eased = Curves.easeInOut.transform(p);
+      if (_vMood == PetMood.tool) {
+        return buildMoodPose(PetMood.tool, elapsed: 0, toolSeed: 0, toolRetraction: 1 - eased);
+      }
+      final target = buildMoodPose(_vMood, elapsed: 0, time: 0);
+      return lerpPetPose(buildPetNeutralPose(), target, eased);
+    }
+    final looking = _vMood == PetMood.idle && !pointerActive && !reducedMotion && _vPhase >= 12.5 && _vPhase < 17.9;
+    return buildMoodPose(
+      looking ? PetMood.lookAround : _vMood,
+      elapsed: reducedMotion ? 0 : (looking ? _vPhase - 12.5 : _vPhase),
+      time: time,
+      reducedMotion: reducedMotion,
+      toolSeed: 0,
+    );
   }
 
   void _stepDrag(double dt) {

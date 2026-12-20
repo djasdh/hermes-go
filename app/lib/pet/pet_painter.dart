@@ -7,29 +7,33 @@ import 'pet_theme.dart';
 import 'pet_tool_morph.dart';
 
 // ───────────────────────────────────────────────────────────────────────────
-// 设计画布：320×320，主体 260，圆心 (160,160)，眼睛左上角 (109,72)/(179,72)。
-// 以设计稿的矢量图层和原型连线为基准，交互时叠加指针和弹簧偏移。
+// 设计画布：320×320，主体 260，圆心 (160,160)，平视眼睛左上角 (109,132)/(179,132)。
+// 平视正前方时两眼中心在同一水平线 y=156.5（脸部中部，与工具正视帧一致）；
+// 向上移动眼睛只用于明确的抬眼向上看动作，交互时再叠加指针和弹簧偏移。
 // ───────────────────────────────────────────────────────────────────────────
 
 const double _kCanvas = 320;
 const Offset _kCenter = Offset(160, 160);
 
 /// 相对身体中心的两眼位置（左上角坐标换算后的中心）。
-const Offset _kEyeLeft = Offset(-36, -63.5);
-const Offset _kEyeRight = Offset(34, -63.5);
+const Offset _kEyeLeft = Offset(-36, -3.5);
+const Offset _kEyeRight = Offset(34, -3.5);
 const Size _kEyeSize = Size(30, 49);
 
 /// 思考 / 倾听 / 张望等关键帧的节奏。
 const double _frameSeconds = 0.9;
 
-/// 工具态眼睛固定中心（x 124 / 194，y 156.5），形状变形时保持不动。
+/// 平视中性眼位中心 y（320×320 画布），与工具正视眼位同高。
+const double _kNeutralEyeY = 156.5;
+
+/// 工具态眼睛固定中心（x 124 / 194，y 156.5），与平视中性眼位在同一条水平线。
 const Offset _kToolEyeLeft = Offset(124, 156.5);
 const Offset _kToolEyeRight = Offset(194, 156.5);
 
-/// Chat 初始化单球转圈：一个 130 直径的大球沿半径 64 的圆轨道公转。
-const double _spinPeriod = 1.4;
-const double _spinBallDiameter = 130;
-const double _spinOrbitRadius = 64;
+/// Chat 初始化原地自转（Figma Flow 2 / Frame 4→10→11→15→14→4）：
+/// 主体固定 260 圆，两只眼睛沿正面掠过、到侧缘压扁消失、从另一侧回到正前方。
+/// 0.1s 正脸停留 → 0.2s EASE_IN → 0.2s LINEAR → 0.2s EASE_IN → 0.3s OUT_CUBIC。
+const double _spinLoopSeconds = 1.0;
 
 double _lerp(double a, double b, double t) => a + (b - a) * t;
 double _clamp01(double v) => v.clamp(0.0, 1.0).toDouble();
@@ -94,6 +98,7 @@ class PetActor {
     this.rotation = 0,
     this.cornerRadius = 130,
     this.wave = -1,
+    this.waveOpacity = 1,
     this.bodyPath,
     this.bodyGradientCenter,
     this.bodyGradientRadius,
@@ -110,6 +115,9 @@ class PetActor {
 
   /// 说话状态的波浪星形相位：0 轻 → 1 强 → 2 中 → 3 回到轻，可线性插值。
   final double wave;
+
+  /// 波浪星形透明度，供进出说话态的过渡使用；-1 时完全不绘制。
+  final double waveOpacity;
 
   /// 工具态自定义矢量轮廓（320×320 画布绝对坐标）；非 null 时忽略圆角主体参数。
   final Path? bodyPath;
@@ -457,6 +465,7 @@ PetPose _single({
   double rotation = 0,
   double cornerRadius = 130,
   double wave = -1,
+  double waveOpacity = 1,
   Path? bodyPath,
   Offset? bodyGradientCenter,
   double? bodyGradientRadius,
@@ -472,6 +481,7 @@ PetPose _single({
       rotation: rotation,
       cornerRadius: cornerRadius,
       wave: wave,
+      waveOpacity: waveOpacity,
       bodyPath: bodyPath,
       bodyGradientCenter: bodyGradientCenter,
       bodyGradientRadius: bodyGradientRadius,
@@ -490,7 +500,7 @@ PetPose _idlePose(double elapsed, bool reduced) {
   final t = reduced ? 0.0 : elapsed % loop;
   var body = 260.0;
   var eyeH = 49.0;
-  var eyeCenterY = 96.5;
+  var eyeCenterY = _kNeutralEyeY;
   if (t < 3.0) {
     // 初始静置
   } else if (t < 4.0) {
@@ -501,16 +511,16 @@ PetPose _idlePose(double elapsed, bool reduced) {
     final p = _easeInOut((t - 5.8) / 0.15);
     body = _lerp(272, 260, p);
     eyeH = _lerp(49, 4, p);
-    eyeCenterY = _lerp(96.5, 96, p);
+    eyeCenterY = _lerp(_kNeutralEyeY, 156, p);
   } else if (t < 6.05) {
     body = 260;
     eyeH = 4;
-    eyeCenterY = 96;
+    eyeCenterY = 156;
   } else {
     final p = _easeInOut((t - 6.05) / 0.2);
     body = 260;
     eyeH = _lerp(4, 49, p);
-    eyeCenterY = _lerp(96, 96.5, p);
+    eyeCenterY = _lerp(156, _kNeutralEyeY, p);
   }
   return _single(
     width: body,
@@ -538,8 +548,8 @@ PetPose _thinkingPose(double elapsed, bool reduced) {
     width: body,
     height: body,
     eyes: <PetEye>[
-      PetEye(center: Offset(124 + dx, 96.5), size: _kEyeSize),
-      PetEye(center: Offset(194 + dx, 96.5), size: _kEyeSize),
+      PetEye(center: Offset(124 + dx, _kNeutralEyeY), size: _kEyeSize),
+      PetEye(center: Offset(194 + dx, _kNeutralEyeY), size: _kEyeSize),
     ],
   );
 }
@@ -557,8 +567,8 @@ PetPose _listeningPose(double elapsed, bool reduced) {
     width: body,
     height: body,
     eyes: <PetEye>[
-      PetEye(center: Offset(124 + inward, 96.5), size: _kEyeSize),
-      PetEye(center: Offset(194 - inward, 96.5), size: _kEyeSize),
+      PetEye(center: Offset(124 + inward, _kNeutralEyeY), size: _kEyeSize),
+      PetEye(center: Offset(194 - inward, _kNeutralEyeY), size: _kEyeSize),
     ],
   );
 }
@@ -597,8 +607,8 @@ PetPose _speakingPose(double elapsed, bool reduced) {
     center: Offset(160, 160 + dy),
     wave: wave,
     eyes: <PetEye>[
-      PetEye(center: Offset(124, 96.5 + dy), size: _kEyeSize),
-      PetEye(center: Offset(194, 96.5 + dy), size: _kEyeSize),
+      PetEye(center: Offset(124, _kNeutralEyeY + dy), size: _kEyeSize),
+      PetEye(center: Offset(194, _kNeutralEyeY + dy), size: _kEyeSize),
     ],
   );
 }
@@ -633,13 +643,14 @@ PetPose _loadingPose(double elapsed, bool reduced) {
 /// 张望：prototypeInteractions 顺序为 下 → 左下 → 左 → 上 → 右 → 右下，
 /// 每段 900ms INOUT_CUBIC，6 段 5.4s 循环。
 PetPose _lookAroundPose(double elapsed, bool reduced) {
+  // 平视中性眼位 y=156.5；下看 +50 / 上看 -80 保留原稿视线偏移幅度（绝对值 206.5 / 76.5）。
   const keys = <(double body, double dxL, double dxR, double dy)>[
-    (260, 0, 0, 110), // 下
-    (260, -30, -30, 110), // 左下
+    (260, 0, 0, 50), // 下
+    (260, -30, -30, 50), // 左下
     (280, -20, -20, 0), // 左
-    (260, 0, 0, -20), // 上
+    (260, 0, 0, -80), // 上
     (280, 20, 20, 0), // 右
-    (260, 30, 30, 110), // 右下
+    (260, 30, 30, 50), // 右下
   ];
   const loop = 6 * _frameSeconds;
   final t = reduced ? 0.0 : elapsed % loop;
@@ -655,8 +666,8 @@ PetPose _lookAroundPose(double elapsed, bool reduced) {
     width: body,
     height: body,
     eyes: <PetEye>[
-      PetEye(center: Offset(124 + dxL, 96.5 + dy), size: _kEyeSize),
-      PetEye(center: Offset(194 + dxR, 96.5 + dy), size: _kEyeSize),
+      PetEye(center: Offset(124 + dxL, _kNeutralEyeY + dy), size: _kEyeSize),
+      PetEye(center: Offset(194 + dxR, _kNeutralEyeY + dy), size: _kEyeSize),
     ],
   );
 }
@@ -676,8 +687,8 @@ PetPose _curiousPose(double elapsed, bool reduced) {
     p = 1;
   }
   const angle = 15 * math.pi / 180;
-  final eyeLLeft = _lerpOffset(const Offset(124, 96.5), const Offset(124, 86.5), p);
-  final eyeRLeft = _lerpOffset(const Offset(194, 96.5), const Offset(194, 116.5), p);
+  final eyeLLeft = _lerpOffset(const Offset(124, _kNeutralEyeY), const Offset(124, 146.5), p);
+  final eyeRLeft = _lerpOffset(const Offset(194, _kNeutralEyeY), const Offset(194, 176.5), p);
   return _single(
     eyes: <PetEye>[
       PetEye(center: eyeLLeft, size: _kEyeSize, rotation: angle * p),
@@ -701,8 +712,8 @@ PetPose _errorPose(double elapsed, bool reduced) {
     p = 0;
   }
   const angle = 25 * math.pi / 180;
-  final cL = _lerpOffset(const Offset(124, 96.5), const Offset(124, 79.5), p);
-  final cR = _lerpOffset(const Offset(194, 96.5), const Offset(194, 79.5), p);
+  final cL = _lerpOffset(const Offset(124, _kNeutralEyeY), const Offset(124, 139.5), p);
+  final cR = _lerpOffset(const Offset(194, _kNeutralEyeY), const Offset(194, 139.5), p);
   final size = _lerpSize(_kEyeSize, const Size(30, 15), p);
   return _single(
     eyes: <PetEye>[
@@ -736,12 +747,10 @@ PetPose _happyPose(double elapsed, bool reduced) {
   return _single(
     center: bodyCenter,
     eyes: <PetEye>[
-      PetEye(center: bodyCenter + const Offset(-31, 2), size: const Size(40, 18), smile: 1),
-      PetEye(center: bodyCenter + const Offset(39, 2), size: const Size(40, 18), smile: 1),
+      PetEye(center: bodyCenter + const Offset(-31, -3.5), size: const Size(40, 18), smile: 1),
+      PetEye(center: bodyCenter + const Offset(39, -3.5), size: const Size(40, 18), smile: 1),
     ],
-    spots: <PetSpot>[
-      for (final d in dots) PetSpot(center: d, radius: 6.5, color: PetColors.spark, opacity: 0.65 + 0.35 * jump),
-    ],
+    spots: <PetSpot>[for (final d in dots) PetSpot(center: d, radius: 6.5, color: PetColors.spark, opacity: jump)],
   );
 }
 
@@ -781,8 +790,8 @@ PetPose _goodbyePose(double elapsed, bool reduced) {
   if (reduced) {
     return _single(
       eyes: <PetEye>[
-        PetEye(center: const Offset(124, 96.5), size: const Size(30, 5)),
-        PetEye(center: const Offset(194, 96.5), size: const Size(30, 5)),
+        PetEye(center: const Offset(124, _kNeutralEyeY), size: const Size(30, 5)),
+        PetEye(center: const Offset(194, _kNeutralEyeY), size: const Size(30, 5)),
       ],
     );
   }
@@ -791,8 +800,8 @@ PetPose _goodbyePose(double elapsed, bool reduced) {
     final eye = Size(30, _lerp(49, 5, p));
     return _single(
       eyes: <PetEye>[
-        PetEye(center: const Offset(124, 96.5), size: eye),
-        PetEye(center: const Offset(194, 96.5), size: eye),
+        PetEye(center: const Offset(124, _kNeutralEyeY), size: eye),
+        PetEye(center: const Offset(194, _kNeutralEyeY), size: eye),
       ],
     );
   }
@@ -806,12 +815,20 @@ PetPose _goodbyePose(double elapsed, bool reduced) {
     opacity: opacity,
     eyes: <PetEye>[
       PetEye(
-        center: _lerpOffset(const Offset(124, 96.5), const Offset(149.2, 140.95), p),
+        center: _lerpOffset(
+          const Offset(124, _kNeutralEyeY),
+          Offset(_kCenter.dx + _kEyeLeft.dx * 0.3, _kCenter.dy + _kEyeLeft.dy * 0.3),
+          p,
+        ),
         size: eyeSize,
         opacity: opacity,
       ),
       PetEye(
-        center: _lerpOffset(const Offset(194, 96.5), const Offset(170.2, 140.95), p),
+        center: _lerpOffset(
+          const Offset(194, _kNeutralEyeY),
+          Offset(_kCenter.dx + _kEyeRight.dx * 0.3, _kCenter.dy + _kEyeRight.dy * 0.3),
+          p,
+        ),
         size: eyeSize,
         opacity: opacity,
       ),
@@ -828,7 +845,7 @@ PetPose _wakePose(double elapsed, bool reduced) {
     final q = _easeInOut(elapsed / PetController.wakeSeconds);
     final body = 240 + 20 * q;
     final eyeH = _lerp(4, 49, q);
-    final eyeY = _lerp(96, 96.5, q);
+    final eyeY = _lerp(156, _kNeutralEyeY, q);
     return _single(
       width: body,
       height: body,
@@ -856,8 +873,8 @@ PetPose _pokedPose(double elapsed, bool reduced) {
   final e = _clamp01(c);
   final bodyCenter = Offset(160, 160 + 10 * c);
   final width = 260 - 30 * c;
-  final eyeL = _lerpOffset(const Offset(124, 96.5), const Offset(129, 160), e);
-  final eyeR = _lerpOffset(const Offset(194, 96.5), const Offset(199, 160), e);
+  final eyeL = _lerpOffset(const Offset(124, _kNeutralEyeY), const Offset(129, 160), e);
+  final eyeR = _lerpOffset(const Offset(194, _kNeutralEyeY), const Offset(199, 160), e);
   final eyeSize = _lerpSize(_kEyeSize, const Size(28, 10), e);
   return _single(
     center: bodyCenter,
@@ -870,12 +887,12 @@ PetPose _pokedPose(double elapsed, bool reduced) {
   );
 }
 
-/// 睡觉：身体下沉 14，闭眼。
+/// 睡觉：身体下沉 14，闭眼；眼睛随身体一起保持在脸部中线。
 PetPose _sleepingPose() => _single(
   center: const Offset(160, 174),
   eyes: const <PetEye>[
-    PetEye(center: Offset(124, 112), size: Size(30, 4)),
-    PetEye(center: Offset(194, 112), size: Size(30, 4)),
+    PetEye(center: Offset(124, 170.5), size: Size(30, 4)),
+    PetEye(center: Offset(194, 170.5), size: Size(30, 4)),
   ],
 );
 
@@ -911,26 +928,71 @@ PetPose _toolPose(double elapsed, bool reducedMotion, int toolSeed, double toolR
   );
 }
 
-/// Chat 初始化：单球转圈。一个大球（直径 130）沿半径 64 的圆轨道公转，
-/// 与三球分身的 agents 明显区分；[loading] 仍保留给 Live 的左右加载。
+/// 原地自转单帧的眼睛关键帧（320×320 画布绝对坐标 / 尺寸 / 透明度）。
+class _SpinEyeFrame {
+  const _SpinEyeFrame(this.x, this.width, this.opacity);
+  final double x;
+  final double width;
+  final double opacity;
+}
+
+const _spinFrontL = _SpinEyeFrame(124, 30, 1);
+const _spinFrontR = _SpinEyeFrame(194, 30, 1);
+// Frame 10：正面转向右侧，近侧眼睛 24×49、远侧压扁到 10×49。
+const _spinRightL = _SpinEyeFrame(212, 24, 1);
+const _spinRightR = _SpinEyeFrame(265, 10, 1);
+// Frame 11：到右缘后淡出消失。
+const _spinHiddenRightL = _SpinEyeFrame(277.5, 5, 0);
+const _spinHiddenRightR = _SpinEyeFrame(285, 10, 0);
+// Frame 15：背面隐藏态（两侧都不可见，位置在左侧外部）。
+const _spinHiddenLeftL = _SpinEyeFrame(5, 10, 0);
+const _spinHiddenLeftR = _SpinEyeFrame(58, 24, 0);
+// Frame 14：从左侧重新出现，靠近边缘时远侧眼睛压扁。
+const _spinLeftL = _SpinEyeFrame(55, 10, 1);
+const _SpinEyeFrame _spinLeftR = _SpinEyeFrame(108, 24, 1);
+
+_SpinEyeFrame _lerpSpinEye(_SpinEyeFrame a, _SpinEyeFrame b, double t) =>
+    _SpinEyeFrame(_lerp(a.x, b.x, t), _lerp(a.width, b.width, t), _lerp(a.opacity, b.opacity, t));
+
+PetEye _spinEye(_SpinEyeFrame frame) =>
+    PetEye(center: Offset(frame.x, _kNeutralEyeY), size: Size(frame.width, 49), opacity: frame.opacity);
+
+/// Chat 初始化与加载：按 Figma Flow 2 的原地自转。
+///
+/// 主体始终是居中的 260 圆，不绕轨道公转、也不旋转整张脸；只让两只眼睛沿正面
+/// 从右缘掠到背面再从左侧回到正前方（双眼始终在同一水平线 y=156.5），形成在
+/// 原地绕竖轴自转的效果。与三球分身的 agents 以及 Live 的 loading 区分。
+/// 时序取原稿连线：正脸停留 0.1s → EASE_IN 0.2s → LINEAR 0.2s →
+/// 背面瞬时衔接 → EASE_IN 0.2s → OUT_CUBIC 0.3s，共 1.0s 连续循环。
 PetPose _spinPose(double elapsed, bool reducedMotion) {
-  final t = reducedMotion || !elapsed.isFinite || elapsed <= 0 ? 0.0 : elapsed % _spinPeriod;
-  final angle = -math.pi / 2 + t / _spinPeriod * 2 * math.pi;
-  final center = Offset(
-    _kCenter.dx + math.cos(angle) * _spinOrbitRadius,
-    _kCenter.dy + math.sin(angle) * _spinOrbitRadius,
-  );
-  final scale = _spinBallDiameter / 260;
-  final eyeSize = Size(_kEyeSize.width * scale, _kEyeSize.height * scale);
-  return _single(
-    center: center,
-    width: _spinBallDiameter,
-    height: _spinBallDiameter,
-    eyes: <PetEye>[
-      PetEye(center: center + Offset(_kEyeLeft.dx * scale, _kEyeLeft.dy * scale), size: eyeSize),
-      PetEye(center: center + Offset(_kEyeRight.dx * scale, _kEyeRight.dy * scale), size: eyeSize),
-    ],
-  );
+  if (reducedMotion || !elapsed.isFinite || elapsed <= 0) {
+    return buildPetNeutralPose();
+  }
+  final t = elapsed % _spinLoopSeconds;
+  late _SpinEyeFrame left;
+  late _SpinEyeFrame right;
+  if (t < 0.1) {
+    left = _spinFrontL;
+    right = _spinFrontR;
+  } else if (t < 0.3) {
+    final u = Curves.easeIn.transform((t - 0.1) / 0.2);
+    left = _lerpSpinEye(_spinFrontL, _spinRightL, u);
+    right = _lerpSpinEye(_spinFrontR, _spinRightR, u);
+  } else if (t < 0.5) {
+    final u = (t - 0.3) / 0.2;
+    left = _lerpSpinEye(_spinRightL, _spinHiddenRightL, u);
+    right = _lerpSpinEye(_spinRightR, _spinHiddenRightR, u);
+  } else if (t < 0.7) {
+    // Frame 11 → Frame 15 为 INSTANT，两侧都是透明隐藏态，直接切到左侧起点。
+    final u = Curves.easeIn.transform((t - 0.5) / 0.2);
+    left = _lerpSpinEye(_spinHiddenLeftL, _spinLeftL, u);
+    right = _lerpSpinEye(_spinHiddenLeftR, _spinLeftR, u);
+  } else {
+    final u = Curves.easeOut.transform((t - 0.7) / 0.3);
+    left = _lerpSpinEye(_spinLeftL, _spinFrontL, u);
+    right = _lerpSpinEye(_spinLeftR, _spinFrontR, u);
+  }
+  return _single(eyes: <PetEye>[_spinEye(left), _spinEye(right)]);
 }
 
 // ── 多子代理三球 ──────────────────────────────────────────────────────────
@@ -1070,8 +1132,8 @@ const _AgentBall _splitRight = _AgentBall(
 _AgentBall _baseAsBall() => const _AgentBall(
   center: Offset(160, 160),
   diameter: 260,
-  eyeL: Offset(124, 96.5),
-  eyeR: Offset(194, 96.5),
+  eyeL: Offset(124, 156.5),
+  eyeR: Offset(194, 156.5),
   eyeSize: Size(30, 49),
 );
 
@@ -1089,29 +1151,38 @@ PetPose _agentsEnterPose(double p) {
   return PetPose(actors: <PetActor>[for (var i = 0; i < 3; i++) horizontal[i].lerpTo(target[i], t).toActor()]);
 }
 
-/// 合体：三球向中心聚拢并放大，最后合成一个完整主体（供 controllers / mini 复用）。
-PetPose buildAgentsMergePose(double progress) {
+/// 合体：从当前三球姿态向中心聚拢并放大，最后合成中性主体（标准圆 + 平视眼）。
+///
+/// [start] 让离开子代理时从当时的三球实际位置自然起跳，不因循环相位不同而闪现；
+/// 默认入口 [buildAgentsMergePose] 使用多子代理循环起始的三个槽位。
+PetPose buildAgentsMergePoseFrom(PetPose start, double progress) {
   final p = _clamp01(progress);
+  if (p <= 0) return start;
   final e = _easeInOut(p);
-  final balls = <_AgentBall>[_agentsLeft, _agentsTop, _agentsRight];
   final mainCenter = _kCenter;
   final mainOpacity = _smooth(((p - 0.35) / 0.5).clamp(0.0, 1.0));
   final ballOpacity = 1 - _smooth(((p - 0.55) / 0.35).clamp(0.0, 1.0));
   final actors = <PetActor>[];
   if (ballOpacity > 0.001) {
-    for (final ball in balls) {
-      final center = _lerpOffset(ball.center, mainCenter, e);
-      final diameter = _lerp(ball.diameter, 260, e);
-      final eyeL = _lerpOffset(ball.eyeL, const Offset(124, 96.5), e);
-      final eyeR = _lerpOffset(ball.eyeR, const Offset(194, 96.5), e);
-      final eyeSize = _lerpSize(ball.eyeSize, _kEyeSize, e);
+    for (final actor in start.actors) {
+      final diameter = actor.width;
+      final center = _lerpOffset(actor.center, mainCenter, e);
+      final newWidth = _lerp(diameter, 260, e);
+      final newHeight = _lerp(actor.height, 260, e);
+      final eyeL = actor.eyes.isNotEmpty
+          ? _lerpOffset(actor.eyes[0].center, Offset(_kCenter.dx + _kEyeLeft.dx, _kNeutralEyeY), e)
+          : Offset(_kCenter.dx + _kEyeLeft.dx, _kNeutralEyeY);
+      final eyeR = actor.eyes.length > 1
+          ? _lerpOffset(actor.eyes[1].center, Offset(_kCenter.dx + _kEyeRight.dx, _kNeutralEyeY), e)
+          : Offset(_kCenter.dx + _kEyeRight.dx, _kNeutralEyeY);
+      final eyeSize = actor.eyes.isNotEmpty ? _lerpSize(actor.eyes[0].size, _kEyeSize, e) : _kEyeSize;
       final eyeOpacity = ballOpacity * (1 - _smooth(((p - 0.22) / 0.35).clamp(0.0, 1.0)));
       actors.add(
         PetActor(
           center: center,
-          width: diameter,
-          height: diameter,
-          opacity: ballOpacity,
+          width: newWidth,
+          height: newHeight,
+          opacity: actor.opacity * ballOpacity,
           eyes: <PetEye>[
             PetEye(center: eyeL, size: eyeSize, opacity: eyeOpacity),
             PetEye(center: eyeR, size: eyeSize, opacity: eyeOpacity),
@@ -1128,14 +1199,19 @@ PetPose buildAgentsMergePose(double progress) {
         height: 260,
         opacity: mainOpacity,
         eyes: <PetEye>[
-          PetEye(center: const Offset(124, 96.5), size: _kEyeSize, opacity: mainOpacity),
-          PetEye(center: const Offset(194, 96.5), size: _kEyeSize, opacity: mainOpacity),
+          PetEye(center: const Offset(124, _kNeutralEyeY), size: _kEyeSize, opacity: mainOpacity),
+          PetEye(center: const Offset(194, _kNeutralEyeY), size: _kEyeSize, opacity: mainOpacity),
         ],
       ),
     );
   }
   return PetPose(actors: actors);
 }
+
+PetPose buildAgentsMergePose(double progress) => buildAgentsMergePoseFrom(
+  PetPose(actors: <PetActor>[_agentsLeft.toActor(), _agentsTop.toActor(), _agentsRight.toActor()]),
+  progress,
+);
 
 /// 拖拽姿态：身体沿拖拽方向拉伸，眼睛压成横缝；回弹时反向挤压。
 PetPose _dragPose(PetController c) {
@@ -1162,6 +1238,215 @@ PetPose _dragPose(PetController c) {
 // ───────────────────────────────────────────────────────────────────────────
 // 统一姿态入口
 // ───────────────────────────────────────────────────────────────────────────
+
+/// 统一稳定中间姿态：标准 260 圆 + 平视正前方的待机眼睛（双眼中心 y=156.5）。
+///
+/// 所有状态切换都先自然走完当前最小动作，再形变到这个中间姿态，最后平滑进入
+/// 下一个状态；工具收回的终点也与此完全一致。减少动画时直接停在这一帧。
+PetPose buildPetNeutralPose() => _single(eyes: _eyes());
+
+/// 进入该状态时首帧不是中性姿态、需要从中间姿态平滑引入的状态。
+bool petMoodNeedsNeutralIntro(PetMood mood) => switch (mood) {
+  PetMood.tool || PetMood.loading || PetMood.speaking || PetMood.wake || PetMood.lookAround || PetMood.sleeping => true,
+  _ => false,
+};
+
+/// 当前状态已经开始的最小完整动作 / 形变应播放到的绝对时间；null 表示当前
+/// 已在稳定关键帧 / 中性姿态，可以直接进入中间姿态过渡。
+double? petMoodFinishTime(PetMood mood, double elapsed, {int toolSeed = 0}) {
+  if (!elapsed.isFinite || elapsed <= 0) return null;
+  double cycleStart(double loop) => (elapsed / loop).floor() * loop;
+  switch (mood) {
+    case PetMood.thinking:
+    case PetMood.listening:
+      const loop = 4 * _frameSeconds;
+      final local = elapsed % loop;
+      final seg = (local / _frameSeconds).floor();
+      final segStart = seg * _frameSeconds;
+      final segEnd = (seg + 1) * _frameSeconds;
+      if (local <= segStart + 1e-6 || local >= segEnd - 1e-6) return null;
+      return cycleStart(loop) + segEnd;
+    case PetMood.speaking:
+      const loop = 1.12;
+      final local = elapsed % loop;
+      final cycle = cycleStart(loop);
+      if (local > 0.1 + 1e-6 && local < 0.4 - 1e-6) return cycle + 0.4;
+      if (local > 0.5 + 1e-6 && local < 0.72 - 1e-6) return cycle + 0.72;
+      if (local > 0.82 + 1e-6 && local < 1.12 - 1e-6) return cycle + 1.12;
+      return null;
+    case PetMood.spin:
+      // 原地自转一圈 1.0s 是一个完整的自转动作，回到正脸即完成。
+      const loop = _spinLoopSeconds;
+      final local = elapsed % loop;
+      if (local <= 1e-6) return null;
+      return cycleStart(loop) + loop;
+    case PetMood.loading:
+      const loop = 1.4;
+      final local = elapsed % loop;
+      final cycle = cycleStart(loop);
+      if (local > 0.1 + 1e-6 && local < 0.7 - 1e-6) return cycle + 0.7;
+      if (local > 0.8 + 1e-6 && local < 1.4 - 1e-6) return cycle + 1.4;
+      return null;
+    case PetMood.alert:
+      const loop = 2.4;
+      final local = elapsed % loop;
+      final cycle = cycleStart(loop);
+      if (local > 1e-6 && local < 0.22 - 1e-6) return cycle + 0.22;
+      if (local > 1.5 + 1e-6 && local < 1.85 - 1e-6) return cycle + 1.85;
+      return null;
+    case PetMood.happy:
+      const loop = 1.8;
+      final local = elapsed % loop;
+      final cycle = cycleStart(loop);
+      if (local > 1e-6 && local < 0.56 - 1e-6) return cycle + 0.56;
+      return null;
+    case PetMood.completed:
+      if (elapsed > 1e-6 && elapsed < 0.56 - 1e-6) return 0.56;
+      return null;
+    case PetMood.curious:
+      const loop = 3.6;
+      final local = elapsed % loop;
+      final cycle = cycleStart(loop);
+      if (local > 1e-6 && local < 0.9 - 1e-6) return cycle + 0.9;
+      if (local > 2.7 + 1e-6 && local < 3.6 - 1e-6) return cycle + 3.6;
+      return null;
+    case PetMood.wake:
+      if (elapsed > 1e-6 && elapsed < PetController.wakeSeconds - 1e-6) return PetController.wakeSeconds;
+      return null;
+    case PetMood.poked:
+      if (elapsed > 1e-6 && elapsed < 1.3 - 1e-6) return 1.3;
+      return null;
+    case PetMood.goodbye:
+      if (elapsed > 0.7 + 1e-6 && elapsed < 1.4 - 1e-6) return 1.4;
+      return null;
+    case PetMood.idle:
+      const loop = 6.25;
+      final local = elapsed % loop;
+      final cycle = cycleStart(loop);
+      if (local > 3.0 + 1e-6 && local < 4.0 - 1e-6) return cycle + 4.0;
+      if (local > 5.8 + 1e-6 && local < 6.25 - 1e-6) return cycle + 6.25;
+      return null;
+    case PetMood.tool:
+      return petToolMorphFinishTime(elapsed, toolSeed: toolSeed);
+    case PetMood.agents:
+    case PetMood.sleeping:
+    case PetMood.lookAround:
+      return null;
+  }
+}
+
+/// 两个姿态之间的平滑形变（用于经过统一中性姿态的过渡）。
+///
+/// 支持单主体 / 多主体的位置、尺寸、圆角、轮廓路径、渐变、眼睛与星形透明度，
+/// 以及开心圆点的缩放淡出；所有字段逐项插值，不是简单淡入淡出。
+PetPose lerpPetPose(PetPose a, PetPose b, double progress) {
+  final t = _clamp01(progress);
+  if (t <= 0) return a;
+  if (t >= 1) return b;
+  final count = math.max(a.actors.length, b.actors.length);
+  final actors = <PetActor>[];
+  for (var i = 0; i < count; i++) {
+    final from = i < a.actors.length ? a.actors[i] : (b.actors.isNotEmpty ? b.actors.last : null);
+    final to = i < b.actors.length ? b.actors[i] : (a.actors.isNotEmpty ? a.actors.last : null);
+    if (from == null || to == null) continue;
+    actors.add(_lerpPetActor(from, to, t));
+  }
+  final spots = _lerpPetSpots(a.spots, b.spots, t);
+  return PetPose(actors: actors, spots: spots, opacity: _lerp(a.opacity, b.opacity, t));
+}
+
+PetActor _lerpPetActor(PetActor a, PetActor b, double t) {
+  final hasWaveA = a.wave >= 0 && a.waveOpacity > 0;
+  final hasWaveB = b.wave >= 0 && b.waveOpacity > 0;
+  var wave = -1.0;
+  var waveOpacity = 0.0;
+  if (hasWaveA && hasWaveB) {
+    wave = _lerp(a.wave, b.wave, t);
+    waveOpacity = _lerp(a.waveOpacity, b.waveOpacity, t);
+  } else if (hasWaveA) {
+    wave = a.wave;
+    waveOpacity = _lerp(a.waveOpacity, 0.0, t);
+  } else if (hasWaveB) {
+    wave = b.wave;
+    waveOpacity = _lerp(0.0, b.waveOpacity, t);
+  }
+
+  Path? bodyPath;
+  Offset? gradientCenter;
+  double? gradientRadius;
+  if (a.bodyPath != null || b.bodyPath != null) {
+    final pathA = a.bodyPath ?? _ovalPathForActor(a);
+    final pathB = b.bodyPath ?? _ovalPathForActor(b);
+    bodyPath = lerpPetContours(pathA, pathB, t);
+    final ca = a.bodyGradientCenter ?? a.center;
+    final cb = b.bodyGradientCenter ?? b.center;
+    gradientCenter = _lerpOffset(ca, cb, t);
+    gradientRadius = _lerp(a.bodyGradientRadius ?? 130, b.bodyGradientRadius ?? 130, t);
+  }
+
+  final eyeCount = math.max(a.eyes.length, b.eyes.length);
+  final eyes = <PetEye>[];
+  for (var i = 0; i < eyeCount; i++) {
+    final ea = i < a.eyes.length ? a.eyes[i] : a.eyes.last;
+    final eb = i < b.eyes.length ? b.eyes[i] : b.eyes.last;
+    eyes.add(
+      PetEye(
+        center: _lerpOffset(ea.center, eb.center, t),
+        size: _lerpSize(ea.size, eb.size, t),
+        rotation: _lerp(ea.rotation, eb.rotation, t),
+        smile: _lerp(ea.smile, eb.smile, t),
+        opacity: _lerp(ea.opacity, eb.opacity, t),
+      ),
+    );
+  }
+  return PetActor(
+    center: _lerpOffset(a.center, b.center, t),
+    width: _lerp(a.width, b.width, t),
+    height: _lerp(a.height, b.height, t),
+    rotation: _lerp(a.rotation, b.rotation, t),
+    cornerRadius: _lerp(a.cornerRadius, b.cornerRadius, t),
+    wave: wave,
+    waveOpacity: waveOpacity,
+    bodyPath: bodyPath,
+    bodyGradientCenter: gradientCenter,
+    bodyGradientRadius: gradientRadius,
+    eyes: eyes,
+    opacity: _lerp(a.opacity, b.opacity, t),
+  );
+}
+
+Path _ovalPathForActor(PetActor actor) {
+  final rect = Rect.fromCenter(center: actor.center, width: actor.width, height: actor.height);
+  if (actor.width == actor.height) return Path()..addOval(rect);
+  return Path()..addRRect(RRect.fromRectAndRadius(rect, Radius.circular(math.min(actor.cornerRadius, 130))));
+}
+
+List<PetSpot> _lerpPetSpots(List<PetSpot> a, List<PetSpot> b, double t) {
+  if (a.isEmpty && b.isEmpty) return const <PetSpot>[];
+  final count = math.max(a.length, b.length);
+  final result = <PetSpot>[];
+  for (var i = 0; i < count; i++) {
+    final pa = i < a.length ? a[i] : null;
+    final pb = i < b.length ? b[i] : null;
+    if (pa != null && pb != null) {
+      result.add(
+        PetSpot(
+          center: _lerpOffset(pa.center, pb.center, t),
+          radius: _lerp(pa.radius, pb.radius, t),
+          color: Color.lerp(pa.color, pb.color, t) ?? pb.color,
+          opacity: _lerp(pa.opacity, pb.opacity, t),
+        ),
+      );
+    } else if (pa != null) {
+      result.add(
+        PetSpot(center: pa.center, radius: pa.radius * (1 - t), color: pa.color, opacity: pa.opacity * (1 - t)),
+      );
+    } else if (pb != null) {
+      result.add(PetSpot(center: pb.center, radius: pb.radius * t, color: pb.color, opacity: pb.opacity * t));
+    }
+  }
+  return result;
+}
 
 /// 按情绪与已播放时间生成姿态；[reducedMotion] 时停在静帧或关键表情帧。
 ///
@@ -1232,6 +1517,7 @@ PetPose _shiftEyes(PetPose pose, Offset delta) => PetPose(
         rotation: actor.rotation,
         cornerRadius: actor.cornerRadius,
         wave: actor.wave,
+        waveOpacity: actor.waveOpacity,
         bodyPath: actor.bodyPath,
         bodyGradientCenter: actor.bodyGradientCenter,
         bodyGradientRadius: actor.bodyGradientRadius,
@@ -1241,28 +1527,13 @@ PetPose _shiftEyes(PetPose pose, Offset delta) => PetPose(
   ],
 );
 
-/// 由控制器当前状态生成完整姿态（包含拖拽覆盖、合体过渡与视线跟随）。
+/// 由控制器当前状态生成完整姿态（包含拖拽覆盖、过渡与视线跟随）。
 PetPose buildControllerPose(PetController controller) {
   if (controller.dragActive) {
     return _dragPose(controller);
   }
-  if (controller.merging && !controller.reducedMotion) {
-    return buildAgentsMergePose(controller.mergeProgress);
-  }
+  final pose = controller.visualPose();
   final mood = controller.mood;
-  final elapsed = controller.moodElapsed;
-  final looking =
-      mood == PetMood.idle &&
-      !controller.pointerActive &&
-      !controller.reducedMotion &&
-      elapsed >= 12.5 &&
-      elapsed < 17.9;
-  final pose = buildMoodPose(
-    looking ? PetMood.lookAround : mood,
-    elapsed: looking ? elapsed - 12.5 : elapsed,
-    time: controller.time,
-    reducedMotion: controller.reducedMotion,
-  );
   final canFollow = switch (mood) {
     PetMood.idle ||
     PetMood.wake ||
@@ -1301,10 +1572,10 @@ void _paintActor(Canvas canvas, PetActor actor) {
   if (actor.opacity <= 0) return;
 
   // 说话波浪星形画在主体后方，圆心固定在画布中心，和主体共用同款径向渐变。
-  if (actor.wave >= 0) {
+  if (actor.wave >= 0 && actor.waveOpacity > 0) {
     canvas.save();
     canvas.translate(_kCenter.dx, _kCenter.dy);
-    final wavePaint = _bodyPaint(actor.opacity, 145);
+    final wavePaint = _bodyPaint(actor.opacity * actor.waveOpacity, 145);
     canvas.drawPath(_buildWavePath(actor.wave), wavePaint);
     canvas.restore();
   }

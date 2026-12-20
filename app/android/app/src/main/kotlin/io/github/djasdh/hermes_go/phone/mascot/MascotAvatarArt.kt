@@ -9,8 +9,9 @@ import kotlin.math.sin
 /**
  * 新吉祥物的纯 Kotlin 绘制几何与动效姿态。
  *
- * 设计稿坐标系固定为 320×320：主体圆 260×260 位于 (30,30)，两只白眼睛位于
- * (109,72) 与 (179,72)，尺寸均为 30×49。绘制层只需按比例映射到 52dp 窗口即可；
+ * 设计稿坐标系固定为 320×320：主体圆 260×260 位于 (30,30)，两只白眼睛平视时位于
+ * (109,132) 与 (179,132)（中心 y=156.5，脸部中部，与工具正视帧同高），尺寸均为 30×49。
+ * 绘制层只需按比例映射到 52dp 窗口即可；
  * 这里不依赖 Android，方便在 JVM 单测里核对各表情的数值与边界。
  */
 internal data class MascotAvatarPose(
@@ -38,7 +39,7 @@ internal object MascotAvatarArt {
     const val BALL_RADIUS = 130f
     const val EYE_LEFT = 109f
     const val EYE_RIGHT = 179f
-    const val EYE_TOP = 72f
+    const val EYE_TOP = 132f
     const val EYE_WIDTH = 30f
     const val EYE_HEIGHT = 49f
     const val EYE_CENTER_Y = EYE_TOP + EYE_HEIGHT / 2f
@@ -75,7 +76,7 @@ internal object MascotAvatarArt {
             MascotMood.WAITING -> waitingPose(p)
             MascotMood.HAPPY -> {
                 val jump = -20f * sin(PI * p).toFloat()
-                MascotAvatarPose(happyEyes = true, ballOffsetY = jump, eyeOffsetY = 55f + jump)
+                MascotAvatarPose(happyEyes = true, ballOffsetY = jump, eyeOffsetY = jump)
             }
         }
     }
