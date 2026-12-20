@@ -36,6 +36,12 @@ bool shouldOfferSmartCanvas(String text) {
     '仪表盘',
     '计算器',
     '演示',
+    '富文本',
+    '网页',
+    '页面',
+    '排版',
+    '美化',
+    'css',
     'canvas',
     'interactive',
     'diagram',
@@ -69,11 +75,55 @@ final class HermesCanvasSegment extends HermesRichSegment {
 }
 
 /// 流式生成中尚未闭合的 `hermes-canvas` 代码块。
+/// 流式生成中尚未闭合的 `hermes-canvas` 代码块。
 final class HermesPendingCanvasSegment extends HermesRichSegment {
   const HermesPendingCanvasSegment();
 }
 
+/// `::preview{file="xxx.html"}` 指令：工作区里的 HTML/SVG 预览文件。
+final class HermesPreviewFileSegment extends HermesRichSegment {
+  const HermesPreviewFileSegment(this.file, {this.title});
+  final String file;
+  final String? title;
+}
+
 const String _canvasFence = 'hermes-canvas';
+
+final RegExp _previewDirective = RegExp(r'::preview\s*\{([^}\n]*)\}', caseSensitive: false);
+
+String? _previewAttr(String attrs, String name) {
+  final quoted = RegExp('$name\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\')', caseSensitive: false).firstMatch(attrs);
+  if (quoted != null) return quoted.group(1) ?? quoted.group(2);
+  final bare = RegExp('$name\\s*=\\s*([^\\s,}]+)', caseSensitive: false).firstMatch(attrs);
+  return bare?.group(1);
+}
+
+List<HermesRichSegment> _expandPreviewDirectives(List<HermesRichSegment> segments) {
+  final expanded = <HermesRichSegment>[];
+  for (final segment in segments) {
+    if (segment is! HermesMarkdownSegment) {
+      expanded.add(segment);
+      continue;
+    }
+    final text = segment.text;
+    var cursor = 0;
+    for (final match in _previewDirective.allMatches(text)) {
+      final before = text.substring(cursor, match.start).trim();
+      if (before.isNotEmpty) expanded.add(HermesMarkdownSegment(before));
+      final attrs = match.group(1) ?? '';
+      final file = _previewAttr(attrs, 'file')?.trim();
+      if (file != null && file.isNotEmpty) {
+        expanded.add(HermesPreviewFileSegment(file, title: _previewAttr(attrs, 'title')?.trim()));
+      } else {
+        expanded.add(HermesMarkdownSegment(match.group(0)!));
+      }
+      cursor = match.end;
+    }
+    final tail = text.substring(cursor).trim();
+    if (tail.isNotEmpty) expanded.add(HermesMarkdownSegment(tail));
+  }
+  return expanded;
+}
 
 class _ClosingFence {
   const _ClosingFence(this.lineStart, this.ticksEnd);
@@ -143,9 +193,7 @@ List<HermesRichSegment> parseHermesRichSegments(String source) {
     final info = source.substring(open + fenceLength, infoEnd).replaceAll('\r', '').trim();
     final lowerInfo = info.toLowerCase();
     final isCanvas =
-        lowerInfo == _canvasFence ||
-        lowerInfo.startsWith('$_canvasFence ') ||
-        lowerInfo.startsWith('$_canvasFence\t');
+        lowerInfo == _canvasFence || lowerInfo.startsWith('$_canvasFence ') || lowerInfo.startsWith('$_canvasFence\t');
     final lineStart = open == 0 ? 0 : source.lastIndexOf('\n', open - 1) + 1;
     final prefix = source.substring(lineStart, open);
 
@@ -187,7 +235,7 @@ List<HermesRichSegment> parseHermesRichSegments(String source) {
     cursor = closing.ticksEnd;
   }
   flushMarkdown();
-  return segments;
+  return _expandPreviewDirectives(segments);
 }
 
 /// 助手消息的富渲染：普通文本走 [HermesMarkdown]，遇到 `hermes-canvas`
@@ -255,8 +303,118 @@ class HermesRichMessage extends StatelessWidget {
       ),
       final HermesCanvasSegment canvas =>
         canvasBuilder?.call(context, canvas) ?? HermesCanvasBlock(html: canvas.html, title: canvas.title),
+      final HermesPreviewFileSegment preview => HermesPreviewFileBlock(file: preview.file, title: preview.title),
       HermesPendingCanvasSegment() => const _PendingCanvasCard(),
     };
+  }
+}
+
+/// 渲染工作区里的 HTML/SVG 预览文件（Hermes `::preview{file="..."}` 指令）。
+class HermesPreviewFileBlock extends StatefulWidget {
+  const HermesPreviewFileBlock({super.key, required this.file, this.title});
+
+  final String file;
+  final String? title;
+
+  @override
+  State<HermesPreviewFileBlock> createState() => _HermesPreviewFileBlockState();
+}
+
+class _HermesPreviewFileBlockState extends State<HermesPreviewFileBlock> {
+  late Future<String> _html;
+
+  @override
+  void initState() {
+    super.initState();
+    _html = _load();
+  }
+
+  @override
+  void didUpdateWidget(HermesPreviewFileBlock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.file != widget.file) _html = _load();
+  }
+
+  String get _fileName {
+    final normalized = widget.file.replaceAll('\\', '/');
+    final index = normalized.lastIndexOf('/');
+    return index < 0 ? normalized : normalized.substring(index + 1);
+  }
+
+  Future<String> _load() async {
+    var raw = widget.file.trim();
+    if (raw.isEmpty) throw const FormatException('预览文件为空');
+    if (raw.startsWith('file://')) raw = Uri.parse(raw).toFilePath();
+    final guest = Uri(path: raw.startsWith('/') ? raw : '/root/workspace/$raw').normalizePath().path;
+    if (!guest.startsWith('/root/workspace/')) {
+      throw const FormatException('预览文件必须位于工作区 /root/workspace 内');
+    }
+    final suffix = guest.substring('/root'.length);
+    if (suffix == '/workspace' || suffix.startsWith('/workspace/')) {
+      final file = await resolveHermesGuestFile(guest);
+      if (file == null) throw StateError('无法定位本机存储目录');
+      if (!await file.exists()) throw StateError('找不到预览文件：$guest');
+      return file.readAsString();
+    }
+    throw const FormatException('预览文件必须位于工作区 /root/workspace 内');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final title = widget.title?.trim();
+    return FutureBuilder<String>(
+      future: _html,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return GlassSurface(
+            tier: GlassTier.card,
+            borderRadius: BorderRadius.circular(16),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: scheme.primary),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text('正在加载预览：$_fileName', style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant)),
+                ),
+              ],
+            ),
+          );
+        }
+        if (snapshot.hasError) {
+          final error = snapshot.error.toString().replaceFirst('Bad state: ', '');
+          return GlassSurface(
+            tier: GlassTier.card,
+            borderRadius: BorderRadius.circular(16),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            child: Row(
+              children: [
+                Icon(Icons.error_outline_rounded, size: 18, color: scheme.error),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text('无法加载预览：$error', style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant)),
+                ),
+              ],
+            ),
+          );
+        }
+        final html = snapshot.data ?? '';
+        if (html.trim().isEmpty) {
+          return GlassSurface(
+            tier: GlassTier.card,
+            borderRadius: BorderRadius.circular(16),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            child: Text('预览文件为空：$_fileName', style: TextStyle(fontSize: 13, color: scheme.onSurfaceVariant)),
+          );
+        }
+        return HermesCanvasBlock(html: html, title: title == null || title.isEmpty ? _fileName : title);
+      },
+    );
   }
 }
 

@@ -158,6 +158,20 @@ void main() {
     );
   });
 
+  testWidgets('raw MEDIA video path is converted to one video loader without stray text', (tester) async {
+    await tester.pumpWidget(
+      _wrapMarkdown(const HermesMarkdown('这里有一个现成的视频片段：\n\nMEDIA:/root/workspace/otori_tan_clip.mp4')),
+    );
+    await tester.pump();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('!'), findsNothing);
+    expect(
+      find.byWidgetPredicate((widget) => widget.runtimeType.toString() == '_HermesLocalMediaVideo'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('tapping an inline image opens the zoom viewer', (tester) async {
     await tester.pumpWidget(_wrapMarkdown(const HermesMarkdown('![一只猫](https://cdn.example.com/cat.webp)')));
     await tester.pump();

@@ -334,9 +334,9 @@ String _mapOutsideInlineCode(String line, String Function(String chunk) transfor
   return out.toString();
 }
 
-final RegExp _hermesMediaMarkdown = RegExp(r'\[([^\]\n]*)\]\(\s*#media(?:-image)?:([^\s)]+)\s*\)');
+final RegExp _hermesMediaMarkdown = RegExp(r'(!?)\[([^\]\n]*)\]\(\s*#media(?:-image)?:([^\s)]+)\s*\)');
 final RegExp _hermesMediaLine = RegExp(r'(?<![\w])MEDIA:(/[^\s\n<>]+)', multiLine: true);
-final RegExp _hermesVideoLink = RegExp(r'\[([^\]\n]*)\]\((hermes-media:[^\s)]+)\)', caseSensitive: false);
+final RegExp _hermesVideoLink = RegExp(r'(?<!!)\[([^\]\n]*)\]\((hermes-media:[^\s)]+)\)', caseSensitive: false);
 final RegExp _videoLabel = RegExp(
   r'Video:\s*(?:\[([^\]]+)\]\(([^)]+)\)|([^\s<>]+\.(?:mp4|webm|mov|m4v)))',
   caseSensitive: false,
@@ -344,8 +344,8 @@ final RegExp _videoLabel = RegExp(
 
 String _promoteHermesMedia(String source) {
   var result = source.replaceAllMapped(_hermesMediaMarkdown, (match) {
-    final label = match.group(1) ?? '图片';
-    final encoded = match.group(2)!;
+    final label = match.group(2) ?? '图片';
+    final encoded = match.group(3)!;
     final decoded = Uri.decodeComponent(encoded);
     if (!_looksLikeImagePath(decoded) && !_looksLikeVideoPath(decoded)) return match.group(0)!;
     return '![$label](hermes-media:$encoded)';
@@ -523,6 +523,47 @@ class _HermesImage extends StatelessWidget {
   }
 }
 
+/// Resolves the app's private files directory used by the Hermes runtime.
+Future<String?> resolveHermesStorageDir() async {
+  try {
+    final path = await const MethodChannel('hermes/app').invokeMethod<String>('getStorageDir');
+    if (path != null && path.isNotEmpty) return path;
+  } catch (_) {
+    // Fall through to the filesystem-derived fallback.
+  }
+  try {
+    // On Android Directory.systemTemp is normally <app>/cache, whose sibling
+    // is <app>/files. This keeps local media working even if the platform
+    // channel is temporarily unavailable.
+    final files = Directory('${Directory.systemTemp.parent.path}/files');
+    if (files.existsSync()) return files.path;
+  } catch (_) {
+    // Ignore and report unresolved below.
+  }
+  return null;
+}
+
+/// Maps a PRoot guest path (`/root/...`, `/tmp/...`) to a host [File].
+Future<File?> resolveHermesGuestFile(String guestPath) async {
+  final path = guestPath.trim();
+  if (!path.startsWith('/')) return null;
+  if (path.startsWith('/data/')) return File(path);
+  final storage = await resolveHermesStorageDir();
+  if (storage == null || storage.isEmpty) return null;
+  if (path == '/root' || path.startsWith('/root/')) {
+    final suffix = path == '/root' ? '' : path.substring('/root'.length);
+    return File('$storage/hermes/home$suffix');
+  }
+  if (path == '/tmp' || path.startsWith('/tmp/')) {
+    final suffix = path == '/tmp' ? '' : path.substring('/tmp'.length);
+    // PRoot binds /tmp to <app cache>/hermes-proot, while getStorageDir
+    // returns <app files>. The cache directory is their sibling.
+    final filesDir = Directory(storage);
+    return File('${filesDir.parent.path}/cache/hermes-proot$suffix');
+  }
+  return null;
+}
+
 class _HermesLocalMediaImage extends StatefulWidget {
   const _HermesLocalMediaImage({required this.uri, this.alt, this.fit = BoxFit.contain});
 
@@ -546,22 +587,7 @@ class _HermesLocalMediaImageState extends State<_HermesLocalMediaImage> {
   Future<File?> _resolve() async {
     final raw = widget.uri.toString().substring('hermes-media:'.length);
     final guestPath = Uri.decodeComponent(raw);
-    if (!guestPath.startsWith('/')) return null;
-    if (guestPath.startsWith('/data/')) return File(guestPath);
-    final storage = await const MethodChannel('hermes/app').invokeMethod<String>('getStorageDir');
-    if (storage == null || storage.isEmpty) return null;
-    if (guestPath == '/root' || guestPath.startsWith('/root/')) {
-      final suffix = guestPath == '/root' ? '' : guestPath.substring('/root'.length);
-      return File('$storage/hermes/home$suffix');
-    }
-    if (guestPath == '/tmp' || guestPath.startsWith('/tmp/')) {
-      final suffix = guestPath == '/tmp' ? '' : guestPath.substring('/tmp'.length);
-      // PRoot binds /tmp to <app cache>/hermes-proot, while getStorageDir
-      // returns <app files>. The cache directory is their sibling.
-      final filesDir = Directory(storage);
-      return File('${filesDir.parent.path}/cache/hermes-proot$suffix');
-    }
-    return null;
+    return resolveHermesGuestFile(guestPath);
   }
 
   @override
@@ -595,7 +621,7 @@ class _HermesLocalMediaVideo extends StatefulWidget {
 }
 
 class _HermesLocalMediaVideoState extends State<_HermesLocalMediaVideo> {
-  Future<File?>? _file;
+  Future<({File? file, String? error})>? _file;
 
   @override
   void initState() {
@@ -603,36 +629,51 @@ class _HermesLocalMediaVideoState extends State<_HermesLocalMediaVideo> {
     _file = _resolve();
   }
 
-  Future<File?> _resolve() async {
+  Future<({File? file, String? error})> _resolve() async {
     final raw = widget.uri.toString().substring('hermes-media:'.length);
     final guestPath = Uri.decodeComponent(raw);
-    if (!guestPath.startsWith('/')) return null;
-    if (guestPath.startsWith('/data/')) return File(guestPath);
-    final storage = await const MethodChannel('hermes/app').invokeMethod<String>('getStorageDir');
-    if (storage == null || storage.isEmpty) return null;
-    if (guestPath == '/root' || guestPath.startsWith('/root/')) {
-      final suffix = guestPath == '/root' ? '' : guestPath.substring('/root'.length);
-      return File('$storage/hermes/home$suffix');
+    try {
+      final file = await resolveHermesGuestFile(guestPath);
+      if (file == null) return (file: null, error: '无法解析视频路径：$guestPath');
+      if (!await file.exists()) return (file: null, error: '找不到视频文件：$guestPath');
+      return (file: file, error: null);
+    } catch (error) {
+      return (file: null, error: '视频加载失败：$error');
     }
-    if (guestPath == '/tmp' || guestPath.startsWith('/tmp/')) {
-      final suffix = guestPath == '/tmp' ? '' : guestPath.substring('/tmp'.length);
-      return File('${Directory(storage).parent.path}/cache/hermes-proot$suffix');
-    }
-    return null;
   }
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<File?>(
+  Widget build(BuildContext context) => FutureBuilder<({File? file, String? error})>(
     future: _file,
     builder: (context, snapshot) {
       if (snapshot.connectionState != ConnectionState.done) {
         return const SizedBox(height: 160, child: Center(child: CircularProgressIndicator()));
       }
-      final file = snapshot.data;
-      if (file == null) return const SizedBox(height: 80, child: Center(child: Icon(Icons.broken_image_outlined)));
-      return _HermesVideo(source: file.path, file: file, alt: widget.alt);
+      final result = snapshot.data;
+      if (result == null || result.file == null) {
+        return _videoFileError(context, result?.error ?? '视频加载失败');
+      }
+      return _HermesVideo(source: result.file!.path, file: result.file, alt: widget.alt);
     },
   );
+
+  Widget _videoFileError(BuildContext context, String message) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: scheme.errorContainer, borderRadius: BorderRadius.circular(12)),
+      child: Row(
+        children: [
+          Icon(Icons.video_file_outlined, color: scheme.onErrorContainer),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(message, style: TextStyle(color: scheme.onErrorContainer)),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _HermesVideo extends StatefulWidget {

@@ -33,9 +33,26 @@ void main() {
       expect(segments.whereType<HermesMarkdownSegment>().map((s) => s.text), ['第一段', '中间说明', '最后']);
     });
 
+    test('splits preview directives into workspace file segments', () {
+      final segments = parseHermesRichSegments('写好了，富文本示例见下：\n\n::preview{file="rich_text_demo.html"}\n\n完成');
+      final previews = segments.whereType<HermesPreviewFileSegment>().toList();
+      expect(previews.length, 1);
+      expect(previews.single.file, 'rich_text_demo.html');
+      expect(previews.single.title, isNull);
+      expect(segments.whereType<HermesMarkdownSegment>().map((s) => s.text), contains('写好了，富文本示例见下：'));
+      expect(segments.whereType<HermesMarkdownSegment>().map((s) => s.text), contains('完成'));
+      expect(segments.whereType<HermesMarkdownSegment>().every((s) => !s.text.contains('::preview')), isTrue);
+    });
+
+    test('preview directive accepts single quotes and an optional title', () {
+      final segments = parseHermesRichSegments("::preview{file='demo.html' title='演示'}");
+      final preview = segments.whereType<HermesPreviewFileSegment>().single;
+      expect(preview.file, 'demo.html');
+      expect(preview.title, '演示');
+    });
+
     test('keeps ordinary dart code fences as markdown', () {
-      final source =
-          '说明\n\n```dart\nfinal value = 1;\n```\n\n```hermes-canvas 电路示意\n<div id="circuit"></div>\n```';
+      final source = '说明\n\n```dart\nfinal value = 1;\n```\n\n```hermes-canvas 电路示意\n<div id="circuit"></div>\n```';
       final segments = parseHermesRichSegments(source);
       final markdown = segments.whereType<HermesMarkdownSegment>().toList();
       expect(markdown.length, 1);
@@ -133,9 +150,7 @@ void main() {
     });
 
     testWidgets('single markdown segment uses HermesMarkdown directly', (tester) async {
-      await tester.pumpWidget(
-        wrap(const HermesRichMessage('只有普通 **Markdown** 文本')),
-      );
+      await tester.pumpWidget(wrap(const HermesRichMessage('只有普通 **Markdown** 文本')));
       await tester.pump();
 
       expect(tester.takeException(), isNull);
@@ -149,6 +164,7 @@ void main() {
     test('offers canvas only for visual/interactive requests', () {
       expect(shouldOfferSmartCanvas('用svg画齿轮转动示意图，提供转速滑块'), isTrue);
       expect(shouldOfferSmartCanvas('做一个可交互的电路动画'), isTrue);
+      expect(shouldOfferSmartCanvas('写个富文本看看'), isTrue);
       expect(shouldOfferSmartCanvas('Please render an interactive diagram'), isTrue);
       expect(shouldOfferSmartCanvas('你好，今天天气怎么样？'), isFalse);
       expect(shouldOfferSmartCanvas('帮我总结这段文字'), isFalse);
