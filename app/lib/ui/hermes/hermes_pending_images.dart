@@ -15,6 +15,11 @@ class HermesPendingImagesStrip extends StatelessWidget {
     final images = controller.pendingImages;
     if (images.isEmpty) return const SizedBox.shrink();
     final sending = controller.sendingImages;
+    final columns = images.length <= 1
+        ? 1
+        : images.length <= 4
+        ? 2
+        : 3;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -35,22 +40,25 @@ class HermesPendingImagesStrip extends StatelessWidget {
             ],
           ),
         ),
-        SizedBox(
-          height: 72,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: images.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 8),
-            itemBuilder: (context, index) {
-              final image = images[index];
-              return _PendingImageTile(
-                key: ValueKey<String>('pending-image-${image.id}'),
-                image: image,
-                sending: sending,
-                onRemove: sending ? null : () => controller.removePendingImage(image.id),
-              );
-            },
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            crossAxisSpacing: 8,
+            mainAxisSpacing: 8,
+            mainAxisExtent: 72,
           ),
+          itemCount: images.length,
+          itemBuilder: (context, index) {
+            final image = images[index];
+            return _PendingImageTile(
+              key: ValueKey<String>('pending-image-${image.id}'),
+              image: image,
+              sending: sending,
+              onRemove: sending ? null : () => controller.removePendingImage(image.id),
+            );
+          },
         ),
       ],
     );

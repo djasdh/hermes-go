@@ -190,6 +190,15 @@ class _InterfacePanel extends StatelessWidget {
               children: [
                 _switchTile(
                   context,
+                  key: const ValueKey('ui_allow_landscape'),
+                  title: '允许横屏显示',
+                  subtitle: '关闭时应用始终保持竖屏，默认关闭',
+                  value: settings.allowLandscape,
+                  onChanged: (value) => unawaited(notifier.update(allowLandscape: value)),
+                ),
+                const Divider(height: 1),
+                _switchTile(
+                  context,
                   key: const ValueKey('ui_thinking_collapsed_by_default'),
                   title: '思考框默认隐藏',
                   subtitle: '开启后 Thought 面板默认折叠，点击标题可展开',

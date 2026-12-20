@@ -78,6 +78,7 @@ class InterfaceSettings {
     this.showReplyFooter = false,
     // 启动行为
     this.autoStartLocalRuntime = false,
+    this.allowLandscape = false,
   });
 
   /// 自动折叠思考批次允许的取值：0 表示关闭。
@@ -109,6 +110,7 @@ class InterfaceSettings {
 
   // 启动行为
   final bool autoStartLocalRuntime;
+  final bool allowLandscape;
 
   InterfaceSettings copyWith({
     bool? loaded,
@@ -128,6 +130,7 @@ class InterfaceSettings {
     bool? showCodeLineNumbers,
     bool? showReplyFooter,
     bool? autoStartLocalRuntime,
+    bool? allowLandscape,
   }) {
     return InterfaceSettings(
       loaded: loaded ?? this.loaded,
@@ -147,6 +150,7 @@ class InterfaceSettings {
       showCodeLineNumbers: showCodeLineNumbers ?? this.showCodeLineNumbers,
       showReplyFooter: showReplyFooter ?? this.showReplyFooter,
       autoStartLocalRuntime: autoStartLocalRuntime ?? this.autoStartLocalRuntime,
+      allowLandscape: allowLandscape ?? this.allowLandscape,
     );
   }
 }
@@ -168,6 +172,7 @@ class InterfaceSettingsController extends Notifier<InterfaceSettings> {
   static const _showCodeLineNumbersKey = 'ui.show_code_line_numbers';
   static const _showReplyFooterKey = 'ui.show_reply_footer';
   static const _autoStartLocalRuntimeKey = 'ui.auto_start_local_runtime';
+  static const _allowLandscapeKey = 'ui.allow_landscape';
 
   static const List<String> _persistedKeys = <String>[
     _themeModeKey,
@@ -186,6 +191,7 @@ class InterfaceSettingsController extends Notifier<InterfaceSettings> {
     _showCodeLineNumbersKey,
     _showReplyFooterKey,
     _autoStartLocalRuntimeKey,
+    _allowLandscapeKey,
   ];
 
   late Future<void> _loaded;
@@ -221,6 +227,7 @@ class InterfaceSettingsController extends Notifier<InterfaceSettings> {
         showCodeLineNumbers: _readBool(prefs, _showCodeLineNumbersKey, false),
         showReplyFooter: _readBool(prefs, _showReplyFooterKey, false),
         autoStartLocalRuntime: _readBool(prefs, _autoStartLocalRuntimeKey, false),
+        allowLandscape: _readBool(prefs, _allowLandscapeKey, false),
       );
     } catch (_) {
       state = state.copyWith(loaded: true);
@@ -249,6 +256,7 @@ class InterfaceSettingsController extends Notifier<InterfaceSettings> {
     bool? showCodeLineNumbers,
     bool? showReplyFooter,
     bool? autoStartLocalRuntime,
+    bool? allowLandscape,
   }) async {
     await _loaded;
     var nextBatch = autoCollapseThoughtBatch ?? state.autoCollapseThoughtBatch;
@@ -273,6 +281,7 @@ class InterfaceSettingsController extends Notifier<InterfaceSettings> {
       showCodeLineNumbers: showCodeLineNumbers,
       showReplyFooter: showReplyFooter,
       autoStartLocalRuntime: autoStartLocalRuntime,
+      allowLandscape: allowLandscape,
     );
     state = next;
     try {
@@ -293,6 +302,7 @@ class InterfaceSettingsController extends Notifier<InterfaceSettings> {
       await prefs.setBool(_showCodeLineNumbersKey, next.showCodeLineNumbers);
       await prefs.setBool(_showReplyFooterKey, next.showReplyFooter);
       await prefs.setBool(_autoStartLocalRuntimeKey, next.autoStartLocalRuntime);
+      await prefs.setBool(_allowLandscapeKey, next.allowLandscape);
     } catch (_) {
       // Kept for this run only.
     }
