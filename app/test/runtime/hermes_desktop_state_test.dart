@@ -16,13 +16,18 @@ class _DesktopRuntime extends HermesRuntimeClient {
   Future<Map<Object?, Object?>> Function(String method, Map<String, Object?> params)? onRequest;
   Future<Map<Object?, Object?>> Function(Map<String, Object?> params)? onState;
   Future<bool> Function(Map<String, Object?> params)? onAnswer;
+  Future<Object?> Function(Map<String, Object?> params)? onHistory;
+  HermesRuntimeStatus statusValue = const HermesRuntimeStatus(
+    phase: HermesRuntimePhase.running,
+    connection: 'connected',
+    canonical: true,
+  );
 
   @override
   Stream<Map<Object?, Object?>> get events => _stream.stream;
 
   @override
-  Future<HermesRuntimeStatus> status() async =>
-      const HermesRuntimeStatus(phase: HermesRuntimePhase.running, connection: 'connected', canonical: true);
+  Future<HermesRuntimeStatus> status() async => statusValue;
 
   @override
   Future<Map<Object?, Object?>> connectionConfig() async => const {'mode': 'local'};
@@ -50,6 +55,11 @@ class _DesktopRuntime extends HermesRuntimeClient {
       final handler = onAnswer;
       if (handler != null) return handler(safe);
       return true;
+    }
+    if (method == 'desktop.history') {
+      final handler = onHistory;
+      if (handler != null) return handler(safe);
+      return null;
     }
     return null;
   }
@@ -82,6 +92,7 @@ Future<Map<Object?, Object?>> _defaultRequest(String method, Map<String, Object?
 }
 
 Map<String, Object?> _desktopSnapshot({
+  List<Object?> subagents = const [],
   String sessionId = 'runtime-1',
   String storedSessionId = 'stored-1',
   String epoch = 'epoch-1',
@@ -92,6 +103,7 @@ Map<String, Object?> _desktopSnapshot({
   String provider = 'old-provider',
   int revision = 7,
   int executionGeneration = 3,
+  bool busy = false,
   List<Object?> messages = const [],
   List<Object?> prompts = const [],
   List<Object?> queue = const [],
@@ -103,8 +115,9 @@ Map<String, Object?> _desktopSnapshot({
   'stored_session_id': storedSessionId,
   'version': version,
   'state': {
+    'subagents': subagents,
     'messages': messages,
-    'busy': false,
+    'busy': busy,
     'model': model,
     'provider': provider,
     'revision': revision,
@@ -117,6 +130,7 @@ Map<String, Object?> _desktopSnapshot({
 };
 
 Map<String, Object?> _snapshot({
+  List<Object?> subagents = const [],
   String sessionId = 'runtime-1',
   String storedSessionId = 'stored-1',
   String epoch = 'epoch-1',
@@ -127,6 +141,7 @@ Map<String, Object?> _snapshot({
   String provider = 'old-provider',
   int revision = 7,
   int executionGeneration = 3,
+  bool busy = false,
   List<Object?> messages = const [],
   List<Object?> prompts = const [],
   List<Object?> queue = const [],
@@ -138,6 +153,7 @@ Map<String, Object?> _snapshot({
   'revision': resultRevision ?? revision,
   'execution_generation': executionGeneration,
   'desktopState': _desktopSnapshot(
+    subagents: subagents,
     sessionId: sessionId,
     storedSessionId: storedSessionId,
     epoch: epoch,
@@ -148,6 +164,7 @@ Map<String, Object?> _snapshot({
     provider: provider,
     revision: revision,
     executionGeneration: executionGeneration,
+    busy: busy,
     messages: messages,
     prompts: prompts,
     queue: queue,
@@ -164,20 +181,93 @@ Map<Object?, Object?> _textMessage(String id, String role, String text) => {
 };
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late _DesktopRuntime runtime;
   late HermesChatController controller;
 
-  Future<void> setUpController() async {
+  Future<void> setUpController({bool initialize = true}) async {
     runtime = _DesktopRuntime();
     controller = HermesChatController(client: runtime);
-    await controller.initialize();
-    await Future<void>.delayed(const Duration(milliseconds: 5));
+    if (initialize) {
+      await controller.initialize();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
     runtime.calls.clear();
   }
 
   tearDown(() async {
     controller.dispose();
     await runtime.close();
+  });
+
+  test('分身只跟随当前会话的真实子代理，主回合结束仍可活跃，断线后等待新事件', () async {
+    await setUpController();
+    runtime.onRequest = (method, params) async {
+      if (method != 'session.resume') return _defaultRequest(method, params);
+      return _snapshot(
+        subagents: [
+          {'id': 'sa-1', 'status': 'queued'},
+        ],
+      );
+    };
+    expect(await controller.resumeSession('stored-1'), isTrue);
+    expect(controller.hasActiveSubagents, isTrue);
+    final changes = <bool>[];
+    controller.addListener(() => changes.add(controller.hasActiveSubagents));
+
+    Future<void> patch(int base, Map<String, Object?> fields, {String session = 'runtime-1'}) async {
+      runtime.emit({
+        'type': 'bridge',
+        'event': 'desktop.changed',
+        'data': {
+          'epoch': 'epoch-1',
+          'profile': 'default',
+          'session_id': session,
+          'baseVersion': base,
+          'version': base + 1,
+          'patch': fields,
+        },
+      });
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    await patch(1, {'subagents': []}, session: 'other');
+    expect(controller.hasActiveSubagents, isTrue);
+    await patch(1, {'busy': false});
+    expect(controller.turnRunning, isFalse);
+    expect(changes.last, isTrue);
+    await patch(2, {
+      'subagents': [
+        {'id': 'sa-1', 'status': 'completed'},
+        {'id': 'sa-2', 'status': 'interrupted'},
+        {'id': 'sa-3', 'status': 'failed'},
+        {'id': 'delegate-tool:call:0', 'status': 'running'},
+      ],
+    });
+    expect(changes.last, isFalse);
+    const running = {
+      'subagents': [
+        {'id': 'sa-4', 'status': 'running'},
+      ],
+    };
+    await patch(3, running);
+    expect(changes.last, isTrue);
+
+    for (final state in ['disconnected', 'connected']) {
+      runtime.emit({
+        'type': 'bridge',
+        'event': 'connection.state',
+        'data': {'state': state, 'epoch': 'epoch-1'},
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(changes.last, isFalse);
+    }
+    await patch(4, {'title': '重连'});
+    expect(controller.hasActiveSubagents, isFalse);
+    await patch(5, running);
+    expect(controller.hasActiveSubagents, isTrue);
+    await controller.runNewConversation();
+    expect(controller.hasActiveSubagents, isFalse);
   });
 
   test('desktop.changed replaces top-level patch fields and keeps message prefix before start', () async {
@@ -832,5 +922,136 @@ void main() {
     expect(prompt.multiSelect, isTrue);
     expect(prompt.questions.single['qid'], 'q1');
     await controller.respondToPrompt(prompt, 'a', answers: {'q1': 'a'});
+  });
+  test('preparingChat tracks init/install/start/connect/session while ignoring rename/export/pagination', () async {
+    await setUpController(initialize: false);
+    expect(controller.preparingChat, isTrue, reason: 'initialize 尚未完成');
+
+    await controller.initialize();
+    expect(controller.preparingChat, isFalse);
+
+    for (final status in const [
+      HermesRuntimeStatus(phase: HermesRuntimePhase.installing, installProgress: 10),
+      HermesRuntimeStatus(phase: HermesRuntimePhase.starting),
+      HermesRuntimeStatus(phase: HermesRuntimePhase.running, connection: 'connecting'),
+      HermesRuntimeStatus(phase: HermesRuntimePhase.running, connection: 'reconnecting'),
+    ]) {
+      runtime.statusValue = status;
+      await controller.refreshStatus();
+      expect(controller.preparingChat, isTrue, reason: '$status');
+    }
+    runtime.statusValue = const HermesRuntimeStatus(phase: HermesRuntimePhase.running, connection: 'connected');
+    await controller.refreshStatus();
+    expect(controller.preparingChat, isFalse);
+
+    controller.starting = true;
+    expect(controller.preparingChat, isTrue);
+    controller.starting = false;
+    expect(controller.preparingChat, isFalse);
+
+    // 会话创建期间保持 spin。
+    final create = Completer<Map<Object?, Object?>>();
+    runtime.onRequest = (method, params) async {
+      if (method == 'session.create') return create.future;
+      return _defaultRequest(method, params);
+    };
+    final ensureFuture = controller.ensureSession();
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.preparingChat, isTrue);
+    create.complete(_snapshot());
+    expect(await ensureFuture, 'runtime-1');
+    expect(controller.preparingChat, isFalse);
+
+    // 恢复会话期间保持 spin。
+    final resume = Completer<Map<Object?, Object?>>();
+    runtime.onRequest = (method, params) async {
+      if (method == 'session.resume') return resume.future;
+      return _defaultRequest(method, params);
+    };
+    final resumeFuture = controller.resumeSession('stored-1');
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.preparingChat, isTrue);
+    resume.complete(_snapshot());
+    expect(await resumeFuture, isTrue);
+    expect(controller.preparingChat, isFalse);
+
+    // 重命名、导出、历史翻页虽然会设置 busy 状态，但不应误判为初始化。
+    final title = Completer<Map<Object?, Object?>>();
+    runtime.onRequest = (method, params) async {
+      if (method == 'session.title') return title.future;
+      return _defaultRequest(method, params);
+    };
+    final renameFuture = controller.renameSession('stored-1', '新标题');
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.sessionBusy, isTrue);
+    expect(controller.preparingChat, isFalse);
+    title.complete({'title': '新标题'});
+    expect(await renameFuture, isTrue);
+    expect(controller.preparingChat, isFalse);
+
+    final export = Completer<Map<Object?, Object?>>();
+    runtime.onRequest = (method, params) async {
+      if (method == 'session.export') return export.future;
+      return _defaultRequest(method, params);
+    };
+    final exportFuture = controller.exportSession('stored-1');
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.sessionBusy, isTrue);
+    expect(controller.preparingChat, isFalse);
+    export.complete({'content': '# 导出', 'format': 'md', 'filename': 'chat.md'});
+    expect(await exportFuture, isNotNull);
+    expect(controller.preparingChat, isFalse);
+
+    runtime.emit({
+      'type': 'bridge',
+      'event': 'desktop.changed',
+      'data': {
+        'epoch': 'epoch-1',
+        'profile': 'default',
+        'session_id': 'runtime-1',
+        'stored_session_id': 'stored-1',
+        'baseVersion': 1,
+        'version': 2,
+        'patch': {
+          'historyTail': {'possiblyTruncated': true},
+        },
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    expect(controller.hasOlderMessages, isTrue);
+    final history = Completer<Object?>();
+    runtime.onHistory = (params) {
+      expect(params['older'], isTrue);
+      return history.future;
+    };
+    final historyFuture = controller.loadOlderMessages();
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.loadingOlderMessages, isTrue);
+    expect(controller.preparingChat, isFalse);
+    history.complete(null);
+    expect(await historyFuture, isTrue);
+    expect(controller.preparingChat, isFalse);
+  });
+
+  test('stopTurn marks the generation immediately so a fast finish is not celebrated', () async {
+    await setUpController();
+    runtime.onRequest = (method, params) async {
+      if (method != 'session.resume') return _defaultRequest(method, params);
+      return _snapshot(busy: true, messages: [_textMessage('u1', 'user', '停止我')]);
+    };
+    expect(await controller.resumeSession('stored-1'), isTrue);
+    expect(controller.turnRunning, isTrue);
+    expect(controller.stopRequested, isFalse);
+
+    final interrupt = Completer<Map<Object?, Object?>>();
+    runtime.onRequest = (method, params) async {
+      if (method == 'session.interrupt') return interrupt.future;
+      return _defaultRequest(method, params);
+    };
+    final stopFuture = controller.stopTurn();
+    expect(controller.stopRequested, isTrue, reason: '点击停止后立刻阻止本回合庆祝');
+    interrupt.complete({'status': 'resolved'});
+    await stopFuture;
+    expect(controller.stopRequested, isTrue);
   });
 }

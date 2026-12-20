@@ -282,4 +282,54 @@ class MascotModelTest {
         assertNull(request.normalizedAnswers(mapOf("q3" to "[\"A\"]")))
         assertNull(request.normalizedAnswers(mapOf("q3" to "[\"A\"]", "q2" to " ", "q4" to "x")))
     }
+
+    @Test fun promptForcesWaitingAndToolProgressForcesWorkingWithoutLosingExplicitMood() {
+        val mood = MascotMoodState()
+        mood.set(MascotMood.HAPPY)
+        assertEquals(MascotMood.HAPPY, mood.effective(promptActive = false, noticeKind = MascotNoticeKind.REPLY))
+        assertEquals(MascotMood.HAPPY, mood.effective(promptActive = false, noticeKind = null))
+
+        // 授权/反问优先于工具进度与显式表情。
+        assertEquals(MascotMood.WAITING, mood.effective(promptActive = true, noticeKind = null))
+        assertEquals(MascotMood.WAITING, mood.effective(promptActive = true, noticeKind = MascotNoticeKind.TOOL))
+
+        // 工具进度气泡单独存在时自动工作；结束后显式表情仍在。
+        assertEquals(MascotMood.WORKING, mood.effective(promptActive = false, noticeKind = MascotNoticeKind.TOOL))
+        assertEquals(MascotMood.HAPPY, mood.effective(promptActive = false, noticeKind = MascotNoticeKind.LIVE))
+
+        // speaking 仅由非等待态的回复/流式气泡驱动。
+        assertTrue(mood.speaking(promptActive = false, noticeKind = MascotNoticeKind.REPLY))
+        assertTrue(mood.speaking(promptActive = false, noticeKind = MascotNoticeKind.LIVE))
+        assertFalse(mood.speaking(promptActive = false, noticeKind = MascotNoticeKind.TOOL))
+        assertFalse(mood.speaking(promptActive = true, noticeKind = MascotNoticeKind.REPLY))
+
+        // 传 null 不改变显式表情，显式清理后才回到未设置。
+        mood.set(null)
+        assertEquals(MascotMood.HAPPY, mood.explicit)
+        mood.clear()
+        assertNull(mood.explicit)
+        assertNull(mood.effective(promptActive = false, noticeKind = MascotNoticeKind.REPLY))
+        assertEquals(MascotMood.WAITING, mood.effective(promptActive = true, noticeKind = null))
+        assertEquals(MascotMood.WORKING, mood.effective(promptActive = false, noticeKind = MascotNoticeKind.TOOL))
+    }
+
+    @Test fun hideAndSessionRemovalClearExplicitMoodResidue() {
+        val hidden = MascotState()
+        hidden.setAutoVisible(true)
+        hidden.mood.set(MascotMood.WORKING)
+        hidden.feed.update("工作", MascotNoticeKind.REPLY, now = 100)
+        assertTrue(hidden.hideManual())
+        assertNull(hidden.mood.explicit)
+        assertNull(hidden.mood.effective(promptActive = false, noticeKind = null))
+
+        val removed = MascotState()
+        removed.setAutoVisible(true)
+        removed.mood.set(MascotMood.HAPPY)
+        removed.feed.update("旧会话", MascotNoticeKind.REPLY, now = 100, sessionId = "s1")
+        // 不匹配的旧会话清理不能抹掉当前新会话的显式表情。
+        assertFalse(removed.clearSession("old"))
+        assertEquals(MascotMood.HAPPY, removed.mood.explicit)
+        assertTrue(removed.clearSession("s1"))
+        assertNull(removed.mood.explicit)
+    }
 }

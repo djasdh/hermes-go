@@ -1,6 +1,6 @@
 # Hermes 吉祥物悬浮组件
 
-以现有 Hermes 品牌形象（`ic_launcher_foreground.svg` 的莱茵橙软体）作为 Android 吉祥物，
+以[蓝色吉祥物](pet-agent.md)作为 Android 原生悬浮头像，
 做成不依赖具体会话/操控业务的通用悬浮组件，并同时提供 Agent 可调用的原生工具接口。
 
 ## 组件分层
@@ -11,8 +11,8 @@
   - `MascotToolCodec` / `MascotAskSpec`：严格解析 `phone_mascot` 工具参数，逐动作限制字段。
   - `MascotPromptRequest` / `MascotAnswerRules`：授权（按钮）与反问（问题）的统一结构；
     支持选项单选、自由输入、单题多选（答案规范为 JSON 字符串数组）。
-- `phone/mascot/MascotAvatarView.kt`：直接加载现有品牌素材，只绘制透明背景的吉祥物前景
-  （无圆盘、状态环或外圈），保留轻微脉动并跟随系统「移除动画」设置。
+- `phone/mascot/MascotAvatarView.kt`：在 52dp 透明窗口内用 Canvas 绘制 44dp 蓝球，独立于桌面图标的安全区。`MascotAvatarArt.kt` 计算呼吸、眨眼、思考、工作、歪头、笑眼与说话轮廓；窗口不可见或系统关闭动画时停帧。
+- `MascotMoodState`：授权和反问优先显示等待，工具进度自动显示工作，其他情况使用显式表情。Live 或回复气泡触发说话动画，依据是气泡类型，并非麦克风音量。
 - `phone/mascot/MascotOverlay.kt`：窗口/触摸/键盘/倒计时的组合实现。
   - 头像窗口与气泡/卡片窗口分离，均为 `TYPE_ACCESSIBILITY_OVERLAY`，常规不抢焦点。
   - 头像可拖动并吸附左右边缘（复用 `EdgeSnap`），位置持久化在独立偏好文件

@@ -1,5 +1,3 @@
-// Hermes 首页：进入 App 直接是简洁的对话页 —— 空态只有 R-01 宠物、一句标题与输入条。
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,7 +23,7 @@ Future<void> _pumpFor(WidgetTester tester, double seconds) async {
 }
 
 void main() {
-  testWidgets('home opens directly on the chat page with the R-01 pet and no clutter', (tester) async {
+  testWidgets('空会话只显示中央吉祥物，打开 Live 后可以返回首页', (tester) async {
     tester.view.physicalSize = const Size(1170, 2532);
     tester.view.devicePixelRatio = 3.0;
     addTearDown(tester.view.reset);
@@ -39,18 +37,16 @@ void main() {
     expect(find.text('今天想一起研究什么？'), findsOneWidget);
     expect(find.text('和 Hermes 说点什么……'), findsOneWidget);
 
-    // 旧宠物首页的 HUD 小字、控制台、建议 chips 与底部 Dock 都不应再出现。
-    expect(find.text('SPECIMEN CONTROL'), findsNothing);
-    expect(find.textContaining('SPECIMEN R-01'), findsNothing);
-    expect(find.textContaining('STATE:'), findsNothing);
-    expect(find.text('展示一下你的眼睛'), findsNothing);
-    expect(find.text('对话'), findsNothing);
-    expect(find.text('手机'), findsNothing);
+    expect(find.byKey(const ValueKey('hermes-mini-pet-idle')), findsNothing);
 
     // 打开独立语音页后，由用户手动开始通话。
     await tester.tap(find.text('Live'));
     await _pumpFor(tester, 0.8);
     expect(find.text('Live 语音'), findsOneWidget);
+    expect(
+      find.descendant(of: find.byKey(const ValueKey('live-mascot')), matching: find.byType(PetView)),
+      findsOneWidget,
+    );
     expect(find.text('开始 Live'), findsOneWidget);
 
     await tester.tap(find.byTooltip('返回'));

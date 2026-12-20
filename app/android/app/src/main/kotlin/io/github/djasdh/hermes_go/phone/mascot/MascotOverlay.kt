@@ -126,7 +126,6 @@ internal class MascotOverlay(
     private val state = MascotState()
     private val visibility get() = state.visibility
     private val feed get() = state.feed
-    private var mood: MascotMood? = null
     private var passThrough = false
     private var captureHidden = false
     private var editing = false
@@ -196,7 +195,7 @@ internal class MascotOverlay(
     fun show(mood: MascotMood?, text: String?, sessionId: String? = null): Boolean {
         if (destroyed) return false
         visibility.showManual()
-        if (mood != null) this.mood = mood
+        state.mood.set(mood)
         if (text != null) {
             val cleaned = MascotText.clean(text)
             if (cleaned != null) {
@@ -212,8 +211,10 @@ internal class MascotOverlay(
     fun hide(): Boolean {
         if (destroyed) return false
         if (activePrompt != null) {
-            // 授权/反问优先保持到处理或失效：隐藏不去掉正在等待的卡片。
+            // 授权/反问优先保持到处理或失效：隐藏不去掉正在等待的卡片，但清理显式表情残留。
+            state.mood.clear()
             feed.clearShown()
+            syncVisibility()
             return false
         }
         state.hideManual()
@@ -230,7 +231,7 @@ internal class MascotOverlay(
         if (destroyed) return false
         val cleaned = MascotText.clean(text) ?: return false
         visibility.showManual()
-        if (mood != null) this.mood = mood
+        state.mood.set(mood)
         feed.update(cleaned, kind, clock(), sessionId = sessionId)
         scheduleExpiry()
         if (activePrompt == null) refreshBubble()
@@ -255,6 +256,8 @@ internal class MascotOverlay(
         val active = activePrompt
         val promptMatched = active != null && (sessionId == null || active.request.sessionId == sessionId)
         if (!feedMatched && !promptMatched) return
+        // 会话结束/切换时清掉旧任务的显式表情，避免残留到新会话。
+        state.mood.clear()
         if (promptMatched) {
             finishPrompt(active, MascotPromptResponse.Cancelled("session-ended"))
         } else {
@@ -332,6 +335,7 @@ internal class MascotOverlay(
 
     fun snapshot(): MascotStatusSnapshot {
         val shown = feed.shown
+        val effectiveMood = state.mood.effective(activePrompt != null, shown?.kind)
         return MascotStatusSnapshot(
             visible = avatarVisible(),
             collapsed = !avatarVisible() || panelContent == null,
@@ -342,7 +346,7 @@ internal class MascotOverlay(
             noticeKind = shown?.kind,
             promptKey = activePrompt?.request?.key,
             promptTitle = activePrompt?.request?.title,
-            mood = mood,
+            mood = effectiveMood,
             controlActive = hooks?.isActive() == true,
             paused = hooks?.isPaused() == true,
             lastNoticeText = feed.last?.text,
@@ -496,9 +500,10 @@ internal class MascotOverlay(
         } else if (panelAttached) {
             panelRoot.visibility = View.GONE
         }
-        avatar.mood = mood
         val shown = feed.shown
-        avatar.speaking = activePrompt == null && (shown?.kind == MascotNoticeKind.LIVE || shown?.kind == MascotNoticeKind.REPLY)
+        val promptActive = activePrompt != null
+        avatar.mood = state.mood.effective(promptActive, shown?.kind)
+        avatar.speaking = state.mood.speaking(promptActive, shown?.kind)
     }
 
     private fun attachAvatar(): Boolean {

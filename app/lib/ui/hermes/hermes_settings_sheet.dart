@@ -245,7 +245,7 @@ class _InterfacePanel extends StatelessWidget {
                   context,
                   key: const ValueKey('ui_show_thinking_timing'),
                   title: '显示思考计时',
-                  subtitle: 'Thinking 条与 Thought 标题栏的 0:04',
+                  subtitle: '在思考面板标题栏显示已用时间，例如 0:04',
                   value: settings.showThinkingTiming,
                   onChanged: (value) => unawaited(notifier.update(showThinkingTiming: value)),
                 ),

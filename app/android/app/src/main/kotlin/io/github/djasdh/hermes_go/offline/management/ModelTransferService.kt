@@ -143,7 +143,7 @@ class ModelTransferService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_hermes)
             .setContentTitle("Hermes Go")
             .setContentText("正在下载离线模型")
             .setOngoing(true)

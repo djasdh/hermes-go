@@ -99,7 +99,7 @@ class HermesRuntimeService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_hermes)
             .setContentTitle("Hermes Go")
             .setContentText("本机 Hermes 正在运行")
             .setOngoing(true)

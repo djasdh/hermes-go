@@ -1,150 +1,301 @@
-// R-01 宠物控制器：状态机、眼睛演出、指针跟随、拖拽弹簧与粒子的单元测试。
+// 蓝色吉祥物控制器：环境态 / 短暂动作 / 长闲置休眠 / 唤醒 / 跟随 / 拖拽回弹 / 合体。
 
+import 'dart:math' as math;
 import 'dart:ui' show Offset, Size;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hermes_go/pet/pet_controller.dart';
 import 'package:hermes_go/pet/pet_theme.dart';
 
-void advance(PetController c, double seconds) {
-  final steps = (seconds * 60).round();
+void advance(PetController c, double seconds, {double dt = 1 / 60}) {
+  final steps = (seconds / dt).ceil();
   for (var i = 0; i < steps; i++) {
-    c.tick(1 / 60);
+    c.tick(dt);
   }
 }
 
 void main() {
-  test('starts idle, tracks look, and wanders without a pointer', () {
+  test('starts idle and advances time safely', () {
     final c = PetController();
     addTearDown(c.dispose);
     expect(c.mood, PetMood.idle);
-    expect(c.moodNotifier.value, PetMood.idle);
-    expect(c.readout.value.state, 'STATE: IDLE');
-
-    // 指针在宠物右上方：lookX / lookY 会向正向靠近，near 升高。
-    const size = Size(360, 320);
-    c.hover(const Offset(300, 90), size);
-    for (var i = 0; i < 40; i++) {
-      c.tick(1 / 60);
-    }
-    expect(c.lookX, greaterThan(0.5));
-    expect(c.lookY, lessThan(-0.3));
-    expect(c.near, greaterThan(0.2));
-    expect(c.readout.value.eyes, 'EYES: TRACKING');
-
-    // 指针离开后自己东张西望，读数变回 WANDERING。
-    c.pointerExit();
-    for (var i = 0; i < 20; i++) {
-      c.tick(1 / 60);
-    }
-    expect(c.readout.value.eyes, 'EYES: WANDERING');
+    expect(c.ambient, isNull);
+    expect(c.moodElapsed, 0);
+    expect(c.needsFullRate, isFalse);
+    c.tick(1 / 60);
+    expect(c.time, closeTo(1 / 60, 1e-9));
+    expect(c.moodElapsed, closeTo(1 / 60, 1e-9));
+    expect(c.lookX.isFinite, isTrue);
+    expect(c.dragOffset.distance, 0);
   });
 
-  test('base mood, transient flashes and ambient mood layer correctly', () {
+  test('ambient mood overrides idle and flashMood layers then expires', () {
     final c = PetController();
     addTearDown(c.dispose);
-    c.setBaseMood(PetMood.curious);
+
+    c.setAmbient(PetMood.thinking);
+    expect(c.ambient, PetMood.thinking);
+    expect(c.mood, PetMood.thinking);
+    expect(c.needsFullRate, isTrue);
+
+    c.flashMood(PetMood.curious, 0.25);
     expect(c.mood, PetMood.curious);
+    expect(c.transientRemaining, 0.25);
+    advance(c, 0.1);
+    expect(c.mood, PetMood.curious);
+    advance(c, 0.2);
+    expect(c.mood, PetMood.thinking, reason: '短暂动作结束后回到环境态');
 
-    c.flashMood(PetMood.poked, 0.25);
-    expect(c.mood, PetMood.poked);
-    for (var i = 0; i < 20; i++) {
-      c.tick(1 / 60); // 0.33s > 0.25s
-    }
-    expect(c.mood, PetMood.curious, reason: '短暂态度结束后回到基础表情');
+    c.setAmbient(null);
+    expect(c.ambient, isNull);
+    expect(c.mood, PetMood.idle);
+    expect(c.needsFullRate, isFalse);
 
-    // 对话忙碌 → thinking 覆盖基础表情；结束后恢复。
+    // PetMood.idle 与 null 等价。
+    c.setAmbient(PetMood.thinking);
+    c.setAmbient(PetMood.idle);
+    expect(c.ambient, isNull);
+    expect(c.mood, PetMood.idle);
+  });
+
+  test('moodElapsed restarts on mood change and advances while steady', () {
+    final c = PetController();
+    addTearDown(c.dispose);
+    c.setAmbient(PetMood.speaking);
+    advance(c, 0.4);
+    expect(c.moodElapsed, closeTo(0.4, 0.02));
+    c.flashMood(PetMood.completed, 0.5);
+    expect(c.moodElapsed, 0);
+    advance(c, 0.2);
+    expect(c.moodElapsed, closeTo(0.2, 0.02));
+    advance(c, 0.4);
+    expect(c.mood, PetMood.speaking);
+    expect(c.moodElapsed, lessThan(0.1));
+  });
+
+  test('pointer follow tracks direction and decays after exit', () {
+    final c = PetController();
+    addTearDown(c.dispose);
+    const size = Size(320, 320);
+    c.hover(const Offset(300, 40), size);
+    advance(c, 0.6);
+    expect(c.lookX, greaterThan(0.5));
+    expect(c.lookY, lessThan(-0.5));
+    expect(c.pointerActive, isTrue);
+
+    c.pointerExit();
+    advance(c, 1.2);
+    expect(c.lookX.abs(), lessThan(0.02));
+    expect(c.lookY.abs(), lessThan(0.02));
+    expect(c.pointerActive, isFalse);
+  });
+
+  test('touch hover expires on its own after 2.4s', () {
+    final c = PetController();
+    addTearDown(c.dispose);
+    c.hover(const Offset(260, 160), const Size(320, 320), touch: true);
+    expect(c.pointerActive, isTrue);
+    advance(c, 2.0);
+    expect(c.pointerActive, isTrue);
+    advance(c, 0.6);
+    expect(c.pointerActive, isFalse);
+  });
+
+  test('long idle falls asleep; ambient change wakes directly, touch plays wake', () {
+    final c = PetController();
+    addTearDown(c.dispose);
+    expect(PetController.idleSleepDelay, const Duration(seconds: 45));
+
+    advance(c, 44);
+    expect(c.mood, PetMood.idle);
+    advance(c, 1.5);
+    expect(c.mood, PetMood.sleeping);
+    expect(c.isSleeping, isTrue);
+
+    // 环境状态变化直接切换，不再由控制器插入旧的 wake 短暂态。
     c.setAmbient(PetMood.thinking);
     expect(c.mood, PetMood.thinking);
-    c.setAmbient(null);
-    expect(c.mood, PetMood.curious);
+    expect(c.isSleeping, isFalse);
+    expect(c.isTransient, isFalse);
+    advance(c, 0.2);
+    expect(c.mood, PetMood.thinking);
 
-    // 用户主动选择表情会清掉环境态。
-    c.setAmbient(PetMood.thinking);
-    c.setBaseMood(PetMood.idle);
+    // 再次休眠后触摸仍会播放唤醒动作。
+    c.setAmbient(null);
+    advance(c, 46);
+    expect(c.mood, PetMood.sleeping);
+    c.hover(const Offset(160, 160), const Size(320, 320), touch: true);
+    expect(c.mood, PetMood.wake);
+    advance(c, 1.0);
     expect(c.mood, PetMood.idle);
   });
 
-  test('eye show turns both eyes into + and −, then restores capsules', () {
+  test('ambient changes interrupt goodbye / wake and other prior transients', () {
     final c = PetController();
     addTearDown(c.dispose);
-    expect(c.shapeLeft, PetEyeShape.capsule);
 
-    c.startEyeShow(kInfinityEyeSteps);
-    advance(c, 0.5); // 第一步 320ms 之后、第二步中段
-    expect(c.shapeLeft, PetEyeShape.plus);
-    expect(c.shapeRight, PetEyeShape.minus);
+    // Live 结束：setAmbient(idle) 后外层 flashMood(goodbye, 3.3) → 正在淡出。
+    c.setAmbient(PetMood.listening);
+    c.setAmbient(null);
+    c.flashMood(PetMood.goodbye, 3.3);
+    advance(c, 1.0);
+    expect(c.mood, PetMood.goodbye);
+    // 重新打开 Live，环境态变化必须立即中断 goodbye，避免仍在淡出。
+    c.setAmbient(PetMood.listening);
+    expect(c.mood, PetMood.listening);
+    expect(c.isTransient, isFalse);
+    expect(c.transientRemaining, 0);
+    advance(c, 0.5);
+    expect(c.mood, PetMood.listening);
 
-    advance(c, 0.9); // 共 1.4s < 1.57s，仍在 +/− 段内
-    expect(c.shapeLeft, PetEyeShape.plus);
+    // 外层首次打开时用 flashMood(wake, 0.9) 编排唤醒。
+    c.flashMood(PetMood.wake, 0.9);
+    expect(c.mood, PetMood.wake);
+    advance(c, 0.4);
+    expect(c.mood, PetMood.wake);
+    advance(c, 0.6);
+    expect(c.mood, PetMood.listening);
 
-    advance(c, 1.2); // 共 2.6s > 2.27s，演出结束
-    expect(c.eyeShowStep, isNull);
-    expect(c.shapeLeft, PetEyeShape.capsule);
-    expect(c.shapeRight, PetEyeShape.capsule);
+    // 唤醒尚未播完时环境态变化也会中断它。
+    c.flashMood(PetMood.wake, 0.9);
+    c.setAmbient(PetMood.thinking);
+    expect(c.mood, PetMood.thinking);
+    expect(c.isTransient, isFalse);
+
+    // 戳一戳 / 完成等短暂动作同样被新的环境态打断。
+    c.poke();
+    expect(c.mood, PetMood.poked);
+    c.setAmbient(PetMood.alert);
+    expect(c.mood, PetMood.alert);
+    expect(c.isTransient, isFalse);
+
+    // 合体过渡中再次改变环境态会取消旧合体，直接进入新环境态。
+    c.setAmbient(PetMood.agents);
+    expect(c.mood, PetMood.agents);
+    c.setAmbient(PetMood.thinking);
+    expect(c.merging, isTrue);
+    c.setAmbient(PetMood.alert);
+    expect(c.merging, isFalse);
+    expect(c.mood, PetMood.alert);
   });
 
-  test('drag moves the jelly toward the finger, release springs it home', () {
-    final c = PetController();
-    addTearDown(c.dispose);
-    const size = Size(360, 320);
-    final start = const Offset(180, 160);
-    c.dragging = true;
-    c.beginDrag(start, size);
-    c.dragTo(const Offset(320, 100), size);
-    expect(c.target.dx, greaterThan(60));
-    expect(c.target.dy, lessThan(-20));
-    for (var i = 0; i < 90; i++) {
-      c.tick(1 / 60);
-    }
-    expect(c.pose.dx, greaterThan(50));
-    expect(c.pose.dy, lessThan(-15));
-    expect(c.readout.value.eyes, 'EYES: CARRIED');
-
-    c.endDrag();
-    expect(c.dragging, isFalse);
-    expect(c.target, Offset.zero);
-    for (var i = 0; i < 260; i++) {
-      c.tick(1 / 60);
-    }
-    expect(c.pose.distance, lessThan(2.0), reason: '松手后回到中心附近');
-  });
-
-  test('genuine glances keep wandering and physics stay finite', () {
-    final c = PetController();
-    addTearDown(c.dispose);
-    for (var i = 0; i < 600; i++) {
-      c.tick(1 / 30);
-    }
-    expect(c.lookX.isFinite, isTrue);
-    expect(c.lookY.isFinite, isTrue);
-    expect(c.pose.distance, lessThan(1.0));
-    expect(c.lookX.abs(), lessThanOrEqualTo(1.0001));
-    expect(c.lookY.abs(), lessThanOrEqualTo(1.0001));
-  });
-
-  test('blink closes the capsule eyes occasionally', () {
-    final c = PetController();
-    addTearDown(c.dispose);
-    var minBlink = 1.0;
-    for (var i = 0; i < 60 * 9; i++) {
-      c.tick(1 / 60);
-      if (c.blinkFactor < minBlink) minBlink = c.blinkFactor;
-    }
-    expect(minBlink, lessThan(0.3));
-  });
-
-  test('poked mood shows chevron eyes until the flash expires', () {
+  test('poke and celebrate are transient actions', () {
     final c = PetController();
     addTearDown(c.dispose);
     c.poke();
     expect(c.mood, PetMood.poked);
-    expect(c.shapeLeft, PetEyeShape.chevron);
-    expect(c.shapeRight, PetEyeShape.chevron);
-    for (var i = 0; i < 80; i++) {
-      c.tick(1 / 60); // 1.33s > 1.15s
-    }
+    advance(c, 1.4);
     expect(c.mood, PetMood.idle);
-    expect(c.shapeLeft, PetEyeShape.capsule);
+
+    c.celebrate();
+    expect(c.mood, PetMood.happy);
+    advance(c, 0.5);
+    expect(c.mood, PetMood.happy);
+    advance(c, 1.3);
+    expect(c.mood, PetMood.idle);
+
+    c.flashMood(PetMood.completed, 0.3);
+    expect(c.mood, PetMood.completed);
+    advance(c, 0.35);
+    expect(c.mood, PetMood.idle);
+  });
+
+  test('drag follows finger, stretches, then springs home with rebound', () {
+    final c = PetController();
+    addTearDown(c.dispose);
+    const size = Size(320, 320);
+    c.beginDrag(const Offset(160, 160), size);
+    c.dragTo(const Offset(225, 130), size);
+    expect(c.dragging, isTrue);
+    expect(c.needsFullRate, isTrue);
+    expect(c.dragActive, isTrue);
+    advance(c, 0.7);
+    expect(c.dragOffset.dx, closeTo(62, 2), reason: '横向位移被限制在 ±62 内');
+    expect(c.dragOffset.dy, closeTo(-30, 6));
+    expect(c.dragStretch, greaterThan(0.8));
+    expect(c.dragAngle, closeTo(math.atan2(-30, 65) - math.pi / 2, 0.05)); // 指向右上，长轴沿拖拽方向
+
+    c.endDrag();
+    expect(c.dragging, isFalse);
+    advance(c, 0.5);
+    // 弹簧回程中会出现过冲（反向拉伸）。
+    var minStretch = 0.0;
+    var maxOffset = 0.0;
+    for (var i = 0; i < 120; i++) {
+      c.tick(1 / 60);
+      if (c.dragStretch < minStretch) minStretch = c.dragStretch;
+      if (c.dragOffset.distance > maxOffset) maxOffset = c.dragOffset.distance;
+    }
+    expect(minStretch, lessThan(0.0), reason: '松手回弹需要有反向过冲');
+    expect(c.dragOffset.distance, lessThan(0.2));
+    expect(c.dragStretch.abs(), lessThan(0.02));
+    expect(c.dragActive, isFalse);
+    expect(c.needsFullRate, isFalse);
+  });
+
+  test('dragging keeps pose override until spring settles', () {
+    final c = PetController();
+    addTearDown(c.dispose);
+    c.setAmbient(PetMood.thinking);
+    c.beginDrag(const Offset(160, 160), const Size(320, 320));
+    c.dragTo(const Offset(120, 160), const Size(320, 320));
+    advance(c, 0.4);
+    expect(c.dragging, isTrue);
+    expect(c.dragActive, isTrue);
+    c.endDrag();
+    advance(c, 2.0);
+    expect(c.dragActive, isFalse);
+    expect(c.mood, PetMood.thinking);
+  });
+
+  test('leaving agents runs merge transition before settling target', () {
+    final c = PetController();
+    addTearDown(c.dispose);
+    c.setAmbient(PetMood.agents);
+    advance(c, 0.4);
+    expect(c.mood, PetMood.agents);
+    expect(c.merging, isFalse);
+
+    c.setAmbient(PetMood.thinking);
+    expect(c.mood, PetMood.thinking);
+    expect(c.merging, isTrue);
+    expect(c.mergeProgress, 0);
+    advance(c, 0.3);
+    expect(c.merging, isTrue);
+    expect(c.mergeProgress, inExclusiveRange(0.2, 0.8));
+    advance(c, 0.4);
+    expect(c.merging, isFalse);
+    expect(c.mood, PetMood.thinking);
+
+    // flashMood 会取消尚未完成的合体过渡。
+    c.setAmbient(PetMood.agents);
+    advance(c, 0.2);
+    c.setAmbient(PetMood.completed);
+    expect(c.merging, isTrue);
+    c.flashMood(PetMood.alert, 0.3);
+    expect(c.merging, isFalse);
+    expect(c.mood, PetMood.alert);
+  });
+
+  test('reducedMotion can be toggled through setter', () {
+    final c = PetController();
+    addTearDown(c.dispose);
+    var notified = 0;
+    c.addListener(() => notified++);
+    c.setReducedMotion(true);
+    expect(c.reducedMotion, isTrue);
+    expect(notified, 1);
+    c.setReducedMotion(true);
+    expect(notified, 1);
+    c.setReducedMotion(false);
+    expect(c.reducedMotion, isFalse);
+    expect(notified, 2);
+  });
+
+  test('mood labels cover every mood', () {
+    for (final mood in PetMood.values) {
+      expect(mood.zh, isNotEmpty);
+      expect(mood.en, isNotEmpty);
+    }
   });
 }

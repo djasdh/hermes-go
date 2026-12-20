@@ -121,6 +121,37 @@ internal enum class MascotMood(val wire: String) {
     }
 }
 
+/**
+ * 显式 mood（show/live 工具传入）与自动表情的纯状态：
+ *
+ * - 授权/反问卡片存在时自动显示等待（WAITING），压过显式 mood 与工具进度；
+ * - 普通气泡为 TOOL 进度时自动显示工作（WORKING）；
+ * - 其余情况沿用显式 mood，未设置时由视图按待机播放；
+ * - hide 或会话移除必须调用 [clear]，避免旧表情残留到下一次显示。
+ */
+internal class MascotMoodState {
+    var explicit: MascotMood? = null
+        private set
+
+    /** 与既有 show/updateLive 一致：传 null 表示不改变当前显式表情。 */
+    fun set(mood: MascotMood?) {
+        if (mood != null) explicit = mood
+    }
+
+    fun clear() {
+        explicit = null
+    }
+
+    fun effective(promptActive: Boolean, noticeKind: MascotNoticeKind?): MascotMood? = when {
+        promptActive -> MascotMood.WAITING
+        noticeKind == MascotNoticeKind.TOOL -> MascotMood.WORKING
+        else -> explicit
+    }
+
+    fun speaking(promptActive: Boolean, noticeKind: MascotNoticeKind?): Boolean =
+        !promptActive && (noticeKind == MascotNoticeKind.LIVE || noticeKind == MascotNoticeKind.REPLY)
+}
+
 internal data class MascotNotice(
     val seq: Long,
     val text: String,
@@ -239,6 +270,7 @@ internal class MascotFeedState(private val ttlMs: Long = MascotTiming.BUBBLE_TTL
 internal class MascotState(private val ttlMs: Long = MascotTiming.BUBBLE_TTL_MS) {
     val visibility = MascotVisibilityState()
     val feed = MascotFeedState(ttlMs)
+    val mood = MascotMoodState()
 
     /** 返回是否刚进入自动显示范围（用于重新展示仍有效的旧气泡）。 */
     fun setAutoVisible(on: Boolean): Boolean {
@@ -252,13 +284,17 @@ internal class MascotState(private val ttlMs: Long = MascotTiming.BUBBLE_TTL_MS)
     fun hideManual(): Boolean {
         visibility.hideManual()
         feed.clearShown()
+        mood.clear()
         return true
     }
 
-    /** 真正会话移除/断线：只清理匹配会话的气泡，并收掉保留的小球。 */
+    /** 真正会话移除/断线：只清理匹配会话的气泡，并收掉保留的小球与显式表情。 */
     fun clearSession(sessionId: String?): Boolean {
         val matched = feed.clearSession(sessionId)
-        if (matched) visibility.clearForSession()
+        if (matched) {
+            visibility.clearForSession()
+            mood.clear()
+        }
         return matched
     }
 

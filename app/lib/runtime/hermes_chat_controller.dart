@@ -318,6 +318,8 @@ class HermesChatController extends ChangeNotifier {
   int _temporaryConsumerSeq = 0;
   String? _profileName;
   bool _initialized = false;
+  bool _resumingSession = false;
+  int? _stopRequestedGeneration;
   bool _disposed = false;
   bool _backendLoadInFlight = false;
   bool _backendLoadAgain = false;
@@ -357,6 +359,33 @@ class HermesChatController extends ChangeNotifier {
   String? get sessionId => _sessionId;
   String? get storedSessionId => _storedSessionId;
   String? get sessionTitle => _sessionTitle;
+
+  /// 只跟踪前台会话准备；重命名、导出等操作也会设置 sessionBusy。
+  bool get preparingChat =>
+      !_initialized ||
+      starting ||
+      status.phase == HermesRuntimePhase.installing ||
+      status.phase == HermesRuntimePhase.starting ||
+      status.connection == 'connecting' ||
+      status.connection == 'reconnecting' ||
+      _resumingSession ||
+      _ensureSessionInFlight != null;
+
+  bool get stopRequested => _stopRequestedGeneration != null && _stopRequestedGeneration == _executionGeneration;
+
+  /// 使用当前会话已合并的快照。子代理可能在主回合结束后继续执行。
+  bool get hasActiveSubagents {
+    if (_sessionId == null || status.connection != 'connected') return false;
+    if (_connectionEpoch != null && _desktopEpoch != null && _connectionEpoch != _desktopEpoch) return false;
+    final rows = _desktopStateRaw?['subagents'];
+    if (rows is! List) return false;
+    return rows.any((item) {
+      if (item is! Map || (item['status'] != 'running' && item['status'] != 'queued')) return false;
+      final id = _text(item['id']);
+      // 工具卡片的占位记录不代表真实的子代理实例。
+      return id != null && !id.startsWith('delegate-tool:');
+    });
+  }
 
   /// 当前（或最近一回合）的平均输出速度（tok/s）。
   ///
@@ -515,11 +544,10 @@ class HermesChatController extends ChangeNotifier {
   }
 
   Future<void> _initialize() async {
-    if (_initialized) return;
-    _initialized = true;
     _subscription ??= _client.events.listen(
       _onEvent,
       onError: (Object failure) {
+        _clearActiveSubagents();
         error = failure.toString();
         _notify();
       },
@@ -530,6 +558,8 @@ class HermesChatController extends ChangeNotifier {
       // Keep the built-in local default when native config is unavailable.
     }
     await refreshStatus();
+    _initialized = true;
+    _notify();
   }
 
   /// Switches the Bridge between local PRoot Hermes and a remote server, then
@@ -567,6 +597,7 @@ class HermesChatController extends ChangeNotifier {
       final next = await _client.status();
       final wasConnected = status.connection == 'connected';
       status = next;
+      if (status.connection != 'connected') _clearActiveSubagents();
       _notify();
       if (!wasConnected && status.connection == 'connected') {
         unawaited(_loadBackendState());
@@ -894,6 +925,9 @@ class HermesChatController extends ChangeNotifier {
       _notify();
       return;
     }
+    // 用户一点停止就记录目标编号，避免手机任务查询或网关响应期间回合先结束而误庆祝。
+    _stopRequestedGeneration = generation;
+    _notify();
     try {
       // 在请求中断前固定任务编号；等 Gateway 接受本轮停止后，仅停止当时的手机任务。
       final phone = await _phone.status();
@@ -909,6 +943,7 @@ class HermesChatController extends ChangeNotifier {
       _add(HermesChatRole.notice, '已请求停止当前任务');
       _notify();
     } catch (failure) {
+      if (id == _sessionId && generation == _executionGeneration) _stopRequestedGeneration = null;
       error = _describe(failure);
       _notify();
     }
@@ -1490,6 +1525,7 @@ class HermesChatController extends ChangeNotifier {
       return false;
     }
     _beginSessionAction();
+    _resumingSession = true;
     sessionActionError = null;
     _notify();
     try {
@@ -1499,6 +1535,7 @@ class HermesChatController extends ChangeNotifier {
       sessionActionError = _describe(failure);
       return false;
     } finally {
+      _resumingSession = false;
       _finishSessionAction();
       _notify();
     }
@@ -2222,8 +2259,12 @@ class HermesChatController extends ChangeNotifier {
     if (pending != null) return pending;
     final future = _createSession();
     _ensureSessionInFlight = future;
+    _notify();
     return future.whenComplete(() {
-      if (identical(_ensureSessionInFlight, future)) _ensureSessionInFlight = null;
+      if (identical(_ensureSessionInFlight, future)) {
+        _ensureSessionInFlight = null;
+        _notify();
+      }
     });
   }
 
@@ -2476,9 +2517,9 @@ class HermesChatController extends ChangeNotifier {
     if (clearMessages) messages.clear();
   }
 
-  void _noteConnectionState({required bool wasConnected, String? nextState}) {
-    // Node owns reconnect recovery; the client only mirrors connection status
-    // and renders the next authoritative Desktop snapshot it receives.
+  /// 断线后等待新快照，避免普通补丁让旧会话的分身重新出现。
+  void _clearActiveSubagents() {
+    _desktopStateRaw?.remove('subagents');
   }
 
   // -------------------------------------------------------------------- events
@@ -2511,7 +2552,7 @@ class HermesChatController extends ChangeNotifier {
           final wasConnected = status.connection == 'connected';
           status = HermesRuntimeStatus.fromMap(next.cast<Object?, Object?>());
           _connectionEpoch = _epochText(status.epoch);
-          _noteConnectionState(wasConnected: wasConnected, nextState: status.connection);
+          if (status.connection != 'connected') _clearActiveSubagents();
           _notify();
           if (!wasConnected && status.connection == 'connected') {
             unawaited(_loadBackendState());
@@ -2544,7 +2585,7 @@ class HermesChatController extends ChangeNotifier {
           final epoch = _epochText(data['epoch']);
           _connectionEpoch = state == 'connected' ? (epoch ?? _epochText(status.epoch)) : null;
           status = status.copyWithConnection(state, epoch: epoch ?? status.epoch);
-          _noteConnectionState(wasConnected: wasConnected, nextState: state);
+          if (state != 'connected') _clearActiveSubagents();
           _notify();
           if (!wasConnected && state == 'connected') {
             unawaited(_loadBackendState());
@@ -2566,6 +2607,7 @@ class HermesChatController extends ChangeNotifier {
   // --------------------------------------------------------- desktop state
 
   void _resetDesktopState() {
+    _stopRequestedGeneration = null;
     _desktopStateRaw = null;
     _desktopEpoch = null;
     _desktopProfile = null;
@@ -2946,6 +2988,7 @@ class HermesChatController extends ChangeNotifier {
 
   void _renderDesktopStateFields() {
     final state = _desktopStateRaw;
+    if (status.connection != 'connected') _clearActiveSubagents();
     bool? busy;
     if (state != null) {
       final title = state['title'];
@@ -2964,6 +3007,7 @@ class HermesChatController extends ChangeNotifier {
       final busyRaw = state['busy'];
       if (busyRaw is bool) {
         busy = busyRaw;
+        if (busyRaw && !turnRunning) _stopRequestedGeneration = null;
         turnRunning = busyRaw;
       }
     }

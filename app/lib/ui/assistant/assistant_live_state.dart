@@ -45,10 +45,18 @@ class AssistantLiveState {
     final rawError = data['error'];
     final error = rawError is String && rawError.trim().isNotEmpty ? rawError.trim() : null;
     return AssistantLiveState(
-      callId: rawCallId is String ? rawCallId : rawCallId == null ? '' : '$rawCallId',
+      callId: rawCallId is String
+          ? rawCallId
+          : rawCallId == null
+          ? ''
+          : '$rawCallId',
       status: AssistantLiveStatus.parse(data['status']),
       muted: data['muted'] == true,
-      screenMode: switch (data['screenMode']) { 'frames' => 'frames', 'video' => 'video', _ => 'off' },
+      screenMode: switch (data['screenMode']) {
+        'frames' => 'frames',
+        'video' => 'video',
+        _ => 'off',
+      },
       videoPending: data['videoPending'] == true,
       watching: data['watching'] == true,
       caption: rawCaption is String ? rawCaption : '',
@@ -69,24 +77,26 @@ class AssistantLiveState {
   bool get hasError => error != null && error!.isNotEmpty;
 }
 
-/// 将 Live 的回答字幕映射到 R-01 的环境表情。
-///
-/// 字幕是累计文本，因此只看最后一个短窗口，避免早先回答中的情绪词
-/// 长时间影响当前表情。规则保持在本地执行，不增加一次模型请求。
-PetMood? livePetMood(AssistantLiveState state) {
+/// 语音状态决定持续动作；只有说话时才根据字幕短暂切换表情。
+PetMood livePetMood(AssistantLiveState state) {
+  if (state.hasError) return PetMood.alert;
   switch (state.status) {
     case AssistantLiveStatus.connecting:
+      return PetMood.loading;
     case AssistantLiveStatus.thinking:
       return PetMood.thinking;
     case AssistantLiveStatus.listening:
-      return PetMood.curious;
+      return PetMood.listening;
     case AssistantLiveStatus.idle:
-      return null;
+      return PetMood.idle;
     case AssistantLiveStatus.speaking:
-      break;
+      return PetMood.speaking;
   }
+}
 
-  final text = _liveEmotionWindow(state.caption);
+/// 字幕是累计文本，只看最后一个短窗口，避免早先回答中的情绪词长期影响表情。
+PetMood? liveCaptionMood(String caption) {
+  final text = _liveEmotionWindow(caption);
   if (text.isEmpty) return null;
 
   // 风险和失败信息优先级最高，避免“太好了，但有一个危险操作”显示开心。
@@ -142,6 +152,5 @@ bool _containsAny(String text, List<String> candidates) => candidates.any(text.c
 
 bool _looksLikeQuestion(String text) {
   if (text.contains('?') || text.contains('？')) return true;
-  return RegExp(r'(吗|呢|么|如何|怎么|哪个|哪些|是否|要不要|是不是|what|why|how|which|can you)')
-      .hasMatch(text);
+  return RegExp(r'(吗|呢|么|如何|怎么|哪个|哪些|是否|要不要|是不是|what|why|how|which|can you)').hasMatch(text);
 }

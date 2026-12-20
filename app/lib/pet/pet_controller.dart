@@ -5,250 +5,241 @@ import 'package:flutter/painting.dart';
 
 import 'pet_theme.dart';
 
-/// 眼睛演出的一步（形态 + 视线方向 + 时长）。
-@immutable
-class EyeShowStep {
-  const EyeShowStep({
-    required this.duration,
-    this.left = PetEyeShape.capsule,
-    this.right = PetEyeShape.capsule,
-    this.look,
-  });
-
-  final Duration duration;
-  final PetEyeShape left;
-  final PetEyeShape right;
-  final Offset? look;
-}
-
-/// 「展示一下你的眼睛」：左、右、上、下、笑眼、左右眨眼、变成 ∞ 的 + / −。
-const kEyeShowSteps = <EyeShowStep>[
-  EyeShowStep(duration: Duration(milliseconds: 480), look: Offset(-0.85, -0.05)),
-  EyeShowStep(duration: Duration(milliseconds: 480), look: Offset(0.85, -0.05)),
-  EyeShowStep(duration: Duration(milliseconds: 460), look: Offset(0, -0.82)),
-  EyeShowStep(duration: Duration(milliseconds: 460), look: Offset(0, 0.62)),
-  EyeShowStep(duration: Duration(milliseconds: 620), left: PetEyeShape.arc, right: PetEyeShape.arc),
-  EyeShowStep(
-    duration: Duration(milliseconds: 480),
-    left: PetEyeShape.arc,
-    right: PetEyeShape.capsule,
-    look: Offset(0.05, 0),
-  ),
-  EyeShowStep(
-    duration: Duration(milliseconds: 480),
-    left: PetEyeShape.capsule,
-    right: PetEyeShape.arc,
-    look: Offset(-0.05, 0),
-  ),
-  EyeShowStep(duration: Duration(milliseconds: 1150), left: PetEyeShape.plus, right: PetEyeShape.minus),
-  EyeShowStep(duration: Duration(milliseconds: 440)),
-];
-
-/// 「来个 ∞」：直接变成左 + 右 −，再弹回。
-const kInfinityEyeSteps = <EyeShowStep>[
-  EyeShowStep(duration: Duration(milliseconds: 320)),
-  EyeShowStep(duration: Duration(milliseconds: 1250), left: PetEyeShape.plus, right: PetEyeShape.minus),
-  EyeShowStep(duration: Duration(milliseconds: 380), left: PetEyeShape.arc, right: PetEyeShape.arc),
-  EyeShowStep(duration: Duration(milliseconds: 320)),
-];
-
-/// 取景器角落里的等宽读数（8Hz 刷新）。
-@immutable
-class PetReadout {
-  const PetReadout({required this.state, required this.eyes, required this.coords});
-
-  final String state;
-  final String eyes;
-  final String coords;
-
-  @override
-  bool operator ==(Object other) =>
-      other is PetReadout && other.state == state && other.eyes == eyes && other.coords == coords;
-
-  @override
-  int get hashCode => Object.hash(state, eyes, coords);
-}
-
-/// R-01 的全部可动状态：Fourier 软体轮廓所需的相位参数由 [time] 驱动，
-/// 物理量（pose / vel / sq / excite / look）用弹簧积分，整个类不依赖 BuildContext，
-/// 可以直接在单元测试里 `tick(dt)` 推进。
+/// 蓝色吉祥物的状态机与交互物理。
+///
+/// 控制器不依赖 [BuildContext]，所有动画都由 [tick] 推进，方便在测试里逐帧
+/// 驱动。绘制器直接读取这里的时间、视线偏移、拖拽拉伸等量，不需要额外拷贝。
+///
+/// 公开接口保持精简：
+/// - [PetController] 无参构造；
+/// - [setAmbient] 写入父级环境状态（聊天 / Live），null 表示回到待机；
+/// - [flashMood] 短暂播放一个动作；
+/// - [dispose] 释放监听。
 class PetController extends ChangeNotifier {
-  PetController({this.reducedMotion = false});
+  PetController();
 
-  bool reducedMotion;
+  /// 设计画布固定为 320×320 的正方形。
+  static const double designSize = 320;
 
-  /// 当前显示的表情（含短暂闪过的态度与聊天的环境态）。
-  final ValueNotifier<PetMood> moodNotifier = ValueNotifier<PetMood>(PetMood.idle);
+  /// 长时间无交互后进入休眠闭眼。
+  static const Duration idleSleepDelay = Duration(seconds: 45);
 
-  /// HUD 角落读数。
-  final ValueNotifier<PetReadout> readout = ValueNotifier<PetReadout>(
-    const PetReadout(state: 'STATE: IDLE', eyes: 'EYES: WANDERING', coords: 'X 000 / Y 000'),
-  );
+  /// 从休眠醒来时先播放唤醒动画的时长。
+  static const double wakeSeconds = 0.9;
 
-  final math.Random _rng = math.Random();
+  /// 多子代理合体动画时长（秒）。
+  static const double mergeSeconds = 0.6;
+
+  /// 减少动画开关，由 [PetView] 从系统 MediaQuery 写入。
+  bool reducedMotion = false;
 
   // ── 状态机 ────────────────────────────────────────────────────────
-  PetMood _baseMood = PetMood.idle;
-  PetMood? _transientMood;
+  PetMood? _ambient;
+  PetMood? _transient;
   double _transientLeft = 0;
-  PetMood? _ambientMood;
+  bool _sleeping = false;
+  double _idleElapsed = 0;
+  double _moodElapsed = 0;
 
-  PetMood get baseMood => _baseMood;
-  PetMood get mood => _transientMood ?? _ambientMood ?? _baseMood;
-  PetMoodSpec get spec => PetMoodSpec.of(mood);
+  bool _merging = false;
+  double _mergeElapsed = 0;
 
-  void setBaseMood(PetMood next) {
-    _baseMood = next;
-    _transientMood = null;
-    _transientLeft = 0;
-    _ambientMood = null;
-    _clearEyeShow();
-    moodNotifier.value = next;
-    _enterMood(next);
-    _sqVel += 0.7;
-    excite = math.max(excite, 0.35);
+  /// 环境状态（不含短暂 flash），null 等价于待机。
+  PetMood? get ambient => _ambient;
+
+  /// 当前实际显示的情绪：短暂动作优先，其次休眠，最后是环境状态 / 待机。
+  PetMood get mood {
+    final transient = _transient;
+    if (transient != null) return transient;
+    if (_sleeping) return PetMood.sleeping;
+    return _ambient ?? PetMood.idle;
   }
 
-  void flashMood(PetMood next, double seconds) {
-    _transientMood = next;
-    _transientLeft = seconds;
-    moodNotifier.value = next;
-    _enterMood(next);
-  }
+  /// 当前情绪已经播放的时间（秒），用于 keyframes 循环。
+  double get moodElapsed => _moodElapsed;
 
-  /// 聊天忙碌 / 完成等由外部写入的环境态；null 表示回到自己的基础表情。
-  void setAmbient(PetMood? next) {
-    if (_ambientMood == next) return;
-    _ambientMood = next;
-    if (next != null) _enterMood(next);
-    moodNotifier.value = mood;
-  }
+  /// 短暂动作剩余时间，测试与调试用。
+  double get transientRemaining => _transient != null ? math.max(0, _transientLeft) : 0;
 
-  void _enterMood(PetMood next) {
-    switch (next) {
-      case PetMood.happy:
-      case PetMood.alert:
-      case PetMood.curious:
-      case PetMood.thinking:
-      case PetMood.sleepy:
-      case PetMood.poked:
-      case PetMood.idle:
-        break;
-    }
-  }
+  bool get isTransient => _transient != null;
+  bool get isSleeping => _sleeping;
 
-  // ── 物理 / 动画量（public：painter 直接读）─────────────────────────
+  /// 是否正处于「多子代理 → 其他状态」的合体过渡。
+  bool get merging => _merging;
+
+  /// 合体进度 0..1。
+  double get mergeProgress => (_mergeElapsed / mergeSeconds).clamp(0.0, 1.0).toDouble();
+
+  /// 正向播放的驱动时间（秒）。
   double time = 0;
-  Offset pose = Offset.zero;
-  Offset vel = Offset.zero;
-  Offset target = Offset.zero;
-  double sq = 0;
-  double _sqVel = 0;
-  double excite = 0;
+
+  // ── 视线跟随 ──────────────────────────────────────────────────────
   double lookX = 0;
   double lookY = 0;
-  double near = 0;
-  bool dragging = false;
-  bool inputFocus = false;
-  double blinkFactor = 1;
-
-  // ── 指针 / 注视 ───────────────────────────────────────────────────
-  Offset? _pointer;
   bool pointerActive = false;
+  Offset _lookTarget = Offset.zero;
   double _pointerHold = 0;
-  Offset _glance = Offset.zero;
-  double _glanceIn = 1.4;
-  double _blinkIn = 1.5;
-  double _blinkT = -1;
-  double _statusIn = 0;
-  Offset _dragGrab = Offset.zero;
 
-  /// 设计坐标系：480×460，宠物中心在 (240, 238)。
-  static const Size designSize = Size(480, 460);
-  static const double centerYFactor = 0.517;
+  // ── 拖拽 / 拉伸回弹 ───────────────────────────────────────────────
+  bool dragging = false;
+  Offset dragOffset = Offset.zero;
+  Offset dragVelocity = Offset.zero;
+  Offset _dragTarget = Offset.zero;
+  Offset _dragAnchor = Offset.zero;
 
-  static double scaleFor(Size size) => math.min(size.width / designSize.width, size.height / designSize.height);
+  /// 拉伸弹簧：1 为设计稿最大拉伸（230×290），负值表示回弹压缩。
+  double dragStretch = 0;
+  double _stretchTarget = 0;
+  double _stretchVelocity = 0;
 
-  /// 把组件内的局部坐标换算成以宠物中心为原点的设计坐标。
-  static Offset localToPet(Offset local, Size size) {
-    final s = scaleFor(size);
-    if (s <= 0) return Offset.zero;
-    return Offset((local.dx - size.width / 2) / s, (local.dy - size.height * centerYFactor) / s);
+  /// 拉伸轴方向（弧度），让身体长轴沿拖拽方向。
+  double dragAngle = 0;
+
+  bool get dragActive =>
+      dragging || dragOffset.distance > 0.25 || dragVelocity.distance > 1 || dragStretch.abs() > 0.012;
+
+  /// 是否应该用 60fps 驱动（待机 / 休眠用 20fps）。
+  bool get needsFullRate =>
+      _transient != null || (_ambient != null && _ambient != PetMood.idle) || _merging || dragging || dragActive;
+
+  /// 写入父级环境状态；null 或 [PetMood.idle] 表示回到普通待机。
+  ///
+  /// 环境态一旦变化就立即中断之前的短暂动作（goodbye / wake / completed 等），
+  /// 避免重新打开 Live 等场景时仍被上一段淡出或唤醒残影覆盖。首次唤醒由外层按需
+  /// 调用 [flashMood]`(PetMood.wake, 0.9)` 来编排。
+  void setAmbient(PetMood? next) {
+    final normalized = next == PetMood.idle ? null : next;
+    final previous = _ambient;
+    if (previous == normalized) return;
+
+    final wasAgents = previous == PetMood.agents;
+
+    _ambient = normalized;
+    _idleElapsed = 0;
+    _transient = null;
+    _transientLeft = 0;
+
+    if (normalized != null) {
+      _sleeping = false;
+    }
+
+    if (wasAgents && normalized != PetMood.agents) {
+      // 离开多子代理：先播放三球合体，合体完成后再进入目标状态。
+      _merging = true;
+      _mergeElapsed = 0;
+    } else {
+      _merging = false;
+      _mergeElapsed = 0;
+    }
+
+    _moodElapsed = 0;
+    notifyListeners();
   }
 
+  /// 短暂播放一个动作，[seconds] 秒后回到环境状态。
+  void flashMood(PetMood next, double seconds) {
+    if (seconds <= 0) return;
+    _transient = next;
+    _transientLeft = seconds;
+    _sleeping = false;
+    _idleElapsed = 0;
+    // 显式动作优先于合体过渡，避免聊天页同时调用 setAmbient + flashMood 时被吞掉。
+    _merging = false;
+    _mergeElapsed = 0;
+    _moodElapsed = 0;
+    notifyListeners();
+  }
+
+  /// 由 [PetView] 写入系统「减少动画」偏好。
+  void setReducedMotion(bool value) {
+    if (reducedMotion == value) return;
+    reducedMotion = value;
+    notifyListeners();
+  }
+
+  void _wakeIfSleeping() {
+    _idleElapsed = 0;
+    if (!_sleeping) return;
+    _sleeping = false;
+    _transient = PetMood.wake;
+    _transientLeft = wakeSeconds;
+    _moodElapsed = 0;
+  }
+
+  // ── 指针跟随 ──────────────────────────────────────────────────────
+  /// 把组件局部坐标换算到 320×320 设计坐标（居中缩放）。
+  static Offset toDesign(Offset local, Size size) {
+    final side = math.min(size.width, size.height);
+    if (side <= 0) return const Offset(160, 160);
+    final scale = side / designSize;
+    final ox = (size.width - side) / 2;
+    final oy = (size.height - side) / 2;
+    return Offset((local.dx - ox) / scale, (local.dy - oy) / scale);
+  }
+
+  /// 鼠标悬停 / 触摸时更新视线目标。
   void hover(Offset local, Size size, {bool touch = false}) {
-    final p = localToPet(local, size);
-    _pointer = p;
+    final wasSleeping = _sleeping;
+    _wakeIfSleeping();
+    final p = toDesign(local, size);
+    final dx = p.dx - 160;
+    final dy = p.dy - 160;
+    _lookTarget = Offset((dx / 150).clamp(-1.0, 1.0).toDouble(), (dy / 150).clamp(-1.0, 1.0).toDouble());
     pointerActive = true;
     _pointerHold = touch ? 2.4 : double.infinity;
+    if (wasSleeping) notifyListeners();
   }
 
   void pointerExit() {
     pointerActive = false;
-    _pointer = null;
+    _lookTarget = Offset.zero;
     _pointerHold = 0;
   }
 
+  // ── 拖拽 ──────────────────────────────────────────────────────────
   void beginDrag(Offset local, Size size) {
-    _dragGrab = pose - localToPet(local, size);
+    _wakeIfSleeping();
+    dragging = true;
+    _idleElapsed = 0;
+    final p = toDesign(local, size);
+    _dragAnchor = p - dragOffset;
+    _dragTarget = dragOffset;
+    pointerActive = false;
   }
 
   void dragTo(Offset local, Size size) {
-    final rel = localToPet(local, size) + _dragGrab;
-    target = Offset(rel.dx.clamp(-118.0, 118.0).toDouble(), rel.dy.clamp(-92.0, 82.2).toDouble());
+    if (!dragging) return;
+    final p = toDesign(local, size);
+    final raw = p - _dragAnchor;
+    final clamped = Offset(raw.dx.clamp(-62.0, 62.0).toDouble(), raw.dy.clamp(-56.0, 56.0).toDouble());
+    _dragTarget = clamped;
+    if (raw.distance > 2) {
+      dragAngle = math.atan2(raw.dy, raw.dx) - math.pi / 2;
+    }
+    _stretchTarget = (clamped.distance / 58).clamp(0.0, 1.0).toDouble();
+    _idleElapsed = 0;
   }
 
   void endDrag() {
+    if (!dragging) return;
     dragging = false;
-    target = Offset.zero;
-    excite = math.max(excite, 0.75);
-    _sqVel -= 0.9;
+    _dragTarget = Offset.zero;
+    _stretchTarget = 0;
+    _idleElapsed = 0;
+    // 松手瞬间带一点回弹速度，形成拉伸后的柔软回弹。
+    _stretchVelocity += 1.6;
   }
 
-  // ── 互动动作 ──────────────────────────────────────────────────────
-  void petMe() {
-    excite = math.min(1.2, excite + 0.55);
-    _sqVel += 1.6;
-    flashMood(PetMood.happy, 1.25);
-  }
-
+  // ── 手势动作 ──────────────────────────────────────────────────────
+  /// 单击：被戳压缩再回弹。
   void poke() {
-    excite = 1.25;
-    _sqVel += 2.6;
-    flashMood(PetMood.poked, 1.15);
+    flashMood(PetMood.poked, 1.3);
   }
 
-  // ── 眼睛演出 ──────────────────────────────────────────────────────
-  List<EyeShowStep>? _eyeSteps;
-  double _eyeElapsed = 0;
-  double _eyeTotal = 0;
-
-  void startEyeShow(List<EyeShowStep> steps) {
-    _eyeSteps = steps;
-    _eyeElapsed = 0;
-    _eyeTotal = steps.fold<double>(0, (a, s) => a + s.duration.inMilliseconds / 1000);
+  /// 双击：开心庆祝（笑眼 + 黄色圆点）。
+  void celebrate() {
+    flashMood(PetMood.happy, 1.6);
   }
-
-  void _clearEyeShow() {
-    _eyeSteps = null;
-    _eyeElapsed = 0;
-    _eyeTotal = 0;
-  }
-
-  EyeShowStep? get eyeShowStep {
-    final steps = _eyeSteps;
-    if (steps == null) return null;
-    var acc = 0.0;
-    for (final step in steps) {
-      final d = step.duration.inMilliseconds / 1000;
-      if (_eyeElapsed < acc + d) return step;
-      acc += d;
-    }
-    return steps.last;
-  }
-
-  PetEyeShape get shapeLeft => eyeShowStep?.left ?? spec.shapes?.$1 ?? PetEyeShape.capsule;
-  PetEyeShape get shapeRight => eyeShowStep?.right ?? spec.shapes?.$2 ?? PetEyeShape.capsule;
 
   // ── 每帧推进 ──────────────────────────────────────────────────────
   void tick(double dt) {
@@ -256,150 +247,86 @@ class PetController extends ChangeNotifier {
     if (dt <= 0) return;
     time += dt;
 
-    // 短暂态度倒计时
-    if (_transientMood != null) {
+    // 短暂动作倒计时。
+    if (_transient != null) {
       _transientLeft -= dt;
       if (_transientLeft <= 0) {
-        _transientMood = null;
+        _transient = null;
         _transientLeft = 0;
-        moodNotifier.value = mood;
+        _moodElapsed = 0;
       }
     }
-    if (_eyeSteps != null) {
-      _eyeElapsed += dt;
-      if (_eyeElapsed >= _eyeTotal) _clearEyeShow();
+
+    // 合体过渡。
+    if (_merging) {
+      _mergeElapsed += dt;
+      if (_mergeElapsed >= mergeSeconds) {
+        _merging = false;
+        _mergeElapsed = mergeSeconds;
+        _moodElapsed = 0;
+      }
     }
 
-    final s = spec;
-    final m = mood;
+    _moodElapsed += dt;
 
-    // 指针停留倒计时（触摸后看向最后点按处，再自己东张西望）
-    if (pointerActive && _pointerHold.isFinite && _pointerHold > 0) {
+    // 长闲置进入休眠：只在真正待机、无短暂动作、无拖拽 / 合体时累计。
+    final idleLike = (_ambient == null || _ambient == PetMood.idle) && _transient == null && !_merging && !dragging;
+    if (idleLike && !_sleeping) {
+      _idleElapsed += dt;
+      if (_idleElapsed >= idleSleepDelay.inMilliseconds / 1000.0) {
+        _sleeping = true;
+        _idleElapsed = 0;
+        _moodElapsed = 0;
+      }
+    } else if (!idleLike) {
+      _idleElapsed = 0;
+    }
+
+    // 触摸后视线保持 2.4s，然后自己收回。
+    if (pointerActive && _pointerHold.isFinite) {
       _pointerHold -= dt;
       if (_pointerHold <= 0) {
         pointerActive = false;
-        _pointer = null;
+        _lookTarget = Offset.zero;
+        _pointerHold = 0;
       }
     }
+    final lk = 1 - math.exp(-dt * 9);
+    lookX += ((pointerActive ? _lookTarget.dx : 0) - lookX) * lk;
+    lookY += ((pointerActive ? _lookTarget.dy : 0) - lookY) * lk;
 
-    // 注视目标
-    final step = eyeShowStep;
-    double tx;
-    double ty;
-    var nearTarget = 0.0;
-    if (step?.look != null) {
-      tx = step!.look!.dx;
-      ty = step.look!.dy;
-    } else if (s.lockLook != null) {
-      tx = s.lockLook!.dx;
-      ty = s.lockLook!.dy;
-    } else if (inputFocus) {
-      tx = 0.08;
-      ty = 0.58;
-    } else if (pointerActive && _pointer != null) {
-      final dx = _pointer!.dx;
-      final dy = _pointer!.dy;
-      final dist = math.sqrt(dx * dx + dy * dy);
-      tx = _tanh(dx / 250);
-      ty = _tanh(dy / 205);
-      nearTarget = (1 - dist / 285).clamp(0.0, 1.0).toDouble();
-    } else {
-      _glanceIn -= dt;
-      if (_glanceIn <= 0) {
-        _glanceIn = 1.3 + _rng.nextDouble() * 1.8;
-        _glance = _rng.nextDouble() < 0.35
-            ? Offset.zero
-            : Offset((_rng.nextDouble() * 2 - 1) * 0.62, (_rng.nextDouble() * 1.2 - 0.8) * 0.5);
-      }
-      tx = _glance.dx;
-      ty = _glance.dy;
-    }
-    final lookK = 1 - math.exp(-dt * s.lookSpeed);
-    lookX += (tx - lookX) * lookK;
-    lookY += (ty - lookY) * lookK;
-    near += (nearTarget - near) * (1 - math.exp(-dt * 6));
-
-    // 位置弹簧：拖动时紧跟手指，松手后带着一点过冲回到中心
-    final k = dragging ? 190.0 : 70.0;
-    final dmp = dragging ? 18.0 : 10.5;
-    final ax = (target.dx - pose.dx) * k - vel.dx * dmp;
-    final ay = (target.dy - pose.dy) * k - vel.dy * dmp;
-    vel += Offset(ax, ay) * dt;
-    pose += vel * dt;
-
-    // 挤压弹簧 + 兴奋度衰减
-    _sqVel += (-sq * 260 - _sqVel * 15) * dt;
-    sq += _sqVel * dt;
-    excite *= math.exp(-dt * 2.1);
-    if (excite < 0.002) excite = 0;
-
-    // 眨眼调度
-    blinkFactor = 1;
-    if (!s.noBlink && _eyeSteps == null && m != PetMood.happy) {
-      if (_blinkT < 0) {
-        _blinkIn -= dt;
-        if (_blinkIn <= 0) _blinkT = 0;
-      } else {
-        _blinkT += dt / 0.15;
-        if (_blinkT >= 1) {
-          _blinkT = -1;
-          _blinkIn = _rng.nextDouble() < 0.22 ? 0.24 : 1.9 + _rng.nextDouble() * 2.7;
-        } else {
-          blinkFactor = 1 - math.sin(_blinkT * math.pi) * 0.92;
-        }
-      }
-    }
-
-    // 角落读数（约 8Hz）
-    _statusIn -= dt;
-    if (_statusIn <= 0) {
-      _statusIn = 0.125;
-      _updateReadout();
-    }
-
+    _stepDrag(dt);
     notifyListeners();
   }
 
-  void _updateReadout() {
-    final m = mood;
-    final step = eyeShowStep;
-    final String eyes;
-    if (step != null) {
-      eyes = (step.left == PetEyeShape.plus || step.right == PetEyeShape.minus) ? 'EYES: + / −' : 'EYES: SHOW';
-    } else if (spec.lockLook != null) {
-      eyes = m == PetMood.sleepy ? 'EYES: DOZING' : 'EYES: THINKING';
-    } else if (dragging) {
-      eyes = 'EYES: CARRIED';
-    } else if (inputFocus) {
-      eyes = 'EYES: LISTENING';
-    } else if (pointerActive) {
-      eyes = 'EYES: TRACKING';
-    } else {
-      eyes = 'EYES: WANDERING';
-    }
-    var coords = 'X 000 / Y 000';
-    final p = _pointer;
-    if (p != null) {
-      final rx = p.dx.round();
-      final ry = p.dy.round();
-      coords =
-          'X ${rx.abs().toString().padLeft(3, '0')}${rx < 0 ? 'W' : 'E'} / Y ${ry.abs().toString().padLeft(3, '0')}${ry < 0 ? 'N' : 'S'}';
-    }
-    final next = PetReadout(state: 'STATE: ${m.en}', eyes: eyes, coords: coords);
-    if (readout.value != next) readout.value = next;
-  }
+  void _stepDrag(double dt) {
+    // 拖拽弹簧拆成小步积分，保证大 dt 下也稳定。
+    final steps = math.max(1, (dt / 0.016).ceil());
+    final h = dt / steps;
+    for (var i = 0; i < steps; i++) {
+      final k = dragging ? 220.0 : 150.0;
+      final damp = dragging ? 20.0 : 11.0;
+      final ax = (_dragTarget.dx - dragOffset.dx) * k - dragVelocity.dx * damp;
+      final ay = (_dragTarget.dy - dragOffset.dy) * k - dragVelocity.dy * damp;
+      dragVelocity += Offset(ax, ay) * h;
+      dragOffset += dragVelocity * h;
 
-  static double _tanh(double v) {
-    if (v > 4) return 1;
-    if (v < -4) return -1;
-    final e = math.exp(2 * v);
-    return (e - 1) / (e + 1);
-  }
+      final sk = 240.0;
+      final sd = dragging ? 18.0 : 10.0;
+      final sa = (_stretchTarget - dragStretch) * sk - _stretchVelocity * sd;
+      _stretchVelocity += sa * h;
+      dragStretch += _stretchVelocity * h;
+    }
 
-  @override
-  void dispose() {
-    moodNotifier.dispose();
-    readout.dispose();
-    super.dispose();
+    if (!dragging &&
+        dragOffset.distance < 0.02 &&
+        dragVelocity.distance < 0.25 &&
+        dragStretch.abs() < 0.002 &&
+        _stretchVelocity.abs() < 0.03) {
+      dragOffset = Offset.zero;
+      dragVelocity = Offset.zero;
+      dragStretch = 0;
+      _stretchVelocity = 0;
+    }
   }
 }
