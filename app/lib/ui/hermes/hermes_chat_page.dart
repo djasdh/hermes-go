@@ -1177,10 +1177,8 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
                   ),
                 ),
               _LiveButton(onTap: _openLive),
-              if (!compact) ...[
-                const SizedBox(width: 8),
-                _CircleButton(icon: Icons.more_horiz_rounded, tooltip: '更多', onTap: () => unawaited(_showMoreSheet())),
-              ],
+              const SizedBox(width: 8),
+              _CircleButton(icon: Icons.more_horiz_rounded, tooltip: '更多', onTap: () => unawaited(_showMoreSheet())),
             ],
           ),
         );

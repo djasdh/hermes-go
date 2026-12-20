@@ -91,7 +91,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(container.read(interfaceSettingsProvider).themeMode, InterfaceThemeMode.dark);
 
-    await tester.tap(find.byKey(const ValueKey('ui_thinking_collapsed_by_default')));
+    final thinkingSwitch = find.byKey(const ValueKey('ui_thinking_collapsed_by_default'));
+    await _scrollTo(tester, thinkingSwitch);
+    await tester.tap(thinkingSwitch);
     await tester.pumpAndSettle();
     expect(container.read(interfaceSettingsProvider).thinkingCollapsedByDefault, isTrue);
 
