@@ -5,106 +5,50 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
+import 'package:markdown/markdown.dart' as md;
+import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
-/// 围栏代码块（`pre`）自定义渲染：支持自动换行与左侧行号列。
-///
-/// 外层容器（背景 / 边框 / 圆角）仍由 flutter_markdown_plus 的
-/// `codeblockDecoration` 提供；这里只负责内部排版。
-class _HermesCodeBlockBuilder extends MarkdownElementBuilder {
-  _HermesCodeBlockBuilder({
-    required this.codeStyle,
-    required this.lineNumberStyle,
-    required this.wrap,
-    required this.showLineNumbers,
-    required this.selectable,
-    required this.padding,
-  });
+import 'hermes_code_block.dart';
+import 'hermes_markdown_extensions.dart';
+import 'hermes_mermaid.dart';
 
-  final TextStyle codeStyle;
-  final TextStyle lineNumberStyle;
-  final bool wrap;
-  final bool showLineNumbers;
+class _HermesPreBuilder extends MarkdownElementBuilder {
+  _HermesPreBuilder({required this.wrapCodeBlocks, required this.showCodeLineNumbers, required this.selectable});
+
+  final bool wrapCodeBlocks;
+  final bool showCodeLineNumbers;
   final bool selectable;
-  final EdgeInsets padding;
+
+  @override
+  bool isBlockElement() => true;
 
   @override
   Widget? visitElementAfterWithContext(
     BuildContext context,
-    dynamic element,
+    md.Element element,
     TextStyle? preferredStyle,
     TextStyle? parentStyle,
   ) {
-    final String raw = ((element.textContent as String?) ?? '').replaceAll('\r\n', '\n');
-    var code = raw;
-    // 围栏代码块通常自带一个结尾换行，不代表额外空行。
-    if (code.endsWith('\n')) {
-      code = code.substring(0, code.length - 1);
-    }
-
-    if (!showLineNumbers) {
-      final Widget text = selectable
-          ? SelectableText(code, style: codeStyle)
-          : Text(code, softWrap: wrap, style: codeStyle);
-      if (wrap) {
-        return Padding(padding: padding, child: text);
+    String? language;
+    for (final child in element.children ?? const <md.Node>[]) {
+      if (child is md.Element && child.tag == 'code') {
+        final cls = child.attributes['class'];
+        if (cls != null && cls.startsWith('language-')) language = cls.substring('language-'.length);
+        break;
       }
-      return SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Padding(padding: padding, child: text),
-      );
     }
-
-    final lines = code.split('\n');
-    final fontSize = codeStyle.fontSize ?? 13;
-    final lineHeight = fontSize * (codeStyle.height ?? 1.45);
-    final gutterWidth = lines.length.toString().length * fontSize * 0.66 + 8.0;
-    final gap = SizedBox(width: (fontSize * 0.75).clamp(6.0, 14.0));
-
-    final rows = <Widget>[];
-    for (var i = 0; i < lines.length; i++) {
-      final line = lines[i];
-      final Widget codeChild;
-      if (wrap) {
-        final Widget lineWidget = selectable
-            ? SelectableText(line, style: codeStyle)
-            : Text(line, softWrap: true, style: codeStyle);
-        codeChild = Expanded(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: lineHeight),
-            child: lineWidget,
-          ),
-        );
-      } else {
-        codeChild = Text(line, softWrap: false, maxLines: 1, style: codeStyle);
-      }
-      rows.add(
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: wrap ? MainAxisSize.max : MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: gutterWidth,
-              child: Text('${i + 1}', textAlign: TextAlign.right, softWrap: false, maxLines: 1, style: lineNumberStyle),
-            ),
-            gap,
-            codeChild,
-          ],
-        ),
-      );
+    var code = element.textContent.replaceAll('\r\n', '\n');
+    if (code.endsWith('\n')) code = code.substring(0, code.length - 1);
+    if (normalizeHermesCodeLanguage(language) == 'mermaid') {
+      return HermesMermaidBlock(source: code, wrapCodeBlocks: wrapCodeBlocks, showCodeLineNumbers: showCodeLineNumbers);
     }
-
-    final column = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: wrap ? CrossAxisAlignment.stretch : CrossAxisAlignment.start,
-      children: rows,
-    );
-    if (wrap) {
-      return Padding(padding: padding, child: column);
-    }
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Padding(padding: padding, child: column),
+    return HermesCodeBlock(
+      code: code,
+      language: language,
+      wrap: wrapCodeBlocks,
+      showLineNumbers: showCodeLineNumbers,
+      selectable: selectable,
     );
   }
 }
@@ -112,8 +56,9 @@ class _HermesCodeBlockBuilder extends MarkdownElementBuilder {
 /// Markdown 渲染器（基于 flutter_markdown_plus，原 flutter_markdown 的延续）。
 ///
 /// 支持标题、段落、粗体 / 斜体 / 删除线、无序 / 有序 / 任务列表、引用、链接、
-/// 表格、分隔线、行内代码与围栏代码块；样式跟随当前莱茵主题，可选中复制。
-/// 既用于助手消息，也可作为 Markdown 文档的通用视图。
+/// 表格、分隔线、行内代码、语法高亮代码块、数学公式、Mermaid、防剧透、
+/// 荧光笔、提示卡片、折叠内容、上下标、键帽、颜色预览与脚注。
+/// 样式跟随当前莱茵主题，可选中复制；既用于助手消息，也可作为 Markdown 文档视图。
 class HermesMarkdown extends StatelessWidget {
   const HermesMarkdown(
     this.text, {
@@ -122,6 +67,7 @@ class HermesMarkdown extends StatelessWidget {
     this.selectable = true,
     this.wrapCodeBlocks = false,
     this.showCodeLineNumbers = false,
+    this.linkLauncher,
   });
 
   final String text;
@@ -134,8 +80,24 @@ class HermesMarkdown extends StatelessWidget {
   /// 围栏代码块左侧是否显示行号列（1, 2, 3…）。
   final bool showCodeLineNumbers;
 
+  /// 便于测试或定制链接打开方式；返回是否已成功打开。
+  final Future<bool> Function(Uri uri)? linkLauncher;
+
   @override
   Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final screenWidth = MediaQuery.maybeOf(context)?.size.width ?? 360;
+        final available = constraints.hasBoundedWidth && constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : screenWidth;
+        final maxWidth = (available - 8).clamp(120.0, double.infinity);
+        return _buildMarkdown(context, maxWidth);
+      },
+    );
+  }
+
+  Widget _buildMarkdown(BuildContext context, double maxWidth) {
     final scheme = Theme.of(context).colorScheme;
     final base = (style ?? TextStyle(fontSize: 15.5, height: 1.6, color: scheme.onSurface)).copyWith(
       color: style?.color ?? scheme.onSurface,
@@ -191,12 +153,7 @@ class HermesMarkdown extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
         border: Border(left: BorderSide(color: scheme.primary, width: 3)),
       ),
-      codeblockPadding: const EdgeInsets.all(12),
-      codeblockDecoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: scheme.outlineVariant),
-      ),
+      codeblockDecoration: null,
       horizontalRuleDecoration: BoxDecoration(border: Border(top: rule)),
       tableHead: cellBase.copyWith(fontWeight: FontWeight.w700, color: scheme.onSurface),
       tableBody: cellBase,
@@ -209,33 +166,172 @@ class HermesMarkdown extends StatelessWidget {
       checkbox: base,
     );
 
-    final builders = <String, MarkdownElementBuilder>{};
-    if (wrapCodeBlocks || showCodeLineNumbers) {
-      builders['pre'] = _HermesCodeBlockBuilder(
-        codeStyle: codeBase,
-        lineNumberStyle: codeBase.copyWith(color: scheme.onSurfaceVariant.withValues(alpha: 0.55)),
-        wrap: wrapCodeBlocks,
-        showLineNumbers: showCodeLineNumbers,
-        selectable: selectable,
-        padding: const EdgeInsets.all(12),
-      );
-    }
+    final footnotes = parseHermesFootnotes(text);
+    Widget renderNested(String content) => HermesMarkdown(
+      content,
+      style: base,
+      selectable: false,
+      wrapCodeBlocks: wrapCodeBlocks,
+      showCodeLineNumbers: showCodeLineNumbers,
+      linkLauncher: linkLauncher,
+    );
 
-    final prepared = _promoteHermesMedia(_promoteBareImageUrls(text));
-    return MarkdownBody(
+    final builders = <String, MarkdownElementBuilder>{
+      'pre': _HermesPreBuilder(
+        wrapCodeBlocks: wrapCodeBlocks,
+        showCodeLineNumbers: showCodeLineNumbers,
+        selectable: selectable,
+      ),
+      'hermes-math-block': HermesMathBlockBuilder(baseStyle: base, maxWidth: maxWidth),
+      'hermes-math': HermesMathBuilder(baseStyle: base, maxWidth: maxWidth),
+      'hermes-spoiler': HermesSpoilerBuilder(baseStyle: base, maxWidth: maxWidth),
+      'hermes-highlight': HermesHighlightBuilder(baseStyle: base, maxWidth: maxWidth),
+      'hermes-sup': HermesSupBuilder(baseStyle: base, maxWidth: maxWidth),
+      'hermes-sub': HermesSubBuilder(baseStyle: base, maxWidth: maxWidth),
+      'hermes-kbd': HermesKbdBuilder(baseStyle: base, maxWidth: maxWidth),
+      'hermes-color': HermesColorBuilder(baseStyle: base, maxWidth: maxWidth),
+      'hermes-footnote': HermesFootnoteBuilder(
+        baseStyle: base,
+        maxWidth: maxWidth,
+        onTap: (id) => showHermesFootnoteSheet(context, id, footnotes),
+      ),
+      'hermes-alert': HermesAlertBuilder(renderMarkdown: renderNested, baseStyle: base),
+      'hermes-details': HermesDetailsBuilder(renderMarkdown: renderNested, baseStyle: base),
+    };
+
+    final prepared = _prepareHermesSource(text);
+    final body = MarkdownBody(
       data: prepared,
-      selectable: selectable,
+      selectable: false,
       styleSheet: styleSheet,
+      extensionSet: md.ExtensionSet.gitHubWeb,
+      blockSyntaxes: [HermesAlertBlockSyntax(), HermesDetailsBlockSyntax(), HermesMathBlockSyntax()],
+      inlineSyntaxes: [
+        HermesMathInlineSyntax(),
+        HermesParenMathSyntax(),
+        HermesSpoilerSyntax(),
+        HermesHighlightSyntax(),
+        HermesSuperscriptSyntax(),
+        HermesSubscriptSyntax(),
+        HermesKbdSyntax(),
+        HermesColorSyntax(),
+        HermesFootnoteRefSyntax(),
+      ],
       builders: builders,
       imageBuilder: (uri, title, alt) => _HermesImage(uri: uri, alt: alt),
       onTapLink: (label, href, title) {
-        if (href == null || href.isEmpty) return;
-        unawaited(Clipboard.setData(ClipboardData(text: href)));
-        ScaffoldMessenger.maybeOf(context)
-            ?.showSnackBar(SnackBar(content: Text('已复制链接：$href'), behavior: SnackBarBehavior.floating));
+        unawaited(_handleHermesLink(context, href, footnotes));
       },
     );
+    // 用 SelectionArea 而不是 SelectableText.rich：公式、防剧透等行内
+    // WidgetSpan 需要 Text.rich 才能与正文合并排版。
+    return selectable ? SelectionArea(child: body) : body;
   }
+
+  Future<void> _handleHermesLink(BuildContext context, String? href, Map<String, String> footnotes) async {
+    if (href == null || href.isEmpty) return;
+    if (href.startsWith('#fn-')) {
+      final id = Uri.decodeComponent(href.substring('#fn-'.length));
+      showHermesFootnoteSheet(context, id, footnotes);
+      return;
+    }
+    final uri = Uri.tryParse(href);
+    if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
+      var opened = false;
+      try {
+        opened = await (linkLauncher?.call(uri) ?? launchUrl(uri, mode: LaunchMode.externalApplication));
+      } catch (_) {
+        opened = false;
+      }
+      if (opened) return;
+    }
+    try {
+      await Clipboard.setData(ClipboardData(text: href));
+    } catch (_) {
+      // 剪贴板不可用时仍然给用户明确反馈。
+    }
+    if (!context.mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(SnackBar(content: Text('已复制链接：$href'), behavior: SnackBarBehavior.floating));
+  }
+}
+
+String _prepareHermesSource(String source) {
+  return _mapOutsideCode(source, (chunk) => _promoteHermesMedia(_promoteBareImageUrls(chunk)));
+}
+
+/// 只对代码围栏与行内代码之外的片段应用媒体提升，避免改写代码示例。
+String _mapOutsideCode(String source, String Function(String chunk) transform) {
+  final out = StringBuffer();
+  final lines = source.split('\n');
+  var fenceChar = '';
+  var fenceLen = 0;
+  var inFence = false;
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    final trimmed = line.trimLeft();
+    final fenceMatch = RegExp(r'^(`{3,}|~{3,})').firstMatch(trimmed);
+    if (inFence) {
+      out.write(line);
+      if (i < lines.length - 1) out.write('\n');
+      if (fenceMatch != null) {
+        final marker = fenceMatch.group(1)!;
+        final rest = trimmed.substring(marker.length).trim();
+        if (marker[0] == fenceChar && marker.length >= fenceLen && rest.isEmpty) inFence = false;
+      }
+      continue;
+    }
+    if (fenceMatch != null) {
+      inFence = true;
+      fenceChar = fenceMatch.group(1)![0];
+      fenceLen = fenceMatch.group(1)!.length;
+      out.write(line);
+      if (i < lines.length - 1) out.write('\n');
+      continue;
+    }
+    out.write(_mapOutsideInlineCode(line, transform));
+    if (i < lines.length - 1) out.write('\n');
+  }
+  return out.toString();
+}
+
+String _mapOutsideInlineCode(String line, String Function(String chunk) transform) {
+  final out = StringBuffer();
+  var cursor = 0;
+  while (cursor < line.length) {
+    final tick = line.indexOf('`', cursor);
+    if (tick < 0) {
+      out.write(transform(line.substring(cursor)));
+      break;
+    }
+    var run = 1;
+    while (tick + run < line.length && line.codeUnitAt(tick + run) == 0x60) {
+      run++;
+    }
+    var search = tick + run;
+    int? close;
+    while (search < line.length) {
+      final next = line.indexOf('`', search);
+      if (next < 0) break;
+      var n = 1;
+      while (next + n < line.length && line.codeUnitAt(next + n) == 0x60) {
+        n++;
+      }
+      if (n == run) {
+        close = next;
+        break;
+      }
+      search = next + n;
+    }
+    if (close == null) {
+      out.write(transform(line.substring(cursor)));
+      break;
+    }
+    if (tick > cursor) out.write(transform(line.substring(cursor, tick)));
+    out.write(line.substring(tick, close + run));
+    cursor = close + run;
+  }
+  return out.toString();
 }
 
 final RegExp _hermesMediaMarkdown = RegExp(r'\[([^\]\n]*)\]\(\s*#media(?:-image)?:([^\s)]+)\s*\)');

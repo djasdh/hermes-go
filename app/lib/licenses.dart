@@ -13,6 +13,7 @@ void registerAppLicenses() {
     ], '${await rootBundle.loadString('assets/licenses/flutter_webrtc_NOTICE.txt')}\n$_apache2');
     yield LicenseEntryWithLineBreaks(['WebRTC'], await rootBundle.loadString('assets/licenses/webrtc-150.7871.10.md'));
     yield const LicenseEntryWithLineBreaks(['AudioSwitch'], 'Copyright 2020 Twilio, inc.\n\n$_apache2');
+    yield LicenseEntryWithLineBreaks(['Mermaid'], await rootBundle.loadString('assets/web/mermaid/MERMAID_LICENSE'));
   });
   LicenseRegistry.addLicense(
     () => Stream<LicenseEntry>.fromIterable(const [

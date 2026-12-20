@@ -1,0 +1,215 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; media-src 'none'; frame-src 'none'; worker-src blob:;">
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+    body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", sans-serif; color: var(--h-fg, #1e232e); }
+    #viewport { position: relative; width: 100%; height: 100%; overflow: hidden; touch-action: none; }
+    #diagram { transform-origin: 0 0; will-change: transform; display: inline-block; min-width: 1px; }
+    #diagram svg { display: block; max-width: 100%; height: auto; }
+    #empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--h-muted, #6b7280); font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div id="viewport"><div id="diagram"></div><div id="empty">正在准备图表…</div></div>
+  <script src="mermaid.min.js"></script>
+  <script>
+    (function () {
+      var viewport = document.getElementById('viewport');
+      var root = document.getElementById('diagram');
+      var empty = document.getElementById('empty');
+      var renderSeq = 0;
+      var scale = 1;
+      var tx = 0;
+      var ty = 0;
+      var pointers = new Map();
+      var pinchStartDistance = 0;
+      var pinchStartScale = 1;
+      var panStart = null;
+
+      function send(message) {
+        try {
+          if (window.HermesMermaidBridge && typeof window.HermesMermaidBridge.postMessage === 'function') {
+            window.HermesMermaidBridge.postMessage(JSON.stringify(message));
+          }
+        } catch (e) {}
+      }
+
+      function applyTransform() {
+        root.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
+      }
+
+      function resetZoom() {
+        scale = 1;
+        tx = 0;
+        ty = 0;
+        applyTransform();
+      }
+
+      function clampScale(value) {
+        return Math.max(0.5, Math.min(4, value));
+      }
+
+      function distance(a, b) {
+        var dx = a.x - b.x;
+        var dy = a.y - b.y;
+        return Math.sqrt(dx * dx + dy * dy);
+      }
+
+      viewport.addEventListener('pointerdown', function (event) {
+        pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        try { viewport.setPointerCapture(event.pointerId); } catch (e) {}
+        if (pointers.size === 1) {
+          panStart = { x: event.clientX, y: event.clientY, tx: tx, ty: ty };
+        } else if (pointers.size === 2) {
+          var values = Array.from(pointers.values());
+          pinchStartDistance = distance(values[0], values[1]);
+          pinchStartScale = scale;
+          panStart = null;
+        }
+      });
+
+      viewport.addEventListener('pointermove', function (event) {
+        if (!pointers.has(event.pointerId)) return;
+        pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (pointers.size === 2) {
+          var values = Array.from(pointers.values());
+          var d = distance(values[0], values[1]);
+          if (pinchStartDistance > 0) {
+            scale = clampScale(pinchStartScale * (d / pinchStartDistance));
+            applyTransform();
+          }
+          return;
+        }
+        if (panStart) {
+          tx = panStart.tx + (event.clientX - panStart.x);
+          ty = panStart.ty + (event.clientY - panStart.y);
+          applyTransform();
+        }
+      });
+
+      function endPointer(event) {
+        pointers.delete(event.pointerId);
+        if (pointers.size < 2) pinchStartDistance = 0;
+        if (pointers.size === 0) panStart = null;
+      }
+      viewport.addEventListener('pointerup', endPointer);
+      viewport.addEventListener('pointercancel', endPointer);
+      viewport.addEventListener('wheel', function (event) {
+        event.preventDefault();
+        scale = clampScale(scale * (event.deltaY < 0 ? 1.1 : 0.9));
+        applyTransform();
+      }, { passive: false });
+
+      function themeColor(value, fallback) {
+        return typeof value === 'string' && /^[#(),.%\w\s-]+$/.test(value) ? value : fallback;
+      }
+
+      function themeVariables(theme) {
+        var t = theme || {};
+        var dark = !!t.dark;
+        var fg = themeColor(t.fg, dark ? '#e6e9f0' : '#1e232e');
+        var primary = themeColor(t.primary, dark ? '#e8a87c' : '#b05523');
+        var surface = themeColor(t.surface, dark ? '#202733' : '#ffffff');
+        var border = themeColor(t.border, dark ? '#3d4656' : '#dce0e8');
+        var muted = themeColor(t.muted, dark ? '#aab2c0' : '#4f5562');
+        return {
+          darkMode: dark,
+          background: 'transparent',
+          primaryColor: primary,
+          primaryTextColor: fg,
+          primaryBorderColor: border,
+          lineColor: muted,
+          secondaryColor: themeColor(t.surfaceHigh, dark ? '#2a3342' : '#eef1f6'),
+          tertiaryColor: surface,
+          textColor: fg,
+          mainBkg: surface,
+          nodeBorder: border,
+          clusterBkg: themeColor(t.surfaceHigh, dark ? '#2a3342' : '#eef1f6'),
+          clusterBorder: border,
+          edgeLabelBackground: surface,
+          fontFamily: 'system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", sans-serif',
+          fontSize: '14px'
+        };
+      }
+
+      function measure() {
+        var h = Math.max(root.scrollHeight || 0, root.offsetHeight || 0, empty.offsetHeight || 0);
+        var height = Math.ceil(h);
+        if (!isFinite(height) || height <= 0) height = 120;
+        height = Math.max(80, Math.min(8000, height));
+        send({ type: 'height', value: height });
+      }
+
+      function scheduleMeasure() {
+        setTimeout(measure, 0);
+        setTimeout(measure, 80);
+        setTimeout(measure, 250);
+        setTimeout(measure, 600);
+      }
+
+      window.HermesMermaid = {
+        resetZoom: resetZoom,
+        render: function (payload) {
+          var p = payload;
+          if (typeof p === 'string') {
+            try { p = JSON.parse(p); } catch (e) { p = {}; }
+          }
+          if (!p || typeof p !== 'object') p = {};
+          var seq = ++renderSeq;
+          var source = String(p.source == null ? '' : p.source);
+          var t = p.theme && typeof p.theme === 'object' ? p.theme : {};
+          root.innerHTML = '';
+          empty.style.display = 'flex';
+          empty.textContent = '正在准备图表…';
+          resetZoom();
+
+          var run = function () {
+            try {
+              if (!window.mermaid) throw new Error('Mermaid 运行库未加载');
+              window.mermaid.initialize({
+                startOnLoad: false,
+                securityLevel: 'strict',
+                theme: t.dark ? 'dark' : 'default',
+                themeVariables: themeVariables(t),
+                flowchart: { htmlLabels: false, useMaxWidth: true },
+                sequence: { useMaxWidth: true },
+                gantt: { useMaxWidth: true }
+              });
+              var id = 'hermes-mermaid-' + seq + '-' + Date.now();
+              Promise.resolve(window.mermaid.render(id, source)).then(function (result) {
+                if (seq !== renderSeq) return;
+                var svg = result && result.svg ? result.svg : '';
+                if (!svg) throw new Error('图表没有生成内容');
+                root.innerHTML = svg;
+                empty.style.display = 'none';
+                scheduleMeasure();
+                send({ type: 'rendered' });
+              }).catch(function (error) {
+                if (seq !== renderSeq) return;
+                root.innerHTML = '';
+                empty.style.display = 'flex';
+                empty.textContent = '图表无法渲染';
+                send({ type: 'error', message: String(error && error.message ? error.message : error) });
+              });
+            } catch (error) {
+              if (seq !== renderSeq) return;
+              root.innerHTML = '';
+              empty.style.display = 'flex';
+              empty.textContent = '图表无法渲染';
+              send({ type: 'error', message: String(error && error.message ? error.message : error) });
+            }
+          };
+          // 让浏览器先绘制一次空态，再执行较重的 Mermaid 渲染。
+          setTimeout(run, 0);
+        }
+      };
+
+      send({ type: 'ready' });
+    })();
+  </script>
+</body>
+</html>

@@ -30,6 +30,16 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## 富文本渲染（Mermaid / re_highlight / flutter_math_fork 等）
+
+| 项 | 内容 |
+|---|---|
+| Mermaid | `app/assets/web/mermaid/mermaid.min.js` 来自 [mermaid-js/mermaid](https://github.com/mermaid-js/mermaid) v13.0.0，MIT，Copyright (c) 2014 - 2026 Knut Sveidqvist；完整许可见 `app/assets/web/mermaid/MERMAID_LICENSE`。离线渲染，不访问网络。 |
+| re_highlight | `re_highlight: 0.0.3`，[reqable/re-highlight](https://github.com/reqable/re-highlight)，MIT，Copyright (c) 2024 Reqable。用于代码块语法高亮。 |
+| flutter_math_fork | `flutter_math_fork: 0.7.4`，[simpleclub/flutter_math_fork](https://github.com/simpleclub/flutter_math_fork)，Apache-2.0。用于 LaTeX 公式排版。 |
+| flutter_markdown_plus / markdown | `flutter_markdown_plus: 1.1.0`（BSD-3-Clause）与 `markdown: 7.4.0`（BSD-3-Clause），Flutter/Dart 官方生态包。用于 Markdown 解析与渲染。 |
+| url_launcher | `url_launcher: 6.3.3`，Flutter 官方插件，BSD-3-Clause。用于打开外部链接。 |
+
 ## flutter_webrtc（MIT）与 WebRTC（BSD-3-Clause）
 
 | 项 | 内容 |
