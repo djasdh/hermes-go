@@ -57,6 +57,7 @@ import io.github.djasdh.hermes_go.phone.PromptPresentation
 import io.github.djasdh.hermes_go.phone.MainThreadCall
 import io.github.djasdh.hermes_go.phone.mascot.MascotControlHooks
 import io.github.djasdh.hermes_go.phone.mascot.MascotHost
+import io.github.djasdh.hermes_go.phone.mascot.MascotMessage
 import io.github.djasdh.hermes_go.phone.mascot.MascotNoticeKind
 import io.github.djasdh.hermes_go.phone.mascot.MascotOverlay
 import io.github.djasdh.hermes_go.phone.mascot.MascotPromptChoice
@@ -148,15 +149,20 @@ internal class ControlOverlay(private val service: AccessibilityService) : UserG
                 else io.github.djasdh.hermes_go.theme.DynamicColorPlugin.currentOverlay(service) ?: colors()
             },
             onEditing = { mascotEditing = it },
-            preview = { feedSession, lastText ->
+            conversation = { feedSession, lastText ->
                 val session = statusOwnership.controls?.takeIf { mascotHooks.isActive() && it.isCurrentDisplay() }
                     ?.let { PhoneControl.peek()?.taskSession(it.taskId) } ?: HermesNotifications.active?.mascotSessionId
-                HermesNotifications.active?.mascotPreview(session)?.let { turn ->
+                val messages = HermesNotifications.active?.mascotConversation(session)
+                    ?.map { MascotMessage(fromUser = it.fromUser, text = it.text) }
+                    .orEmpty()
+                if (messages.isNotEmpty()) {
+                    messages
+                } else {
                     listOfNotNull(
-                        turn.user?.let { s(R.string.mascot_preview_user, it) },
-                        turn.reply?.let { s(R.string.mascot_preview_reply, it) },
-                    ).joinToString("\n\n")
-                } ?: lastText?.takeIf { feedSession == null || session == null || session == feedSession }
+                        lastText?.takeIf { feedSession == null || session == null || session == feedSession }
+                            ?.let { MascotMessage(fromUser = false, text = it) },
+                    )
+                }
             },
             composer = {
                 val fallback = HermesNotifications.active?.mascotComposer()

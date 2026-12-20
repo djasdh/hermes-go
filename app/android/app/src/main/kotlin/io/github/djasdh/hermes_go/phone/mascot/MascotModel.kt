@@ -6,7 +6,7 @@ import io.github.djasdh.hermes_go.phone.Json
  * 吉祥物的纯 Kotlin 模型：气泡生命周期、工具参数校验、授权/反问的结构与答案规范化。
  *
  * 不依赖 Android，便于在 JVM 单测里验证「新内容覆盖旧内容、最后更新 5 秒后消失、
- * 输入框预览最近内容、授权/反问保持到处理或失效、选项/输入/多选校验」这些规则。
+ * 输入框回看会话最近内容、授权/反问保持到处理或失效、选项/输入/多选校验」这些规则。
  * 真实的窗口、触摸、键盘与回执仍由 [MascotOverlay] 与各宿主负责。
  */
 internal object MascotTiming {
@@ -163,6 +163,9 @@ internal data class MascotNotice(
     fun expiresAt(ttlMs: Long = MascotTiming.BUBBLE_TTL_MS): Long? =
         if (sticky) null else at + ttlMs
 }
+
+/** 输入框会话列表中的一条消息；`fromUser` 为 true 表示用户气泡，否则是 Hermes 回复。 */
+internal data class MascotMessage(val fromUser: Boolean, val text: String)
 
 /**
  * 气泡状态机。新内容总是覆盖当前内容并重新计时；到期只隐藏气泡，保留 [last] 供输入框预览；

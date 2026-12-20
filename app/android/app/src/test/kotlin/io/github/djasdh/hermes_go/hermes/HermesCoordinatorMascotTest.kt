@@ -128,6 +128,49 @@ class HermesCoordinatorMascotTest {
         assertNull(c.mascotPreview("sess-1"))
     }
 
+    @Test fun conversationListShowsVisibleMessagesInOrderAndLimitsRecent() {
+        fun msg(role: String, text: String, extra: Map<String, Any?> = emptyMap()) = buildMap<String, Any?> {
+            put("role", role)
+            put("parts", listOf(mapOf("type" to "text", "text" to text)))
+            putAll(extra)
+        }
+
+        val c = coordinator(mapOf(
+            "busy" to true,
+            "messages" to listOf(
+                msg("user", "第一问"),
+                msg("assistant", "**第一答**"),
+                msg("tool", "工具输出"),
+                msg("assistant", "隐藏内容", mapOf("hidden" to true)),
+                msg("system", "系统提示"),
+                msg("user", "第二问"),
+                msg("assistant", "正在输出", mapOf("pending" to true)),
+                msg("assistant", "", mapOf("pending" to true)),
+            ),
+        ))
+        assertEquals(
+            listOf(
+                ConversationMessage(true, "第一问"),
+                ConversationMessage(false, "**第一答**"),
+                ConversationMessage(true, "第二问"),
+                ConversationMessage(false, "正在输出"),
+            ),
+            c.mascotConversation(),
+        )
+        assertEquals(
+            listOf(ConversationMessage(true, "第二问"), ConversationMessage(false, "正在输出")),
+            c.mascotConversation(limit = 2),
+        )
+        assertEquals(emptyList<ConversationMessage>(), c.mascotConversation(limit = 0))
+        assertTrue(c.mascotConversation("missing").isEmpty())
+
+        update(c, 2L, mapOf("busy" to true, "messages" to listOf(msg("assistant", "另一会话"))), "sess-2")
+        assertEquals(listOf(ConversationMessage(false, "另一会话")), c.mascotConversation())
+        assertEquals("**第一答**", c.mascotConversation("sess-1")[1].text)
+        c.reset()
+        assertTrue(c.mascotConversation("sess-1").isEmpty())
+    }
+
     @Test fun composerBindsShownSessionRejectsStaleDraftsAndQueuesWhileActive() {
         val active = coordinator(mapOf(
             "busy" to true, "executionGeneration" to 7L,

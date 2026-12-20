@@ -80,11 +80,16 @@ internal class HermesCoordinator(private val clock: () -> Long = System::current
     val phoneView: PhoneView? get() = shown?.takeIf { it.state.active }?.let { phones.forSession(it.id) }
     val connectionEpoch: String? get() = currentEpoch
 
-    fun mascotPreview(sessionId: String? = null): ConversationPreview? {
-        val target = shown?.takeIf { sessionId == null || it.id == sessionId }
+    private fun mascotTarget(sessionId: String?): Session? =
+        shown?.takeIf { sessionId == null || it.id == sessionId }
             ?: sessions.values.singleOrNull { it.id == sessionId }
-        return target?.state?.conversationPreview()
-    }
+
+    fun mascotPreview(sessionId: String? = null): ConversationPreview? = mascotTarget(sessionId)?.state?.conversationPreview()
+
+    fun mascotConversation(
+        sessionId: String? = null,
+        limit: Int = HermesSessionState.MAX_PREVIEW_MESSAGES,
+    ): List<ConversationMessage> = mascotTarget(sessionId)?.state?.conversationMessages(limit).orEmpty()
 
     /** 输入框打开时绑定目标；会话、连接或回合发生切换时拒绝旧草稿。 */
     fun mascotComposer(): ((String) -> BridgeCall?)? {

@@ -19,6 +19,7 @@ import android.text.InputFilter
 import android.text.InputType
 import android.text.TextWatcher
 import android.text.TextUtils
+import android.text.method.LinkMovementMethod
 import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
@@ -31,10 +32,12 @@ import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.AbsListView
+import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ScrollView
+import android.widget.ListView
 import android.widget.TextView
 import io.github.djasdh.hermes_go.R
 import io.github.djasdh.hermes_go.i18n.AppStrings
@@ -59,7 +62,8 @@ import kotlin.math.roundToInt
  *   可拖动并吸附到左右边缘（[EdgeSnap]），持久化位置；小窗口、不抢焦点、避开系统返回手势。
  * - 气泡/卡片窗口：普通气泡（Live/会话回复/工具进度，最后更新 5 秒后消失，头像保留）或
  *   授权/反问卡片（优先保持到处理/失效，支持按钮、选项、自由输入和多选），以及点击头像打开的
- *   消息输入框（预览最近正文；发送到主屏操控插话或当前 Hermes 会话，可收起或隐藏吉祥物）。
+ *   消息输入框（用消息列表回看当前会话并支持 Markdown 渲染；发送到主屏操控插话或当前 Hermes
+ *   会话，可收起或隐藏吉祥物）。
  *   「收起」只收起气泡，不收起待处理授权/反问。
  * - 所有授权/反问按钮沿用 [PromptInputPolicy]：刚出现、正在注入手势或被其他窗口遮挡时拒绝点击；
  *   输入态才临时获得焦点并弹出键盘，结束立即恢复不可聚焦。
@@ -72,7 +76,7 @@ internal class MascotOverlay(
     private val wm: WindowManager,
     private val area: () -> SafeArea,
     private val palette: () -> OverlayPalette,
-    private val preview: (String?, String?) -> String?,
+    private val conversation: (String?, String?) -> List<MascotMessage>,
     private val composer: () -> ((String, (Boolean) -> Unit) -> Unit)?,
     private val onEditing: (Boolean) -> Unit,
     private val clock: () -> Long = { SystemClock.uptimeMillis() },
@@ -462,7 +466,10 @@ internal class MascotOverlay(
 
     private fun refreshBubble() {
         if (activePrompt != null) return
-        if (panelContent is ComposerCard) return
+        if (panelContent is ComposerCard) {
+            (panelContent as ComposerCard).refreshMessages()
+            return
+        }
         val shown = feed.shown
         if (shown == null || !avatarVisible()) {
             clearPanelContent()
@@ -1049,11 +1056,46 @@ internal class MascotOverlay(
     private inner class ComposerCard(val submit: ((String, (Boolean) -> Unit) -> Unit)?) : LinearLayout(context) {
         private val colors = palette()
         val controls = LinearLayout(context)
-        private val transcript = TextView(context).apply {
-            setTextColor(colors.ink)
-            textSize = 14f
-            text = preview(feed.sessionId, feed.last?.text)
+        private val listAdapter = object : BaseAdapter() {
+            var items: List<MascotMessage> = emptyList()
+
+            override fun getCount(): Int = items.size
+
+            override fun getItem(position: Int): Any = items[position]
+
+            override fun getItemId(position: Int): Long = position.toLong()
+
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                val row = convertView as? LinearLayout ?: LinearLayout(context).apply {
+                    orientation = VERTICAL
+                    layoutParams = AbsListView.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+                    setPadding(0, context.dp(2), 0, context.dp(2))
+                    val bubble = TextView(context).apply {
+                        textSize = 14f
+                        setLineSpacing(0f, 1.25f)
+                        setTextColor(colors.ink)
+                        setPadding(context.dp(10), context.dp(8), context.dp(10), context.dp(8))
+                    }
+                    addView(bubble, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+                }
+                val bubble = row.getChildAt(0) as TextView
+                bindMessageRow(row, bubble, items[position])
+                return row
+            }
+        }
+        private val history = object : ListView(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val safe = area()
+                val limit = minOf(context.dp(164), (safe.screenH - safe.top - safe.bottom) / 5)
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
+            }
+        }.apply {
+            divider = null
+            dividerHeight = 0
+            clipToPadding = false
             setPadding(0, 0, 0, context.dp(10))
+            adapter = listAdapter
+            isVerticalScrollBarEnabled = false
         }
         val input = object : EditText(context) {
             override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
@@ -1085,17 +1127,12 @@ internal class MascotOverlay(
             minimumWidth = context.dp(296)
             val inset = context.dp(12)
             setPadding(inset, inset, inset, inset)
-            if (transcript.text.isNotBlank()) {
-                val history = object : ScrollView(context) {
-                    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-                        val safe = area()
-                        val limit = minOf(context.dp(164), (safe.screenH - safe.top - safe.bottom) / 5)
-                        super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST))
-                    }
-                }
-                history.addView(transcript)
-                addView(history, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-                history.post { history.scrollTo(0, transcript.height) }
+            val initial = currentMessages()
+            listAdapter.items = initial
+            history.visibility = if (initial.isEmpty()) View.GONE else View.VISIBLE
+            addView(history, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            if (initial.isNotEmpty()) {
+                history.post { if (listAdapter.count > 0) history.setSelection(listAdapter.count - 1) }
             }
             addView(input, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(46)))
             val row = LinearLayout(context)
@@ -1112,6 +1149,42 @@ internal class MascotOverlay(
             addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             addView(controls, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             bindControls(controls)
+        }
+
+        private fun currentMessages(): List<MascotMessage> =
+            conversation(feed.sessionId, feed.last?.text).filter { it.text.isNotBlank() }
+
+        fun refreshMessages() {
+            val next = currentMessages()
+            if (next == listAdapter.items) return
+            val follow = history.visibility != View.VISIBLE || !history.canScrollVertically(1)
+            listAdapter.items = next
+            listAdapter.notifyDataSetChanged()
+            history.visibility = if (next.isEmpty()) View.GONE else View.VISIBLE
+            if (next.isNotEmpty() && follow) {
+                history.post { if (listAdapter.count > 0) history.setSelection(listAdapter.count - 1) }
+            }
+        }
+
+        private fun bindMessageRow(row: LinearLayout, bubble: TextView, message: MascotMessage) {
+            row.gravity = if (message.fromUser) Gravity.END else Gravity.START
+            if (message.fromUser) {
+                bubble.text = message.text
+                bubble.movementMethod = null
+                bubble.background = bubbleBackground(colors.accentSoft)
+            } else {
+                bubble.text = MascotMarkdown.render(message.text, colors, context.resources.displayMetrics.density)
+                bubble.movementMethod = LinkMovementMethod.getInstance()
+                bubble.highlightColor = Color.TRANSPARENT
+                bubble.background = bubbleBackground(colors.tonal)
+            }
+            bubble.setTextColor(colors.ink)
+        }
+
+        private fun bubbleBackground(fill: Int): GradientDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = context.dp(14).toFloat()
+            setColor(fill)
         }
 
         private fun sendText() {

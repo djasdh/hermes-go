@@ -428,6 +428,7 @@ internal class HermesNotifications(
     }
 
     internal fun mascotPreview(sessionId: String?) = state.mascotPreview(sessionId)
+    internal fun mascotConversation(sessionId: String?) = state.mascotConversation(sessionId)
     internal val mascotSessionId get() = state.sessionId
 
     fun mascotComposer(): ((String, (Boolean) -> Unit) -> Unit)? {

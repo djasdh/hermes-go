@@ -5,6 +5,9 @@ import kotlin.math.floor
 
 internal data class ConversationPreview(val user: String?, val reply: String?)
 
+/** 输入框会话列表中展示的一条可见消息。 */
+internal data class ConversationMessage(val fromUser: Boolean, val text: String)
+
 /**
  * Node Bridge 发布的单个会话业务状态。
  *
@@ -198,6 +201,27 @@ internal class HermesSessionState(
         return reply?.let { ConversationPreview(null, it) } ?: latest
     }
 
+    /**
+     * 输入框会话列表：按时间顺序返回最近的可见用户/助手消息，跳过隐藏消息、工具进度、
+     * 系统消息与空占位；保留 Markdown 原文交给悬浮层渲染。流式中的助手文本也会实时出现。
+     */
+    fun conversationMessages(limit: Int = MAX_PREVIEW_MESSAGES): List<ConversationMessage> {
+        if (limit <= 0) return emptyList()
+        val visible = ArrayList<ConversationMessage>()
+        for (item in messages) {
+            val message = item as? Map<*, *> ?: continue
+            if (message["hidden"] == true) continue
+            val fromUser = when (message["role"]) {
+                "user" -> true
+                "assistant" -> false
+                else -> continue
+            }
+            val text = partsText(message["parts"]).trim().takeIf { it.isNotEmpty() } ?: continue
+            visible.add(ConversationMessage(fromUser, text))
+        }
+        return if (visible.size > limit) visible.subList(visible.size - limit, visible.size).toList() else visible
+    }
+
     private fun partsText(raw: Any?): String {
         val parts = raw as? List<*> ?: return ""
         val builder = StringBuilder()
@@ -214,6 +238,7 @@ internal class HermesSessionState(
 
     companion object {
         const val BODY_MAX = 140
+        const val MAX_PREVIEW_MESSAGES = 20
 
         internal fun nonNegativeLong(value: Any?): Long? =
             integralLong(value)?.takeIf { it >= 0L }
