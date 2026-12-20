@@ -5,6 +5,8 @@ import 'package:hermes_go/runtime/hermes_chat_controller.dart';
 import 'package:hermes_go/runtime/hermes_runtime_client.dart';
 import 'package:hermes_go/ui/assistant/live_binding.dart';
 import 'package:hermes_go/ui/hermes/hermes_chat_page.dart';
+import 'package:hermes_go/ui/hermes/hermes_thinking_panel.dart';
+import 'package:hermes_go/ui/hermes/hermes_tool_card.dart';
 import 'package:hermes_go/ui/theme/theme.dart';
 
 class _FakeRuntime extends HermesRuntimeClient {
@@ -163,6 +165,143 @@ void main() {
     await tester.pump(const Duration(milliseconds: 80));
     await tester.pump(const Duration(milliseconds: 520));
     expect(find.byKey(const ValueKey('hermes-mini-pet-idle')), findsOneWidget);
+  });
+
+  testWidgets('tool calls and thoughts collapse into one summary row that expands and minimizes', (tester) async {
+    tester.view.physicalSize = const Size(1170, 2532);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+
+    final runtime = _FakeRuntime();
+    final controller = _TestController(client: runtime);
+    final live = LiveBinding(controller, client: runtime);
+    addTearDown(() {
+      live.dispose();
+      controller.dispose();
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: buildLightTheme(accent: AppAccent.rhine),
+          home: HermesChatPage(live: live),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+
+    controller.messages.addAll([
+      HermesChatMessage(id: 0, role: HermesChatRole.user, text: '帮我查一下'),
+      HermesChatMessage(id: 1, role: HermesChatRole.assistant, reasoning: '先想一下'),
+      HermesChatMessage(id: 2, role: HermesChatRole.tool, toolName: 'terminal', detail: 'ls -la'),
+      HermesChatMessage(id: 3, role: HermesChatRole.assistant, text: '答案在这里'),
+    ]);
+    controller.emit();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+
+    expect(find.byKey(const ValueKey('hermes-process-summary')), findsOneWidget);
+    expect(find.text('1 tool, 1 thought'), findsOneWidget);
+    expect(find.byType(HermesThinkingPanel), findsNothing);
+    expect(find.byType(HermesToolCard), findsNothing);
+    expect(find.textContaining('答案在这里', findRichText: true), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('hermes-process-summary-toggle')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.byType(HermesThinkingPanel), findsOneWidget);
+    expect(find.byType(HermesToolCard), findsOneWidget);
+    expect(find.textContaining('答案在这里', findRichText: true), findsOneWidget);
+    expect(find.byIcon(Icons.minimize_rounded), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('hermes-process-summary-toggle')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.byType(HermesThinkingPanel), findsNothing);
+    expect(find.byType(HermesToolCard), findsNothing);
+    expect(find.textContaining('答案在这里', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('running thought joins the summary row and can be expanded live', (tester) async {
+    tester.view.physicalSize = const Size(1170, 2532);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+
+    final runtime = _FakeRuntime();
+    final controller = _TestController(client: runtime);
+    final live = LiveBinding(controller, client: runtime);
+    addTearDown(() {
+      live.dispose();
+      controller.dispose();
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: buildLightTheme(accent: AppAccent.rhine),
+          home: HermesChatPage(live: live),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+
+    controller.messages.addAll([
+      HermesChatMessage(id: 0, role: HermesChatRole.user, text: '思考一下'),
+      HermesChatMessage(id: 1, role: HermesChatRole.assistant, reasoning: '正在推导'),
+    ]);
+    controller.turnRunning = true;
+    controller.emit();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+
+    expect(find.byKey(const ValueKey('hermes-process-summary')), findsOneWidget);
+    expect(find.byType(HermesThinkingPanel), findsNothing);
+    expect(find.byKey(const ValueKey('hermes-process-summary')).evaluate().isNotEmpty, isTrue);
+
+    await tester.tap(find.byKey(const ValueKey('hermes-process-summary-toggle')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.byType(HermesThinkingPanel), findsOneWidget);
+    expect(find.textContaining('正在推导', findRichText: true), findsOneWidget);
+  });
+
+  testWidgets('assistant message with both reasoning and final text keeps text when grouped', (tester) async {
+    tester.view.physicalSize = const Size(1170, 2532);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+
+    final runtime = _FakeRuntime();
+    final controller = _TestController(client: runtime);
+    final live = LiveBinding(controller, client: runtime);
+    addTearDown(() {
+      live.dispose();
+      controller.dispose();
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: buildLightTheme(accent: AppAccent.rhine),
+          home: HermesChatPage(live: live),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+
+    controller.messages.addAll([
+      HermesChatMessage(id: 0, role: HermesChatRole.user, text: '你好'),
+      HermesChatMessage(id: 1, role: HermesChatRole.assistant, reasoning: '内部推理', text: '最终回答'),
+    ]);
+    controller.emit();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+
+    expect(find.byKey(const ValueKey('hermes-process-summary')), findsOneWidget);
+    expect(find.byType(HermesThinkingPanel), findsNothing);
+    expect(find.textContaining('最终回答', findRichText: true), findsOneWidget);
   });
 
   testWidgets('user messages render attached image previews inside the bubble', (tester) async {

@@ -30,6 +30,7 @@ import 'hermes_history_sheet.dart';
 import 'hermes_markdown.dart';
 import 'hermes_model_sheet.dart';
 import 'hermes_pending_images.dart';
+import 'hermes_process_summary.dart';
 import 'hermes_queued_prompts.dart';
 import 'hermes_settings_sheet.dart';
 import 'hermes_rich_message.dart';
@@ -953,6 +954,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
                   settings: uiSettings,
                   overrideKey: entry.overrideKey,
                   defaultExpanded: entry.defaultExpanded,
+                  hideReasoning: entry.hideReasoning,
                 ),
               };
               // 每条消息独立重绘边界；未变化的条目直接复用 Widget，流式追加只重建最后一条。
@@ -972,14 +974,16 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
   String _entrySignature(_ChatEntry entry) {
     final turn = _controller.turnRunning ? 1 : 0;
     return switch (entry) {
-      _SummaryEntry e => 's:$turn:${e.key}:${e.label}:${e.expanded ? 1 : 0}:${e.overrideKeys.join(',')}',
+      _SummaryEntry e =>
+        's:$turn:${e.key}:${e.label}:${e.expanded ? 1 : 0}:${e.running ? 1 : 0}:${e.toggleKey}:'
+            '${e.steps.map((s) => '${s.isThought ? 't' : 'c'}:${s.active ? 1 : 0}:${s.running ? 1 : 0}:${s.failed ? 1 : 0}:${s.toolName ?? ''}').join('|')}',
       _MessageEntry e =>
         'm:$turn:${e.message.id}:${e.message.role.index}:${e.message.text.hashCode}:'
             '${e.message.reasoning.hashCode}:${e.message.running ? 1 : 0}:${e.message.failed ? 1 : 0}:'
             '${e.message.interrupted ? 1 : 0}:${e.message.queued ? 1 : 0}:${e.message.imageCount}:'
             '${e.message.toolName?.hashCode ?? 0}:${e.message.detail?.hashCode ?? 0}:'
             '${e.message.toolPreview?.hashCode ?? 0}:${e.message.label?.hashCode ?? 0}:'
-            '${e.overrideKey ?? ''}:${e.defaultExpanded ? 1 : 0}',
+            '${e.overrideKey ?? ''}:${e.defaultExpanded ? 1 : 0}:${e.hideReasoning ? 1 : 0}',
     };
   }
 
@@ -1521,26 +1525,31 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
         );
       }
 
-      if (settings.showTurnSummary && processMessages.isNotEmpty && !running) {
-        var anyExpanded = false;
-        final overrideKeys = <String>[];
-        for (final message in processMessages) {
-          if (message.role == HermesChatRole.tool) {
-            final key = _overrideKey('c', message);
-            overrideKeys.add(key);
-            if (_expandedOverrides[key] ?? toolDefaultExpanded) anyExpanded = true;
-          } else {
-            final key = _overrideKey('t', message);
-            overrideKeys.add(key);
-            if (_expandedOverrides[key] ?? (thoughtDefaults[key] ?? false)) anyExpanded = true;
-          }
-        }
+      final groupEnabled = settings.showTurnSummary && processMessages.isNotEmpty;
+      final groupKey = groupEnabled ? _overrideKey('g', processMessages.first) : null;
+      final groupExpanded = groupKey != null && (_expandedOverrides[groupKey] ?? false);
+      if (groupEnabled) {
         final labelParts = <String>[];
         if (toolMessages.isNotEmpty) {
           labelParts.add('${toolMessages.length} ${toolMessages.length == 1 ? 'tool' : 'tools'}');
         }
         if (thoughtCount > 0) {
           labelParts.add('$thoughtCount ${thoughtCount == 1 ? 'thought' : 'thoughts'}');
+        }
+        final steps = <HermesProcessStep>[];
+        for (final message in segment) {
+          if (message.role == HermesChatRole.tool) {
+            steps.add(
+              HermesProcessStep.tool(
+                toolName: message.toolName,
+                running: message.running,
+                failed: message.failed,
+              ),
+            );
+          } else if (message.role == HermesChatRole.assistant && message.reasoning.trim().isNotEmpty) {
+            final active = running && message.text.isEmpty && identical(message, messages.last);
+            steps.add(HermesProcessStep.thought(active: active));
+          }
         }
         final turnSeed = (start > 0 && messages[start - 1].role == HermesChatRole.user)
             ? messages[start - 1].id
@@ -1549,8 +1558,10 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
           _SummaryEntry(
             key: 'summary:$turnSeed:${messages[start].id}',
             label: labelParts.join(', '),
-            expanded: anyExpanded,
-            overrideKeys: overrideKeys,
+            expanded: groupExpanded,
+            toggleKey: groupKey!,
+            steps: steps,
+            running: running,
           ),
         );
       }
@@ -1558,9 +1569,17 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
       for (final message in segment) {
         final isThought = message.role == HermesChatRole.assistant && message.reasoning.trim().isNotEmpty;
         if (isThought) {
+          if (groupEnabled && !groupExpanded) {
+            // 思考面板收进摘要行后，若同一条消息还带最终正文或中断标记，只隐藏思考部分。
+            if (message.text.isNotEmpty || message.interrupted) {
+              entries.add(_MessageEntry(message, hideReasoning: true));
+            }
+            continue;
+          }
           final key = _overrideKey('t', message);
           entries.add(_MessageEntry(message, overrideKey: key, defaultExpanded: thoughtDefaults[key] ?? false));
         } else if (message.role == HermesChatRole.tool) {
+          if (groupEnabled && !groupExpanded) continue;
           entries.add(
             _MessageEntry(message, overrideKey: _overrideKey('c', message), defaultExpanded: toolDefaultExpanded),
           );
@@ -1573,42 +1592,17 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
   }
 
   Widget _summaryRow(BuildContext context, _SummaryEntry entry, InterfaceSettings settings) {
-    final scheme = Theme.of(context).colorScheme;
-    final glyph = entry.expanded ? '−' : '+';
-    final action = entry.expanded ? '折叠思考与工具调用' : '展开思考与工具调用';
     final dense = settings.messageDensity == MessageDensity.compact;
     return Padding(
       padding: EdgeInsets.only(left: 4, right: 18, top: dense ? 4 : 8, bottom: dense ? 2 : 4),
       child: Align(
         alignment: Alignment.centerLeft,
-        child: Semantics(
-          button: true,
+        child: HermesProcessSummary(
+          steps: entry.steps,
+          label: entry.label,
           expanded: entry.expanded,
-          label: action,
-          child: Tooltip(
-            message: action,
-            excludeFromSemantics: true,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(8),
-              onTap: () {
-                final target = !entry.expanded;
-                if (!mounted) return;
-                _entryWidgetCache.clear();
-                setState(() {
-                  for (final key in entry.overrideKeys) {
-                    _expandedOverrides[key] = target;
-                  }
-                });
-              },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
-                child: Text(
-                  '$glyph ${entry.label}',
-                  style: AppType.mono(size: 12.5, color: scheme.onSurfaceVariant.withValues(alpha: 0.85), height: 1.3),
-                ),
-              ),
-            ),
-          ),
+          running: entry.running,
+          onToggle: () => _setExpandedOverride(entry.toggleKey, !entry.expanded),
         ),
       ),
     );
@@ -1620,6 +1614,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
     required InterfaceSettings settings,
     String? overrideKey,
     bool defaultExpanded = false,
+    bool hideReasoning = false,
   }) {
     final scheme = Theme.of(context).colorScheme;
     final surfaces = AppSurfaces.of(context);
@@ -1698,7 +1693,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
           ),
         );
       case HermesChatRole.assistant:
-        final hasReasoning = message.reasoning.trim().isNotEmpty;
+        final hasReasoning = !hideReasoning && message.reasoning.trim().isNotEmpty;
         final activeReasoning =
             hasReasoning &&
             _controller.turnRunning &&
@@ -1918,20 +1913,30 @@ sealed class _ChatEntry {
 }
 
 class _MessageEntry extends _ChatEntry {
-  const _MessageEntry(this.message, {this.overrideKey, this.defaultExpanded = false});
+  const _MessageEntry(this.message, {this.overrideKey, this.defaultExpanded = false, this.hideReasoning = false});
 
   final HermesChatMessage message;
   final String? overrideKey;
   final bool defaultExpanded;
+  final bool hideReasoning;
 }
 
 class _SummaryEntry extends _ChatEntry {
-  const _SummaryEntry({required this.key, required this.label, required this.expanded, required this.overrideKeys});
+  const _SummaryEntry({
+    required this.key,
+    required this.label,
+    required this.expanded,
+    required this.toggleKey,
+    required this.steps,
+    required this.running,
+  });
 
   final String key;
   final String label;
   final bool expanded;
-  final List<String> overrideKeys;
+  final String toggleKey;
+  final List<HermesProcessStep> steps;
+  final bool running;
 }
 
 // ═══════════════════════════════════════════════════════════════════════

@@ -271,8 +271,8 @@ class _InterfacePanel extends StatelessWidget {
                 _switchTile(
                   context,
                   key: const ValueKey('ui_show_turn_summary'),
-                  title: '显示回合汇总行',
-                  subtitle: '+ N tools, M thoughts 一键折叠行',
+                  title: '合并思考与工具调用',
+                  subtitle: '同一回合的思考与工具调用合并成一行，点击展开或最小化',
                   value: settings.showTurnSummary,
                   onChanged: (value) => unawaited(notifier.update(showTurnSummary: value)),
                 ),
