@@ -6,7 +6,11 @@ import { WebSocketServer, WebSocket } from 'ws'
 
 import { DirectAttachProvider } from '../src/attach.ts'
 import { DesktopHistory, HistoryError } from '../src/desktop-history.ts'
+import { installHermesWebSocket } from '../src/websocket.ts'
 import { BridgeHarness } from './harness.ts'
+
+// 使用与手机端相同的 ws 适配器，覆盖真实的握手请求头。
+installHermesWebSocket()
 
 const PREFIX = '/hermes'
 
@@ -275,6 +279,8 @@ test('remote cookie: ticket POST, REST Cookie/Origin, Set-Cookie rotation and re
   assert.equal(server.ticketRequests.some((request) => request.url.search !== ''), false)
 
   assert.equal(server.upgrades.length, 1)
+  assert.equal(server.upgrades[0].headers.origin, server.origin)
+  assert.equal(server.upgrades[0].headers.cookie, undefined)
   assert.deepEqual(server.upgrades[0].protocols, [
     'hermes-gateway-v1',
     'hermes-gateway-ticket.ticket-secret-1',
@@ -317,6 +323,7 @@ test('remote cookie: ticket POST, REST Cookie/Origin, Set-Cookie rotation and re
   assert.equal(secondTicket.headers.cookie, 'hermes_session=cookie-secret-2; theme=dark')
   assert.equal(secondTicket.headers.origin, server.origin)
   assert.equal(server.upgrades.length, 2)
+  assert.equal(server.upgrades[1].headers.origin, server.origin)
   assert.deepEqual(server.upgrades[1].protocols, [
     'hermes-gateway-v1',
     'hermes-gateway-ticket.ticket-secret-2',

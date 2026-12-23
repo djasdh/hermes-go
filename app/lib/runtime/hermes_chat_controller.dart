@@ -3578,5 +3578,6 @@ extension on HermesRuntimeStatus {
     runtimeVersion: runtimeVersion,
     runtimeHostVersion: runtimeHostVersion,
     runtimeCapabilities: runtimeCapabilities,
+    phoneCatalog: connection == 'connected' && (epoch == null || epoch == this.epoch) ? phoneCatalog : null,
   );
 }

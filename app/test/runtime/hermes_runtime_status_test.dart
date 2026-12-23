@@ -11,6 +11,9 @@ void main() {
       'profileId': 'default',
       'instanceId': 'instance-1',
       'error': null,
+      'runtimeVersion': '2.0.0',
+      'runtimeHostVersion': '1.0.0',
+      'runtimeCapabilities': ['session.export', 'plugin-rpc-v1'],
     });
 
     expect(status.phase, HermesRuntimePhase.running);
@@ -22,6 +25,9 @@ void main() {
     expect(status.profileId, 'default');
     expect(status.instanceId, 'instance-1');
     expect(status.error, isNull);
+    expect(status.runtimeVersion, '2.0.0');
+    expect(status.runtimeHostVersion, '1.0.0');
+    expect(status.runtimeCapabilities, ['session.export', 'plugin-rpc-v1']);
   });
 
   test('unknown phase falls back to notInstalled and empty maps are safe', () {

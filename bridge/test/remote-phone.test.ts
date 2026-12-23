@@ -330,18 +330,31 @@ test('attach 时 catalog sdk 随工具清单一并转发，不放入模型工具
   })
   gateway.reply = ({ method }) => method === 'plugin.hermes-phone.catalog' ? { count: 1 } : undefined
   await harness.call('connect', { mode: 'direct', url: gateway.url })
-  const deadline = Date.now() + 4000
-  while (Date.now() < deadline) {
-    const request = gateway.requests.find(item => item.method === 'plugin.hermes-phone.catalog')
-    if (request) {
-      assert.deepEqual(request.params, {
-        tools: [{ name: 'phone_media', description: '媒体', parameters: { type: 'object', properties: {} } }],
-        sdk,
-      })
-      assert.equal('sdk' in (request.params.tools as Record<string, unknown>[])[0], false)
-      return
-    }
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
-  assert.fail('attach 后未发送 plugin.hermes-phone.catalog')
+  const notice = await harness.waitForEvent('desktop.notice', data => (data as { type: string }).type === 'phone.catalog.registered')
+  assert.equal((notice.data as { count: number }).count, 1)
+  const request = gateway.requests.find(item => item.method === 'plugin.hermes-phone.catalog')
+  assert.deepEqual(request?.params, {
+    tools: [{ name: 'phone_media', description: '媒体', parameters: { type: 'object', properties: {} } }],
+    sdk,
+  })
+})
+
+test('远端没有手机插件时明确报告接口不可用，普通会话仍可创建', async t => {
+  const root = pythonFixture(t, [
+    'import json',
+    'print(json.dumps({"tools": [{"name": "phone_apps", "description": "查询应用", "parameters": {"type": "object"}}], "platforms": ["cli"]}))',
+  ].join('\n'))
+  setEnv(t, { HERMES_PHONE_BRIDGE_CONFIG: '/tmp/phone-bridge.json', PYTHONPATH: root })
+  const gateway = new FakeHermesGateway()
+  await gateway.start()
+  const harness = new BridgeHarness()
+  t.after(async () => {
+    await harness.bridge.shutdown()
+    await gateway.stop()
+  })
+  const { epoch } = await harness.call('connect', { mode: 'direct', url: gateway.url }) as { epoch: string }
+  const result = await harness.call('desktop.request', { method: 'session.create', params: {} }) as { session_id: string }
+  assert.equal(result.session_id, 'sess-test')
+  const notice = await harness.waitForEvent('desktop.notice')
+  assert.deepEqual(notice.data, { epoch, type: 'phone.catalog.unavailable', reason: 'plugin_unavailable' })
 })

@@ -8,11 +8,13 @@ import org.tukaani.xz.XZInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.FilterInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Paths
-import java.security.MessageDigest
 import java.security.DigestInputStream
+import java.security.MessageDigest
 
 /**
  * Installs the packaged PRoot rootfs on first start. The archive is an XZ tar of
@@ -40,29 +42,38 @@ class HermesRuntimeInstaller(
         null
     }
 
-    /** True when the selected rootfs already matches the packaged archive digest. */
+    /** True when the active rootfs already matches the packaged archive digest. */
     fun isCurrent(): Boolean {
         if (!paths.installed) return false
         val manifest = packagedManifest() ?: return false
-        return installedDigest() == manifest.archiveSha256 && activeVersionComplete(manifest.capabilities)
+        return matchesInstalled(manifest)
+    }
+
+    private fun matchesInstalled(manifest: HermesRuntimeManifest): Boolean {
+        val active = paths.activeVersion ?: return false
+        return active == manifest.runtimeVersion && installedDigest() == manifest.archiveSha256 &&
+            paths.selectableVersionFailure(active) == null
     }
 
     /**
-     * 用户手工选择的版本可以比 APK 旧，但必须具备本次宿主声明的全部能力；
-     * 否则启动时改用内置版本，避免新界面调用旧 Bridge 不存在的接口。
+     * 删除旧托管运行时版本、旧版 runtime/rootfs 以及残留临时目录。
+     * 仅在当前按版本安装且已完整匹配 APK 内置清单时生效；不跟随符号链接，
+     * 不触碰用户数据与陌生文件，清理失败只记录日志、不会抛出异常。
      */
-    fun selectedRuntimeCompatible(): Boolean {
-        val manifest = packagedManifest() ?: return false
-        val active = paths.activeVersion ?: return isCurrent()
-        return paths.selectableVersionFailure(active, manifest.capabilities) == null
+    fun pruneObsoleteRuntimes() {
+        try {
+            pruneManagedDirectories()
+        } catch (error: Exception) {
+            cleanupLog("Hermes runtime cleanup skipped: ${error.message ?: error.javaClass.simpleName}")
+        }
     }
 
-    /** 主机要求运行时具备的能力（来自 APK 内置 manifest）。 */
-    fun requiredCapabilities(): List<String> = packagedManifest()?.capabilities ?: emptyList()
-
-    private fun activeVersionComplete(requiredCapabilities: Collection<String> = emptySet()): Boolean {
-        val active = paths.activeVersion ?: return true
-        return paths.selectableVersionFailure(active, requiredCapabilities) == null
+    private fun cleanupLog(message: String) {
+        try {
+            log(message)
+        } catch (_: Exception) {
+            // 清理日志失败也不能触发回滚。
+        }
     }
 
     /** Returns true when this call installed a new rootfs, false when already current. */
@@ -73,9 +84,8 @@ class HermesRuntimeInstaller(
             throw Failure("RUNTIME_ASSET_MISSING", "The packaged Hermes runtime manifest is missing")
         }
         validateManifest(manifest)
-        if (paths.installed && installedDigest() == manifest.archiveSha256 &&
-            activeVersionComplete(manifest.capabilities)
-        ) {
+        if (paths.installed && matchesInstalled(manifest)) {
+            pruneObsoleteRuntimes()
             return false
         }
         log("installing Hermes runtime ${manifest.runtimeVersion} (${manifest.archiveBytes / 1024 / 1024} MiB)")
@@ -88,9 +98,16 @@ class HermesRuntimeInstaller(
         val stagedRootfs = File(staging, "rootfs")
         val backup = File(paths.versions, ".${version}.backup-${Thread.currentThread().id}")
         val previousVersion = paths.activeVersion
-        staging.deleteRecursively()
-        backup.deleteRecursively()
-        staging.mkdirs()
+        deleteTreeNoFollow(staging)
+        deleteTreeNoFollow(backup)
+        if (Files.exists(staging.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+            Files.exists(backup.toPath(), LinkOption.NOFOLLOW_LINKS)
+        ) {
+            throw Failure("RUNTIME_STAGING_UNSAFE", "Could not clear stale runtime staging directories")
+        }
+        if (!staging.mkdirs()) {
+            throw Failure("RUNTIME_STAGING_UNSAFE", "Could not create the runtime staging directory")
+        }
         var committed = false
         try {
             val digest = MessageDigest.getInstance("SHA-256")
@@ -162,16 +179,16 @@ class HermesRuntimeInstaller(
                 throw Failure("RUNTIME_ACTIVATION_FAILED", error.message ?: "Could not activate Hermes runtime")
             }
             writeInstalledDigest(manifest)
-            backup.deleteRecursively()
-            log("Hermes runtime $version installed at ${paths.versionRootfs(version).absolutePath}")
+            pruneObsoleteRuntimes()
+            cleanupLog("Hermes runtime $version installed at ${paths.versionRootfs(version).absolutePath}")
             return true
         } catch (error: Failure) {
-            staging.deleteRecursively()
+            deleteTreeNoFollow(staging)
             if (committed) rollbackCommittedVersion(versionDirectory, backup) else restoreBackup(versionDirectory, backup)
             restoreActivation(previousVersion)
             throw error
         } catch (error: Exception) {
-            staging.deleteRecursively()
+            deleteTreeNoFollow(staging)
             if (committed) rollbackCommittedVersion(versionDirectory, backup) else restoreBackup(versionDirectory, backup)
             restoreActivation(previousVersion)
             throw Failure("RUNTIME_INSTALL_FAILED", error.message ?: "Could not install the Hermes runtime")
@@ -322,19 +339,129 @@ class HermesRuntimeInstaller(
         }
     }
 
+    private fun pruneManagedDirectories() {
+        val active = paths.activeVersion ?: return
+        if (!isCurrent()) return
+        if (listOf(paths.runtime, paths.versions, paths.versionDirectory(active), paths.versionRootfs(active))
+                .any { !Files.isDirectory(it.toPath(), LinkOption.NOFOLLOW_LINKS) }) return
+        paths.versions.listFiles().orEmpty().forEach { entry ->
+            if (entry.name == active || !Files.isDirectory(entry.toPath(), LinkOption.NOFOLLOW_LINKS)) return@forEach
+            if (!isOwnedTempEntry(entry.name) && !isOwnedVersionDirectory(entry, entry.name)) return@forEach
+            // 先移到可识别的临时目录，防止中途退出后只剩半个 rootfs、没有清单可供重试。
+            val obsolete = if (isOwnedTempEntry(entry.name)) entry else {
+                val pending = File(paths.versions, ".${entry.name}.backup-${System.currentTimeMillis()}")
+                if (!entry.renameTo(pending)) return@forEach
+                pending
+            }
+            val result = if (deleteTreeNoFollow(obsolete)) "Removed" else "Could not remove"
+            cleanupLog("$result obsolete Hermes runtime ${entry.name}")
+        }
+        paths.runtime.listFiles().orEmpty().forEach { entry ->
+            if (!CURRENT_TEMP_PATTERN.matches(entry.name)) return@forEach
+            val entryPath = entry.toPath()
+            if (!Files.isRegularFile(entryPath, LinkOption.NOFOLLOW_LINKS)) return@forEach
+            try {
+                Files.deleteIfExists(entryPath)
+            } catch (error: Exception) {
+                cleanupLog("Could not remove stale runtime pointer temp ${entry.name}: ${error.message}")
+            }
+        }
+        val legacyPath = paths.rootfs.toPath()
+        if (!Files.isSymbolicLink(legacyPath) &&
+            Files.isDirectory(legacyPath, LinkOption.NOFOLLOW_LINKS) &&
+            isOwnedLegacyRootfs(paths.rootfs)
+        ) {
+            if (deleteTreeNoFollow(paths.rootfs)) {
+                cleanupLog("Removed legacy Hermes runtime rootfs")
+            } else {
+                cleanupLog("Could not remove legacy Hermes runtime rootfs")
+            }
+        }
+    }
+
+    private fun isOwnedTempEntry(name: String): Boolean {
+        val match = TEMP_ENTRY_PATTERN.matchEntire(name) ?: return false
+        return HermesRuntimePaths.isSafeVersion(match.groupValues[1])
+    }
+
+    private fun isOwnedVersionDirectory(directory: File, name: String): Boolean {
+        if (!HermesRuntimePaths.isSafeVersion(name)) return false
+        val manifestPath = File(directory, "manifest.json").toPath()
+        if (!Files.isRegularFile(manifestPath, LinkOption.NOFOLLOW_LINKS)) return false
+        return try {
+            val json = JSONObject(manifestPath.toFile().readText(Charsets.UTF_8))
+            json.optString("runtime") == "hermes-headless" &&
+                json.optString("runtimeVersion") == name &&
+                json.optString("abi") == "arm64-v8a" &&
+                json.optInt("protocolVersion") > 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isOwnedLegacyRootfs(rootfs: File): Boolean {
+        val markers = listOf(
+            HermesRuntimePaths.GUEST_BRIDGE,
+            HermesRuntimePaths.GUEST_HERMES,
+            "opt/hermes-go/python/bin/python3.14",
+        )
+        val markersPresent = markers.all { marker ->
+            val path = File(rootfs, marker.trimStart('/')).toPath()
+            !Files.isSymbolicLink(path) && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+        }
+        if (!markersPresent) return false
+        val node = File(rootfs, HermesRuntimePaths.GUEST_NODE.trimStart('/')).toPath()
+        val systemNode = File(rootfs, "usr/bin/node").toPath()
+        return (!Files.isSymbolicLink(node) && Files.isRegularFile(node, LinkOption.NOFOLLOW_LINKS)) ||
+            (!Files.isSymbolicLink(systemNode) && Files.isRegularFile(systemNode, LinkOption.NOFOLLOW_LINKS))
+    }
+
+    /**
+     * 递归删除 [root]，遍历时不跟随符号链接（链接本身仅作为条目删除）。
+     * 不抛出异常，返回 [root] 是否已被彻底移除。
+     */
+    private fun deleteTreeNoFollow(root: File): Boolean {
+        val rootPath = root.toPath()
+        if (Files.notExists(rootPath, LinkOption.NOFOLLOW_LINKS)) return true
+        if (!Files.isDirectory(rootPath, LinkOption.NOFOLLOW_LINKS)) return false
+        return try {
+            deleteDirectory(root)
+            true
+        } catch (error: Exception) {
+            cleanupLog("Hermes cleanup failed: ${error.javaClass.simpleName} ${(error as? java.nio.file.FileSystemException)?.reason.orEmpty()}")
+            false
+        }
+    }
+
+    private fun deleteDirectory(directory: File) {
+        // PRoot 留下的空挂载点权限为 000，无法遍历，但父目录允许直接删除它们。
+        if (!directory.canRead() && directory.delete()) return
+        if (!directory.canWrite()) directory.setWritable(true, true)
+        val children = directory.listFiles() ?: throw IOException("无法读取待清理运行时目录")
+        for (child in children) {
+            if (Files.isDirectory(child.toPath(), LinkOption.NOFOLLOW_LINKS)) deleteDirectory(child)
+            else Files.deleteIfExists(child.toPath())
+        }
+        Files.deleteIfExists(directory.toPath())
+    }
+
     companion object {
         private const val MAX_ARCHIVE_BYTES = 512L * 1024L * 1024L
         private const val MAX_UNCOMPRESSED_BYTES = 2L * 1024L * 1024L * 1024L
+        private val TEMP_ENTRY_PATTERN = Regex(
+            "^\\.([A-Za-z0-9][A-Za-z0-9._-]{0,127})\\.(staging|backup)-\\d+$",
+        )
+        private val CURRENT_TEMP_PATTERN = Regex("^\\.current\\.\\d+\\.tmp$")
     }
 
     private fun rollbackCommittedVersion(versionDirectory: File, backup: File) {
-        versionDirectory.deleteRecursively()
+        deleteTreeNoFollow(versionDirectory)
         if (backup.exists()) backup.renameTo(versionDirectory)
     }
 
     private fun restoreBackup(versionDirectory: File, backup: File) {
         if (!backup.exists()) return
-        if (versionDirectory.exists()) versionDirectory.deleteRecursively()
+        if (versionDirectory.exists()) deleteTreeNoFollow(versionDirectory)
         backup.renameTo(versionDirectory)
     }
 

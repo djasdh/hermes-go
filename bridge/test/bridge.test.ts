@@ -21,6 +21,7 @@ test('ping, status and pre-connect validation errors', async () => {
   assert.ok((runtime.capabilities as string[]).includes('desktop-state'))
   assert.equal((runtime.process as Record<string, unknown>).node, process.version)
   assert.ok((runtime.capabilities as string[]).includes('gateway-client'))
+  assert.ok((runtime.capabilities as string[]).includes('gateway-remote-cookie-ticket'))
 
   const status = (await harness.call('status')) as Record<string, unknown>
   assert.equal(status.state, 'idle')

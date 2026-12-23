@@ -22,6 +22,8 @@ tooling/build-apk.sh --debug -f arm64
 
 ARM64 打包首次下载 [Release 依赖缓存](runtime/hermes/dependencies.lock.json)，以后优先复用本地已校验的文件。更新 Bridge 只重新打包当前 JS。依赖版本、离线用法和缓存发布见[运行时构建说明](runtime/hermes/README.md#release-依赖缓存)。
 
+手机只保留一套随 APK 发布的运行时。启动 Hermes 时自动检查内置归档，内容变化才重新安装；更新成功后清理旧运行时。配置、会话和工作目录单独保存在用户目录。远程模式也使用这套运行时里的 Bridge，服务器上的 Hermes 由服务器端维护。
+
 `-f x64` 用于 x86_64 模拟器，`-f all` 构建两个 ABI。产物在 `app/build/app/outputs/flutter-apk/`。`tooling/dev-run.sh` 用于 ARM64 真机覆盖安装和热重载。未配置 `app/android/key.properties` 时，本地 release 构建使用调试签名。
 
 ## 界面：Hermes 对话首页

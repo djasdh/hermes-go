@@ -17,6 +17,7 @@
   "pythonVersion": "3.14.11",
   "capabilities": [
     "gateway-client",
+    "gateway-remote-cookie-ticket",
     "gateway-canonical-protocol",
     "gateway-reconnect",
     "gateway-server-requests",

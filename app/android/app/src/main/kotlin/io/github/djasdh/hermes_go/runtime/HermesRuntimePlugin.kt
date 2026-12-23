@@ -50,22 +50,6 @@ class HermesRuntimePlugin :
         when (call.method) {
             "getStatus" -> result.success(controller.statusMap())
             "getRuntime" -> result.success(controller.runtimeMap())
-            "listRuntimes" -> result.success(controller.installedRuntimes())
-            "selectRuntime" -> {
-                val version = call.argument<String>("version")
-                if (version.isNullOrBlank()) {
-                    result.error("INVALID_RUNTIME", "selectRuntime requires version", null)
-                    return
-                }
-                controller.selectRuntime(version).fold(
-                    onSuccess = result::success,
-                    onFailure = { error ->
-                        val code = (error as? HermesRuntimeInstaller.Failure)?.code
-                            ?: "RUNTIME_SWITCH_FAILED"
-                        result.error(code, error.message, null)
-                    },
-                )
-            }
             "start" -> {
                 HermesRuntimeService.start(appContext)
                 result.success(true)

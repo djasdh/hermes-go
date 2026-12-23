@@ -93,6 +93,8 @@ void main() {
             expect(req.headers.value('cookie'), contains('abc=='));
             res.write('{"ticket":"single-use"}');
           case '/prefix/api/ws':
+            expect(req.headers.value('origin'), root);
+            expect(req.headers.value('cookie'), isNull);
             if (failure == 'WS_FAILED') {
               res.statusCode = 403;
               break;

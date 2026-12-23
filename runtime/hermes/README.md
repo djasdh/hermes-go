@@ -1,16 +1,25 @@
 # Hermes Go 本地运行时（P0-2 / P0-3）
 
 Kotlin 侧的 `HermesRuntimeService` / `HermesRuntimeController` 负责托管一个
-PRoot 进程；该进程内运行 Node Bridge（`bridge.cjs`），Bridge 再通过官方
-`hermes gateway attach` 连接/启动 Hermes Gateway。
+PRoot 进程；该进程内运行 Node Bridge（`bridge.cjs`）。本机模式通过官方
+`hermes gateway attach` 连接或启动本地 Gateway，远程模式用已保存的登录会话换票连接服务器。
+
+## 单运行时更新
+
+Android 只运行当前 APK 内置的版本。发布时在 `bridge/runtime.json` 和依赖锁文件中固定经过验证的上游版本，
+随 APK 一起更新。启动时按归档摘要和安装完整性判断是否需要更新；即使 Bridge 能力清单没有变化，
+只要归档变化也会更新。归档相同时跳过解压，并清理之前积累的托管旧版本。
+
+安装时先在临时目录解压、校验，成功后原子更新 `current` 再清理旧环境。安装失败保留原环境并报告错误，
+下次启动重试。`versions/<id>` 是原子替换的内部目录，设置页仅显示当前运行时。`home/` 独立挂载，
+清理运行时不涉及其中的配置、会话或工作目录。
 
 ## 宿主机目录
 
 ```text
 files/hermes/
-├── runtime/versions/<id>/   immutable Ubuntu rootfs + manifest（Node + Hermes + bridge.cjs）
-├── runtime/current          当前激活 runtime id，原子替换
-├── runtime/rootfs/          旧版本安装的兼容回退目录
+├── runtime/versions/<id>/   当前 Ubuntu rootfs + manifest（Node + Hermes + bridge.cjs）
+├── runtime/current          已完成安装的 runtime id，原子替换
 ├── home/                    -> guest /root
 │   ├── .hermes/             HERMES_HOME
 │   └── workspace/
@@ -209,15 +218,6 @@ SHA-256，摘要不匹配时 staging 目录会被删除且不会切换 current �
 时会保留旧目录，提交或激活失败可回滚到旧版本。最终仍需要在 Android
 ARM64 真机上验证 PRoot 执行、Gateway 启动和后台保活。
 
-运行时切换：
-
-```text
-Flutter: HermesRuntimeClient.runtimes()
-        → selectRuntime(version)
-Kotlin:  停止中的进程才能切换，校验完整版本目录后原子更新 current
-Node:    下一次启动由 HermesCommandBuilder 使用 selectedRootfs
-```
-
 ## P0-3 真机验证（2026-12-16）
 
 设备：OPPO PKB110，Android 16，arm64-v8a。
@@ -372,6 +372,10 @@ hermes webapp --host 0.0.0.0 --port 9120 --no-open
 提交用户名和密码。使用返回的会话 Cookie 调用 `POST /api/auth/ws-ticket`，再以
 `hermes-gateway-v1` 和 `hermes-gateway-ticket.<ticket>` 子协议连接 `/api/ws`。
 每次重连重新申请票据。反向代理须转发这些路径并支持 WebSocket 升级。
+
+远程模式的测试连接和 Bridge 拨号均发送 Webapp 的 HTTP(S) 同源 `Origin`。本机原生拨号不带该头。
+`bridge/runtime.json` 中的 `gateway-remote-cookie-ticket` 表示 Bridge 支持远程换票。排查 `1006` 时可用
+`adb logcat -s HermesRuntime:I` 查看握手失败的 HTTP 状态码或网络错误类型。
 
 在 `app/` 下可单独验证真实远端（不保存凭据，不发聊天消息）。通过环境变量提供
 `HERMES_TEST_REMOTE_URL`、`HERMES_TEST_REMOTE_USERNAME` 和 `HERMES_TEST_REMOTE_PASSWORD` 后运行：

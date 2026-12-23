@@ -64,7 +64,8 @@ class HermesCommandBuilder(
             "TMPDIR=/tmp",
             "LANG=C.UTF-8",
             "TERM=xterm-256color",
-            "NODE_OPTIONS=--dns-result-order=ipv4first",
+            // 双栈域名在 IPv6 不可达时，默认 250ms 可能在 IPv4 握手完成前就放弃该地址。
+            "NODE_OPTIONS=--dns-result-order=ipv4first --network-family-autoselection-attempt-timeout=2000",
             "HERMES_BIN=${HermesRuntimePaths.GUEST_HERMES}",
             "PYTHONPATH=/opt/hermes-go/pylib:/opt/hermes-go/hermes-agent:$phoneArchive",
             "/opt/hermes-go/python/bin/python3.14",

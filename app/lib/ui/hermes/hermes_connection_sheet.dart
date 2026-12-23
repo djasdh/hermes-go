@@ -206,7 +206,7 @@ class _HermesConnectionPanelState extends State<HermesConnectionPanel> {
                 icon: const Icon(Icons.network_check),
                 label: Text(_saving && _testing ? '正在测试…' : '测试连接'),
               ),
-              if (_verifiedCookie != null) Text('登录成功，网关连接正常', style: TextStyle(color: scheme.primary)),
+              if (_verifiedCookie != null) Text('登录成功，网关握手正常。保存并连接后可在「运行时」查看手机工具注册状态。', style: TextStyle(color: scheme.primary)),
             ],
             if (_error != null) ...[
               const SizedBox(height: 12),

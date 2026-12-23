@@ -39,6 +39,21 @@ class HermesRuntimeStatusTest {
     }
 
     @Test
+    fun phoneCatalogIsScopedToTheConnectedEpoch() {
+        fun notice(epoch: String, type: String) = HermesBridgeFrame.Event(
+            "desktop.notice", mapOf("type" to type, "epoch" to epoch, "reason" to "plugin_unavailable"),
+        )
+        val connected = HermesRuntimeStatus(phase = HermesRuntimePhase.RUNNING, connection = "connected", epoch = "a")
+        val missing = connected.reduce(notice("a", "phone.catalog.unavailable"))
+        assertEquals("plugin_unavailable", missing.toMap()["phoneCatalog"])
+        assertEquals("connected", missing.connection)
+        val next = missing.reduce(HermesBridgeFrame.Event("connection.state", mapOf("state" to "connected", "epoch" to "b")))
+        assertEquals(null, next.toMap()["phoneCatalog"])
+        assertEquals(next, next.reduce(notice("a", "phone.catalog.unavailable")))
+        assertEquals("registered", next.reduce(notice("b", "phone.catalog.registered")).phoneCatalog)
+    }
+
+    @Test
     fun unrelatedEventsAreIgnored() {
         val initial = HermesRuntimeStatus(phase = HermesRuntimePhase.RUNNING, connection = "connected")
         val next = initial.reduce(HermesBridgeFrame.Event("desktop.changed", mapOf("session_id" to "s")))

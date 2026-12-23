@@ -88,6 +88,7 @@ Future<String> loginHermesRemote(HermesConnectionConfig config, String password)
     final socket = await WebSocket.connect(
       ws.toString(),
       customClient: _UpgradeClient(client),
+      headers: {'Origin': base.origin},
       protocols: [protocol, 'hermes-gateway-ticket.$ticket'],
     );
     try {

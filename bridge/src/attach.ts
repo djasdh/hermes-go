@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 
 import type { GatewayConnection } from './official.ts'
 import { BridgeError, isRecord } from './protocol.ts'
+import { remoteWebSocketProtocols } from './websocket.ts'
 import {
   gatewayTicketProtocols,
   RemoteAuthError,
@@ -98,7 +99,7 @@ export class DirectAttachProvider implements GatewayAttachProvider {
       let protocols: string[]
       try {
         const ticket = await this.auth.mintWsTicket(directAttachTimeoutMs(context))
-        protocols = gatewayTicketProtocols(ticket)
+        protocols = remoteWebSocketProtocols(gatewayTicketProtocols(ticket), this.auth.origin)
       } catch (error) {
         throw bridgeErrorFromRemoteAuth(error)
       }

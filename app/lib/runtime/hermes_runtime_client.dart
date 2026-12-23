@@ -43,6 +43,7 @@ class HermesRuntimeStatus {
     this.runtimeVersion,
     this.runtimeHostVersion,
     this.runtimeCapabilities = const [],
+    this.phoneCatalog,
   });
 
   final HermesRuntimePhase phase;
@@ -64,6 +65,7 @@ class HermesRuntimeStatus {
   final String? runtimeVersion;
   final String? runtimeHostVersion;
   final List<String> runtimeCapabilities;
+  final String? phoneCatalog;
 
   bool get installed => phase != HermesRuntimePhase.notInstalled && phase != HermesRuntimePhase.installing;
 
@@ -91,6 +93,7 @@ class HermesRuntimeStatus {
       installProgress: number(map['installProgress']),
       runtimeVersion: text(map['runtimeVersion']),
       runtimeHostVersion: text(map['runtimeHostVersion']),
+      phoneCatalog: text(map['phoneCatalog']),
       runtimeCapabilities: map['runtimeCapabilities'] is List
           ? [
               for (final item in map['runtimeCapabilities'] as List)
@@ -159,29 +162,6 @@ class HermesRuntimeClient {
   Future<Map<Object?, Object?>> runtime() async {
     try {
       final value = await _methods.invokeMethod<Object?>('getRuntime');
-      return value is Map ? value.cast<Object?, Object?>() : const {};
-    } on PlatformException catch (error) {
-      throw HermesRuntimeException(error.code, error.message, error.details);
-    }
-  }
-
-  Future<List<Map<Object?, Object?>>> runtimes() async {
-    try {
-      final value = await _methods.invokeMethod<Object?>('listRuntimes');
-      return value is List
-          ? [
-              for (final item in value)
-                if (item is Map) item.cast<Object?, Object?>(),
-            ]
-          : const [];
-    } on PlatformException catch (error) {
-      throw HermesRuntimeException(error.code, error.message, error.details);
-    }
-  }
-
-  Future<Map<Object?, Object?>> selectRuntime(String version) async {
-    try {
-      final value = await _methods.invokeMethod<Object?>('selectRuntime', {'version': version});
       return value is Map ? value.cast<Object?, Object?>() : const {};
     } on PlatformException catch (error) {
       throw HermesRuntimeException(error.code, error.message, error.details);

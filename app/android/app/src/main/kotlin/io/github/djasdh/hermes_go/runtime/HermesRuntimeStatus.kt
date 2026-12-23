@@ -31,6 +31,7 @@ data class HermesRuntimeStatus(
     val runtimeVersion: String? = null,
     val runtimeHostVersion: String? = null,
     val runtimeCapabilities: List<String> = emptyList(),
+    val phoneCatalog: String? = null,
 ) {
     fun toMap(): Map<String, Any?> = mapOf(
         "phase" to phase.wire,
@@ -46,18 +47,31 @@ data class HermesRuntimeStatus(
         "runtimeVersion" to runtimeVersion,
         "runtimeHostVersion" to runtimeHostVersion,
         "runtimeCapabilities" to runtimeCapabilities,
+        "phoneCatalog" to phoneCatalog.takeIf { connection == "connected" },
     )
 
     /** Fold one bridge event into this status. Pure so it can be unit-tested. */
     fun reduce(event: HermesBridgeFrame.Event): HermesRuntimeStatus {
-        if (event.name !in setOf("bridge.ready", "connection.state")) return this
+        if (event.name !in setOf("bridge.ready", "connection.state", "desktop.notice")) return this
         val data: Map<*, *>? = when (val value = event.data) {
             is JSONObject -> HermesJson.toPlain(value) as? Map<*, *>
             is Map<*, *> -> value
             else -> null
         }
         return when (event.name) {
+            "desktop.notice" -> {
+                if (connection != "connected" || epoch == null || data == null || data["epoch"] != epoch) return this
+                when (data["type"]) {
+                    "phone.catalog.registered" -> copy(phoneCatalog = "registered")
+                    "phone.catalog.unavailable" -> copy(phoneCatalog = when (val reason = data["reason"] as? String) {
+                        "plugin_unavailable", "permission_denied", "catalog_load_failed" -> reason
+                        else -> "registration_failed"
+                    })
+                    else -> this
+                }
+            }
             "bridge.ready" -> copy(
+                phoneCatalog = null,
                 phase = if (phase == HermesRuntimePhase.RUNNING) phase else HermesRuntimePhase.STARTING,
                 bridgeReady = true,
                 error = null,
@@ -69,6 +83,7 @@ data class HermesRuntimeStatus(
                 copy(
                     phase = if (state == "connected") HermesRuntimePhase.RUNNING else phase,
                     connection = state ?: connection,
+                    phoneCatalog = phoneCatalog.takeIf { state == null || state == "connected" && data["epoch"] == epoch },
                     epoch = when (state) {
                         "connected" -> data["epoch"] as? String
                         null -> epoch

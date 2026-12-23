@@ -20,6 +20,14 @@
 
 工具目录按 Hermes profile 共享，以最后一次成功同步为准，断线不删除目录；执行仍需当前会话有可用客户端。不同版本手机如需独立目录，请使用不同 profile。已有会话可能缓存模型工具定义，变更后用新会话验证。
 
+### 网关已连接，但找不到 `phone_*` 或 `hermes_phone`
+
+「测试连接」只验证登录和 WebSocket 握手。保存并连接后，在「设置 → 运行时」查看「远端手机工具」：
+
+- 远端没有提供接口时，先在「插件列表」检查当前档案能否看到已启用、无加载错误的 `hermes-phone`。`hermes-mobile-app-connector` 的 `mobile_device` 工具集不提供本项目的 `plugin.hermes-phone.catalog`。安装远端包后重启 Gateway，再让手机重新连接。
+- 清单注册成功只表示远端确认了工具数量。检查 `phone` 和 `code_execution` 工具集均已启用，新建会话后让 `execute_code` 执行 `from hermes_phone import phone; print(phone.tools())`。仅在脚本沙箱内测试，服务器普通 Python 解释器里没有这个动态模块。
+- 离线黑盒使用临时档案，默认主动安装插件。它验证安装后的调用链，不能代替目标服务器的部署检查。
+
 ## 覆盖范围
 
 | 用例 | 检查内容 | 本机行为依据 |
@@ -86,7 +94,7 @@
 
 自动化脚本驱动的是测试进程里的 Node Bridge。Android 的 `HermesPhoneEndpoint` 使用应用同 UID 的抽象 Unix socket，普通主机进程读不到设备私有的 `bridge.json`。如果远端适配把手机工具放在客户端连接上，请把测试 Bridge 放到能访问该端点的环境（例如设备 PRoot 内，或用 `HERMES_PHONE_BRIDGE_CONFIG` 指向可访问的真实桥接配置）；如果适配只在 Hermes Go App 连接远端时生效，则按以下手动步骤验证真机回执，并用后面的离线方式验证自动化链路：
 
-1. 安装并启动 Hermes Go，在设置 → 连接选择“服务器”，填远端地址和令牌；确认状态显示远端已连接。
+1. 安装并启动 Hermes Go，在设置 → 连接选择“服务器”，填写远端地址、用户名和密码，保存并切换；确认网关已连接且手机工具清单已注册。
 2. 打开“手机操控”主开关（`phone_apps` 不需要无障碍授权），在对话中发送：“只用 phone_apps 查找系统设置，不要打开任何应用。”确认工具卡片/回复返回真实系统包名（例如 `com.android.settings` 或厂商设置包名），而不是模型编造文字。
 3. 关闭“手机操控”主开关后重试同一请求，确认收到明确拒绝（不是成功回执）；再打开开关恢复正常。
 4. 在设置 → 运行时（或通过 `tools.configure`/`tools.list`）禁用 `phone` 工具集，确认手机工具从工具目录消失且模型不再调用；再启用确认恢复 `plugin.yaml` 声明的全部 `phone_*` 定义。

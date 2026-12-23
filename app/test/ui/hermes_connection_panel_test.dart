@@ -92,7 +92,7 @@ void main() {
     expect(tester.widget<TextField>(fields.at(2)).obscureText, isTrue);
     await tester.enterText(fields.at(2), 'first');
     await tap('测试连接');
-    expect(find.text('登录成功，网关连接正常'), findsOneWidget);
+    expect(find.textContaining('登录成功，网关握手正常'), findsOneWidget);
     expect(runtime.saved, isNull);
     expect(controller.connectionConfig.isRemote, isFalse);
     await tester.enterText(fields.at(2), 'bad');

@@ -50,15 +50,25 @@ export class DesktopRuntime {
   private phoneReady = Promise.resolve()
 
   private async registerPhone(client: GatewayClient, epoch: string) {
+    let reason = 'catalog_load_failed'
     try {
       const { tools, sdk } = await new RemotePhone().catalog()
       if (epoch !== this.epoch) return
+      if (!Array.isArray(tools) || !tools.length) throw new Error('手机工具清单为空')
       const catalog = sdk === undefined ? { tools } : { tools, sdk }
+      reason = 'registration_failed'
       const reply = await client.request<Fields>('plugin.hermes-phone.catalog', catalog, 5000)
-      if (!Array.isArray(tools) || reply.count !== tools.length) throw new Error('手机清单未完整注册')
-    } catch {
-      // 未安装插件的服务器仍应支持普通聊天。
-      if (epoch === this.epoch) this.emit('desktop.notice', { epoch, type: 'phone.catalog.unavailable' })
+      if (epoch !== this.epoch) return
+      if (reply?.count !== tools.length) throw new Error('手机清单未完整注册')
+      this.emit('desktop.notice', { epoch, type: 'phone.catalog.registered', count: tools.length })
+    } catch (error) {
+      if (epoch !== this.epoch) return
+      // 不回显远端错误正文或工具参数；插件不可用时仍允许普通聊天。
+      if (reason === 'registration_failed' && isRecord(error)) {
+        if (error.code === -32601) reason = 'plugin_unavailable'
+        else if (isRecord(error.data) && error.data.reason === 'permission_denied') reason = 'permission_denied'
+      }
+      this.emit('desktop.notice', { epoch, type: 'phone.catalog.unavailable', reason })
     }
   }
 
