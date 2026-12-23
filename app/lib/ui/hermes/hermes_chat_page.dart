@@ -891,72 +891,60 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
           children: [
             const AppBackdrop(child: SizedBox.expand()),
             SafeArea(
-              child: Column(
-                children: [
-                  // 顶栏和安装进度只跟随自身状态重建，不再拖着消息列表一起刷新。
-                  ListenableBuilder(
-                    listenable: Listenable.merge([_controller, _activity]),
-                    builder: (context, _) => Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _topBar(context),
-                        if (_controller.status.phase == HermesRuntimePhase.installing)
-                          _installProgress(context, _controller.status),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    child: LayoutBuilder(
-                      builder: (context, constraints) => Column(
-                        children: [
-                          Expanded(
-                            child: ListenableBuilder(
-                              listenable: Listenable.merge([_chatRevision, _activity]),
-                              builder: (context, _) => _buildChatBody(context, uiSettings),
-                            ),
-                          ),
-                          ConstrainedBox(
-                            constraints: BoxConstraints(maxHeight: constraints.maxHeight),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                ListenableBuilder(
-                                  listenable: _controller,
-                                  builder: (context, _) => _buildErrorBanner(context),
-                                ),
-                                Flexible(
-                                  child: ListenableBuilder(
-                                    listenable: _controller,
-                                    builder: (context, _) => _buildPendingPrompts(context),
-                                  ),
-                                ),
-                                ListenableBuilder(
-                                  listenable: _controller,
-                                  builder: (context, _) => _buildQueueAndImages(context),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
+              child: LayoutBuilder(
+                builder: (context, pageConstraints) {
+                  final textScale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 3.0).toDouble();
+                  final compact = pageConstraints.maxHeight < 380.0 * textScale;
+                  return Column(
+                    children: [
+                      // 顶栏和安装进度只跟随自身状态重建，不再拖着消息列表一起刷新。
+                      ListenableBuilder(
+                        listenable: Listenable.merge([_controller, _activity]),
+                        builder: (context, _) => Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _topBar(context, compact: compact),
+                            if (_controller.status.phase == HermesRuntimePhase.installing)
+                              _installProgress(context, _controller.status),
+                          ],
+                        ),
                       ),
-                    ),
-                  ),
-                  ListenableBuilder(
-                    listenable: Listenable.merge([_controller, _composer, _composerFocus]),
-                    builder: (context, _) {
-                      final expanded = _composerFocus.hasFocus || _composer.text.trim().isNotEmpty;
-                      final slashTyped = _composer.text.trimLeft().startsWith('/');
-                      final busy = _controller.turnRunning || _controller.starting;
-                      return Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (slashTyped) _slashHint(context),
-                          _composerArea(context, expanded: expanded, busy: busy),
-                        ],
-                      );
-                    },
-                  ),
-                ],
+                      Expanded(
+                        child: LayoutBuilder(
+                          builder: (context, constraints) => Column(
+                            children: [
+                              Expanded(
+                                child: ListenableBuilder(
+                                  listenable: Listenable.merge([_chatRevision, _activity]),
+                                  builder: (context, _) => _buildChatBody(context, uiSettings),
+                                ),
+                              ),
+                              ListenableBuilder(
+                                listenable: _controller,
+                                builder: (context, _) => _buildBottomArea(context, constraints),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      ListenableBuilder(
+                        listenable: Listenable.merge([_controller, _composer, _composerFocus]),
+                        builder: (context, _) {
+                          final expanded = _composerFocus.hasFocus || _composer.text.trim().isNotEmpty;
+                          final slashTyped = _composer.text.trimLeft().startsWith('/');
+                          final busy = _controller.turnRunning || _controller.starting;
+                          return Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (slashTyped) _slashHint(context),
+                              _composerArea(context, expanded: expanded, busy: busy, compact: compact),
+                            ],
+                          );
+                        },
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
             _flight.layer(),
@@ -1075,6 +1063,46 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
             '${e.message.toolPreview?.hashCode ?? 0}:${e.message.label?.hashCode ?? 0}:'
             '${e.overrideKey ?? ''}:${e.defaultExpanded ? 1 : 0}:${e.hideReasoning ? 1 : 0}',
     };
+  }
+
+  Widget _buildBottomArea(BuildContext context, BoxConstraints constraints) {
+    final hasError = _controller.error != null;
+    final hasPrompts = _controller.pendingPrompts.isNotEmpty;
+    final hasExtras = _controller.queuedPrompts.isNotEmpty || _controller.pendingImages.isNotEmpty;
+    if (!hasError && !hasPrompts && !hasExtras) return const SizedBox.shrink();
+    final maxHeight = constraints.maxHeight;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (hasError)
+            Flexible(
+              flex: 1,
+              child: _bottomScroll(context, _buildErrorBanner(context)),
+            ),
+          if (hasPrompts)
+            Flexible(
+              flex: 9,
+              child: _buildPendingPrompts(context),
+            ),
+          if (hasExtras)
+            Flexible(
+              flex: 6,
+              child: _bottomScroll(context, _buildQueueAndImages(context)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _bottomScroll(BuildContext context, Widget child) {
+    return SizedBox(
+      width: double.infinity,
+      child: SingleChildScrollView(
+        child: child,
+      ),
+    );
   }
 
   Widget _buildErrorBanner(BuildContext context) {
@@ -1232,14 +1260,14 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
     );
   }
 
-  Widget _topBar(BuildContext context) {
+  Widget _topBar(BuildContext context, {bool compact = false}) {
     final scheme = Theme.of(context).colorScheme;
     final miniPet = _activity.value;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final compact = constraints.maxWidth < 430;
+        final narrow = constraints.maxWidth < 430;
         return Padding(
-          padding: EdgeInsets.fromLTRB(compact ? 10 : 14, 8, compact ? 10 : 14, 6),
+          padding: EdgeInsets.fromLTRB(narrow ? 10 : 14, compact ? 0 : 8, narrow ? 10 : 14, compact ? 0 : 6),
           child: Row(
             children: [
               _CircleButton(
@@ -1247,7 +1275,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
                 tooltip: '历史会话',
                 onTap: () => unawaited(showHermesHistorySheet(context, _controller)),
               ),
-              SizedBox(width: compact ? 8 : 12),
+              SizedBox(width: narrow ? 8 : 12),
               if (_inHeader) ...[
                 _flight.slot(
                   header: true,
@@ -1258,17 +1286,18 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
                     celebrate: miniPet.celebrate,
                   ),
                 ),
-                SizedBox(width: compact ? 8 : 10),
+                SizedBox(width: narrow ? 8 : 10),
               ],
               Expanded(
                 child: Text(
                   'Hermes',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: AppType.wordmark(size: 23, color: scheme.onSurface).copyWith(height: 1.15, letterSpacing: 0.2),
+                  style: AppType.wordmark(size: 23, color: scheme.onSurface)
+                      .copyWith(height: compact ? 1.0 : 1.15, letterSpacing: 0.2),
                 ),
               ),
-              if (!compact) ...[
+              if (!narrow) ...[
                 _CompactEmptyStateActions(
                   controller: _controller,
                   onRuntime: _handleEmptyRuntimeAction,
@@ -1277,7 +1306,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
                 const SizedBox(width: 6),
               ],
               _LiveButton(onTap: _openLive),
-              SizedBox(width: compact ? 6 : 8),
+              SizedBox(width: narrow ? 6 : 8),
               _CircleButton(icon: Icons.more_horiz_rounded, tooltip: '更多', onTap: () => unawaited(_showMoreSheet())),
             ],
           ),
@@ -1357,7 +1386,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
     );
   }
 
-  Widget _composerArea(BuildContext context, {required bool expanded, required bool busy}) {
+  Widget _composerArea(BuildContext context, {required bool expanded, required bool busy, bool compact = false}) {
     final scheme = Theme.of(context).colorScheme;
     final running = _controller.turnRunning;
     final hasContent = _composer.text.trim().isNotEmpty || _controller.pendingImages.isNotEmpty;
@@ -1381,7 +1410,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
       textInputAction: expanded ? TextInputAction.newline : TextInputAction.send,
       onSubmitted: expanded ? null : (_) => unawaited(_send()),
       cursorColor: scheme.primary,
-      style: TextStyle(fontSize: 16.5, color: scheme.onSurface, height: 1.3),
+      style: TextStyle(fontSize: 16.5, color: scheme.onSurface, height: compact ? 0.95 : 1.3),
       decoration: InputDecoration(
         hintText: hint,
         hintMaxLines: 1,
@@ -1404,7 +1433,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
 
     if (!expanded) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+        padding: EdgeInsets.fromLTRB(14, 0, 14, compact ? 2 : 10),
         child: _composerShell(
           context,
           radius: 28,
@@ -1431,18 +1460,18 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
     }
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+      padding: EdgeInsets.fromLTRB(14, 0, 14, compact ? 0 : 10),
       child: _composerShell(
         context,
         radius: 26,
         focused: _composerFocus.hasFocus,
-        padding: const EdgeInsets.fromLTRB(18, 12, 10, 8),
+        padding: compact ? const EdgeInsets.fromLTRB(16, 0, 8, 0) : const EdgeInsets.fromLTRB(18, 12, 10, 8),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             field,
-            const SizedBox(height: 2),
+            SizedBox(height: compact ? 0 : 2),
             Row(
               children: [
                 plus,
@@ -1455,7 +1484,7 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
                       unawaited(showHermesModelSheet(context, _controller));
                     },
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 9),
+                      padding: EdgeInsets.symmetric(horizontal: 6, vertical: compact ? 3 : 9),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
