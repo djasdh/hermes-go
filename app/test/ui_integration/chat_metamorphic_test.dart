@@ -480,17 +480,17 @@ void main() {
     expect(minima[2.0]!, greaterThan(minima[1.6]!));
     expect(minima[1.0]!, lessThan(308));
     expect(minima[1.3]!, lessThan(308));
-    // 实测发现：1.6x 与 2x 字体下 5 行草稿分别需要超过 308dp 可用高度，
-    // 320x568 加 260dp 键盘时输入条会被推入键盘遮挡区域。
+    // 紧凑布局会在窄高可用空间内压缩输入条间距与行高，
+    // 320x568 加 260dp 键盘仅剩 308dp 时各字体档位仍能保留全部入口。
     expect(
       minima[1.6]!,
-      greaterThan(308),
-      reason: '细化的 1.6x 字体临界高度应记录当前 308dp 可用高度不足的发现',
+      lessThan(308),
+      reason: '320x568 加 260dp 键盘仅剩 308dp 时 1.6x 字体 5 行草稿应可操作',
     );
     expect(
       minima[2.0]!,
-      greaterThan(308),
-      reason: '细化的 2x 字体临界高度应记录当前 308dp 可用高度不足的发现',
+      lessThan(308),
+      reason: '320x568 加 260dp 键盘仅剩 308dp 时 2x 字体 5 行草稿应可操作',
     );
   });
 }
