@@ -1423,8 +1423,8 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
                           Expanded(
                             child: Text(
                               _controller.currentModelLabel,
-                              maxLines: 2,
-                              softWrap: true,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w500,
@@ -1437,7 +1437,6 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
                     ),
                   ),
                 ),
-                const Spacer(),
                 IconButton(
                   tooltip: '语音输入',
                   onPressed: _toggleVoiceInput,
