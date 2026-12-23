@@ -16,7 +16,9 @@ Future<void> showHermesModelSheet(BuildContext context, HermesChatController con
     builder: (sheetContext) {
       final insets = MediaQuery.viewInsetsOf(sheetContext).bottom;
       final size = MediaQuery.sizeOf(sheetContext);
-      final height = (size.height - insets - 48).clamp(320.0, size.height * 0.88).toDouble();
+      final maxHeight = size.height * 0.88;
+      final minHeight = maxHeight < 320.0 ? maxHeight : 320.0;
+      final height = (size.height - insets - 48).clamp(minHeight, maxHeight).toDouble();
       return Padding(
         padding: EdgeInsets.only(bottom: insets),
         child: SizedBox(

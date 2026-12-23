@@ -742,4 +742,31 @@ void main() {
       await _expectChatRestoredAndSend(tester, scenario, chat, step: '手机操控往返后');
     });
   }
+
+  testWidgets('高度 320dp 横屏真实打开历史、模型与命令面板不触发高度异常', (tester) async {
+    final scenario = _Scenario('高度 320dp 横屏 568×320', Size(568, 320));
+    final chat = await _mountScenario(tester, scenario, draft: _draft);
+    chat.runtime.onRequest = _historyRequest;
+    for (final entry in const <({String tile, String heading})>[
+      (tile: '历史会话', heading: '历史会话'),
+      (tile: '模型', heading: '模型与 API Key'),
+      (tile: '命令面板', heading: '命令面板'),
+    ]) {
+      await _openMore(tester, scenario);
+      await _tapMoreTile(tester, scenario, entry.tile, expectInitiallyOffscreen: false);
+      expect(
+        _inSheet(find.text(entry.heading)),
+        findsOneWidget,
+        reason: _reason(scenario, '高度 320dp 打开「${entry.tile}」', '应真实打开「${entry.heading}」面板', tester),
+      );
+      await tester.binding.handlePopRoute();
+      await _settleChecked(tester, scenario, '关闭「${entry.tile}」面板返回聊天页');
+      expect(
+        find.byType(BottomSheet),
+        findsNothing,
+        reason: _reason(scenario, '关闭「${entry.tile}」面板', '返回聊天页后不应残留底部弹层', tester),
+      );
+    }
+    await _expectChatRestoredAndSend(tester, scenario, chat, step: '高度 320dp 三面板往返后');
+  });
 }
