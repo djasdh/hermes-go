@@ -2,17 +2,17 @@ import 'package:flutter/material.dart';
 
 import '../../runtime/hermes_chat_controller.dart';
 import '../../runtime/hermes_connection_config.dart';
+import '../../runtime/hermes_remote_login.dart';
 import '../../runtime/hermes_runtime_client.dart';
 
-/// Lets the user switch the Bridge between the on-device PRoot Hermes and a
-/// remote Hermes server (`hermes webapp --host … --no-open` + session token).
+/// 在本机和远端 Hermes Webapp 之间切换。
 Future<void> showHermesConnectionSheet(BuildContext context, HermesChatController controller) {
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     showDragHandle: true,
-    builder: (_) => Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+    builder: (sheetContext) => Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheetContext).bottom),
       child: HermesConnectionPanel(controller: controller),
     ),
   );
@@ -20,9 +20,10 @@ Future<void> showHermesConnectionSheet(BuildContext context, HermesChatControlle
 
 /// Reusable connection form embedded in the settings sheet.
 class HermesConnectionPanel extends StatefulWidget {
-  const HermesConnectionPanel({super.key, required this.controller});
+  const HermesConnectionPanel({super.key, required this.controller, this.login = loginHermesRemote});
 
   final HermesChatController controller;
+  final Future<String> Function(HermesConnectionConfig, String) login;
 
   @override
   State<HermesConnectionPanel> createState() => _HermesConnectionPanelState();
@@ -31,9 +32,12 @@ class HermesConnectionPanel extends StatefulWidget {
 class _HermesConnectionPanelState extends State<HermesConnectionPanel> {
   late HermesConnectionMode _mode;
   late final TextEditingController _url;
-  late final TextEditingController _token;
+  late final TextEditingController _username;
+  final _password = TextEditingController();
   late final TextEditingController _cwd;
-  bool _obscureToken = true;
+  bool _obscurePassword = true;
+  bool _testing = false;
+  String? _verifiedCookie;
   bool _saving = false;
   String? _error;
 
@@ -43,30 +47,55 @@ class _HermesConnectionPanelState extends State<HermesConnectionPanel> {
     final config = widget.controller.connectionConfig;
     _mode = config.mode;
     _url = TextEditingController(text: config.url);
-    _token = TextEditingController(text: config.token);
+    _username = TextEditingController(text: config.username);
     _cwd = TextEditingController(text: config.cwd);
   }
 
   @override
   void dispose() {
     _url.dispose();
-    _token.dispose();
+    _username.dispose();
+    _password.dispose();
     _cwd.dispose();
     super.dispose();
   }
 
-  Future<void> _save() async {
-    final next = HermesConnectionConfig(mode: _mode, url: _url.text, token: _token.text, cwd: _cwd.text);
-    if (_mode == HermesConnectionMode.remote && next.connectUrl.isEmpty) {
-      setState(() => _error = '请填写有效的服务器地址，例如 http://192.168.1.10:9120');
-      return;
+  void _resetResult(String _) {
+    if (_verifiedCookie != null || _error != null) {
+      setState(() {
+        _verifiedCookie = null;
+        _error = null;
+      });
     }
+  }
+
+  Future<void> _save({bool testOnly = false}) async {
+    FocusScope.of(context).unfocus();
+    final remote = _mode == HermesConnectionMode.remote;
+    final next = HermesConnectionConfig(
+      mode: _mode,
+      url: remote ? _url.text.trim() : '',
+      username: remote ? _username.text.trim() : '',
+      cwd: _cwd.text,
+    );
+    final cached = testOnly ? null : _verifiedCookie;
     setState(() {
       _saving = true;
+      _testing = testOnly;
+      _verifiedCookie = null;
       _error = null;
     });
     try {
-      await widget.controller.configure(next);
+      final cookie = remote ? cached ?? await widget.login(next, _password.text) : null;
+      if (!mounted) return;
+      if (testOnly) {
+        setState(() {
+          _saving = false;
+          _verifiedCookie = cookie;
+        });
+        return;
+      }
+      await widget.controller.configure(next, cookie: cookie);
       if (mounted) Navigator.of(context).pop();
     } on HermesRuntimeException catch (failure) {
       if (!mounted) return;
@@ -74,11 +103,11 @@ class _HermesConnectionPanelState extends State<HermesConnectionPanel> {
         _saving = false;
         _error = failure.message ?? failure.code;
       });
-    } catch (failure) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _error = failure.toString();
+        _error = '保存连接配置失败';
       });
     }
   }
@@ -88,7 +117,7 @@ class _HermesConnectionPanelState extends State<HermesConnectionPanel> {
     final scheme = Theme.of(context).colorScheme;
     final remote = _mode == HermesConnectionMode.remote;
     return Padding(
-      padding: EdgeInsets.fromLTRB(20, 0, 20, MediaQuery.of(context).viewInsets.bottom + 20),
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -111,12 +140,19 @@ class _HermesConnectionPanelState extends State<HermesConnectionPanel> {
                 ButtonSegment(value: HermesConnectionMode.remote, icon: Icon(Icons.dns_outlined), label: Text('服务器')),
               ],
               selected: {_mode},
-              onSelectionChanged: _saving ? null : (selection) => setState(() => _mode = selection.first),
+              onSelectionChanged: _saving
+                  ? null
+                  : (selection) => setState(() {
+                      _mode = selection.first;
+                      _error = null;
+                      _verifiedCookie = null;
+                    }),
             ),
             if (remote) ...[
               const SizedBox(height: 16),
               TextField(
                 controller: _url,
+                onChanged: _resetResult,
                 enabled: !_saving,
                 keyboardType: TextInputType.url,
                 autocorrect: false,
@@ -128,19 +164,28 @@ class _HermesConnectionPanelState extends State<HermesConnectionPanel> {
               ),
               const SizedBox(height: 12),
               TextField(
-                controller: _token,
+                controller: _username,
+                onChanged: _resetResult,
                 enabled: !_saving,
-                obscureText: _obscureToken,
+                autocorrect: false,
+                decoration: const InputDecoration(labelText: '用户名', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _password,
+                onChanged: _resetResult,
+                enabled: !_saving,
+                obscureText: _obscurePassword,
                 autocorrect: false,
                 enableSuggestions: false,
                 decoration: InputDecoration(
-                  labelText: '会话令牌（Session Token）',
-                  hintText: '服务器 ~/.hermes/.env 里的 HERMES_DASHBOARD_SESSION_TOKEN',
+                  labelText: '密码',
+                  hintText: '请输入服务器登录密码',
                   border: const OutlineInputBorder(),
                   suffixIcon: IconButton(
-                    tooltip: _obscureToken ? '显示' : '隐藏',
-                    onPressed: () => setState(() => _obscureToken = !_obscureToken),
-                    icon: Icon(_obscureToken ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                    tooltip: _obscurePassword ? '显示密码' : '隐藏密码',
+                    onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                    icon: Icon(_obscurePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined),
                   ),
                 ),
               ),
@@ -155,6 +200,13 @@ class _HermesConnectionPanelState extends State<HermesConnectionPanel> {
                   border: OutlineInputBorder(),
                 ),
               ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: _saving ? null : () => _save(testOnly: true),
+                icon: const Icon(Icons.network_check),
+                label: Text(_saving && _testing ? '正在测试…' : '测试连接'),
+              ),
+              if (_verifiedCookie != null) Text('登录成功，网关连接正常', style: TextStyle(color: scheme.primary)),
             ],
             if (_error != null) ...[
               const SizedBox(height: 12),
@@ -163,7 +215,7 @@ class _HermesConnectionPanelState extends State<HermesConnectionPanel> {
             const SizedBox(height: 16),
             FilledButton.icon(
               onPressed: _saving ? null : _save,
-              icon: _saving
+              icon: _saving && !_testing
                   ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
                   : const Icon(Icons.link),
               label: const Text('保存并切换'),

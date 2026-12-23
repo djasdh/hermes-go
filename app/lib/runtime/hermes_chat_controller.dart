@@ -564,13 +564,14 @@ class HermesChatController extends ChangeNotifier {
 
   /// Switches the Bridge between local PRoot Hermes and a remote server, then
   /// resets the conversation because session ids belong to the old backend.
-  Future<void> configure(HermesConnectionConfig next) async {
-    if (next.isRemote && next.connectUrl.isEmpty) {
-      throw const HermesRuntimeException('INVALID_CONFIG', '服务器地址无效');
+  Future<void> configure(HermesConnectionConfig next, {String? cookie}) async {
+    if (next.isRemote && (next.connectUrl.isEmpty || next.username.trim().isEmpty || cookie == null || cookie.isEmpty)) {
+      throw const HermesRuntimeException('INVALID_CONFIG', '请先登录服务器');
     }
-    final unchanged = _sameConnectionTarget(connectionConfig, next);
-    await _client.saveConnectionConfig(next.toMap());
-    connectionConfig = next;
+    final unchanged = !next.isRemote && _sameConnectionTarget(connectionConfig, next);
+    final config = next.toMap();
+    await _client.saveConnectionConfig({...config, if (next.isRemote) 'cookie': cookie});
+    connectionConfig = HermesConnectionConfig.fromMap({...config, 'hasSession': next.isRemote});
     if (unchanged) {
       // Native saveConnectionConfig skips the reconnect for an identical
       // target, so no connection.state event would reload backend state.
@@ -587,7 +588,7 @@ class HermesChatController extends ChangeNotifier {
   static bool _sameConnectionTarget(HermesConnectionConfig a, HermesConnectionConfig b) {
     return a.mode == b.mode &&
         a.url.trim() == b.url.trim() &&
-        a.token.trim() == b.token.trim() &&
+        a.username.trim() == b.username.trim() &&
         a.cwd.trim() == b.cwd.trim() &&
         a.profileId.trim() == b.profileId.trim();
   }

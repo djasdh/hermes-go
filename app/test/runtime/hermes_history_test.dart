@@ -1062,7 +1062,8 @@ void main() {
       final pending = controller.resumeSession('stored-stale');
       await started.future;
       await controller.configure(
-        const HermesConnectionConfig(mode: HermesConnectionMode.remote, url: 'http://example.test:9120', token: 'tok'),
+        const HermesConnectionConfig(mode: HermesConnectionMode.remote, url: 'http://example.test:9120', username: 'user'),
+        cookie: 'hermes_session_at=test',
       );
       gate.complete();
       expect(await pending, isFalse);

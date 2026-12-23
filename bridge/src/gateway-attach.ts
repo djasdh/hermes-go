@@ -1,4 +1,4 @@
-/** Canonical attach seam used by the headless host. */
+/** Direct grant provider seam (including remote Cookie mode and legacy token mode). */
 export {
   DirectAttachProvider,
   LocalCliAttachProvider,

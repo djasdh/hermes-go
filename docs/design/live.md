@@ -6,7 +6,7 @@
 
 - Node Bridge 的 `DesktopLive` 挂载官方 `useVoiceLiveConversation` 和 `VoiceLiveSession`。上游版本来自 `bridge/runtime.json`，来源、许可证与同步步骤见 [Desktop NOTICE](../../third_party/hermes-desktop/NOTICE.md)。
 - 会话历史来自 Desktop 可见消息。Live 委托通过同一 `DesktopRuntime.request` 提交 `prompt.submit`，使用 `surface: voice-live` 和 `voice_context`。提交确认不代表任务结束。官方 `collectUnspokenTurnSpeech` 从该会话中选择尚未朗读的回复。
-- `DesktopHistory` 的 REST 传输复用本地 `native-http` 票据或远端会话令牌。`POST /api/audio/voice-live/session` 交换 SDP，原样保留尾部 CRLF。返回 `release_id` 时交由原会话向同一后端的 `/api/audio/voice-live/release` 释放。
+- `DesktopHistory` 的 REST 传输复用本地 `native-http` 票据或远端密码登录的同源 Cookie。`POST /api/audio/voice-live/session` 交换 SDP，原样保留尾部 CRLF。返回 `release_id` 时交由原会话向同一后端的 `/api/audio/voice-live/release` 释放。
 - Android 通过 `flutter_webrtc` 采集和播放音频，`LiveMediaHost` 只管理媒体句柄、通道与设备回调。原始音频不经过 Node 或 Flutter 消息通道。只有手动开始 Live 才开麦，离开前台时释放。
 
 ## 语音提供商设置

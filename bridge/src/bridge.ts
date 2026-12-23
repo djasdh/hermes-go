@@ -16,6 +16,12 @@ import {
   type GatewayAttachProvider,
 } from './attach.ts'
 import {
+  parseRemoteCookieUrl,
+  RemoteAuthError,
+  RemoteCookieSession,
+  validateCookieHeader,
+} from './remote-auth.ts'
+import {
   BridgeError,
   extractRequestId,
   isBridgeCall,
@@ -41,6 +47,9 @@ export interface ConnectParams {
   hermesBin?: string
   url?: string
   protocols?: string[]
+  /** 远端 Webapp 登录后的 Cookie 请求头值（仅 direct 模式；每次 attach 换取新票据）。 */
+  cookie?: string
+  username?: string
   profileId?: string
   instanceId?: string
   source: LaunchSource
@@ -180,6 +189,21 @@ export function normalizeConnectParams(raw: Record<string, unknown>): ConnectPar
 
   if (protocols !== undefined) params.protocols = [...(protocols as string[])]
 
+  if (mode === 'direct' && raw.cookie !== undefined) {
+    try {
+      const cookie = validateCookieHeader(raw.cookie)
+      if (!url) throw new RemoteAuthError('INVALID_PARAMS', 'direct mode requires params.url')
+      parseRemoteCookieUrl(url)
+      params.cookie = cookie
+      params.username = optionalString(raw.username, 'username')
+    } catch (error) {
+      if (error instanceof RemoteAuthError) {
+        throw new BridgeError('INVALID_PARAMS', error.message)
+      }
+      throw error
+    }
+  }
+
   const profileId = optionalString(raw.profileId, 'profileId')
   if (profileId !== undefined) params.profileId = profileId
 
@@ -230,6 +254,7 @@ export class HeadlessRuntimeHost {
   private readonly liveSettings: LiveSettingsStore
   private readonly traceGateway?: HermesBridgeOptions['traceGateway']
   private grantUrl?: string
+  private remoteAuth?: RemoteCookieSession
   private connectParams: ConnectParams | null = null
   private attachMeta: { profileId?: string; instanceId?: string } = {}
   private pendingServerRequests = new Map<string, ServerRequest>()
@@ -414,7 +439,7 @@ export class HeadlessRuntimeHost {
 
   // ------------------------------------------------------------------- client
 
-  private createAttachProvider(params: ConnectParams): GatewayAttachProvider {
+  private createAttachProvider(params: ConnectParams, remoteAuth?: RemoteCookieSession): GatewayAttachProvider {
     if (this.attachProviderFactory) return this.attachProviderFactory(params)
     if (params.mode === 'direct') {
       if (!params.url) throw new BridgeError('INVALID_PARAMS', 'direct mode requires params.url')
@@ -423,6 +448,8 @@ export class HeadlessRuntimeHost {
         protocols: params.protocols,
         profileId: params.profileId,
         instanceId: params.instanceId,
+        ...(params.cookie !== undefined ? { cookie: params.cookie } : {}),
+        ...(remoteAuth ? { auth: remoteAuth } : {}),
       })
     }
     return new LocalCliAttachProvider({ hermesBin: params.hermesBin, profile: params.profile })
@@ -445,15 +472,21 @@ export class HeadlessRuntimeHost {
 
     this.connectParams = params
     this.attachMeta = {}
+    this.grantUrl = undefined
+    this.remoteAuth = undefined
     this.intentionalDisconnect = false
     this.pendingServerRequests.clear()
     this.setState('connecting', { mode: params.mode, profile: params.profile ?? null })
 
     let provider: GatewayAttachProvider
     try {
-      provider = this.createAttachProvider(params)
+      if (params.mode === 'direct' && params.cookie !== undefined && params.url) {
+        this.remoteAuth = new RemoteCookieSession({ url: params.url, cookie: params.cookie })
+      }
+      provider = this.createAttachProvider(params, this.remoteAuth)
     } catch (error) {
       this.connectParams = null
+      this.remoteAuth = undefined
       this.setState('error', { message: error instanceof Error ? error.message : String(error) })
       throw error
     }
@@ -526,6 +559,8 @@ export class HeadlessRuntimeHost {
         }
         this.client = null
         this.connectParams = null
+        this.grantUrl = undefined
+        this.remoteAuth = undefined
         this.pendingServerRequests.clear()
         this.attachMeta = {}
         this.setState('error', {
@@ -581,7 +616,12 @@ export class HeadlessRuntimeHost {
         data => this.gatewayRespond(data), this.traceGateway, this.liveSettings)
       let epoch: string
       try {
-        epoch = this.desktop.attach(client, { ...params, ...this.attachMeta, url: this.grantUrl })
+        epoch = this.desktop.attach(client, {
+          ...params,
+          ...this.attachMeta,
+          url: this.grantUrl,
+          ...(this.remoteAuth ? { auth: this.remoteAuth } : {}),
+        })
       } catch (error) {
         const failure = new BridgeError('CONNECT_FAILED', 'Desktop 初始化失败')
         this.settleConnectWaiter(failure)
@@ -669,6 +709,7 @@ export class HeadlessRuntimeHost {
     this.client = null
     this.connectParams = null
     this.grantUrl = undefined
+    this.remoteAuth = undefined
     this.attachMeta = {}
     this.pendingServerRequests.clear()
     this.settleConnectWaiter(new BridgeError('DISCONNECTED', 'Disconnected before gateway.ready'))
@@ -776,6 +817,8 @@ export class HeadlessRuntimeHost {
     const client = this.client
     this.client = null
     this.connectParams = null
+    this.grantUrl = undefined
+    this.remoteAuth = undefined
     this.pendingServerRequests.clear()
     this.settleConnectWaiter(new BridgeError('BRIDGE_SHUTTING_DOWN', 'Bridge is shutting down'))
 

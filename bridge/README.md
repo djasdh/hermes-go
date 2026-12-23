@@ -35,7 +35,7 @@ stdin、stdout 每行一个 UTF-8 JSON 对象；诊断输出走 stderr。启动�
 | --- | --- |
 | `ping`、`status`、`logs` | 协议与进程版本、连接状态、诊断尾部（可设 `limit`）。 |
 | `runtime.describe` | 返回宿主清单及当前 Node 进程信息。查询 Gateway 能力时使用 `desktop.request` 包装的 `runtime.describe`。 |
-| `connect` | `local` 通过 `hermes gateway attach` 发现或启动本机 Gateway；`direct` 使用 `url` 和可选 `protocols`、`profileId`、`instanceId`。返回 `connected`、`canonical` 和本次连接的 `epoch`。 |
+| `connect` | `local` 通过 `hermes gateway attach` 发现或启动本机 Gateway；`direct` 使用 `url` 和可选 `protocols`、`cookie`、`profileId`、`instanceId`。带 `cookie` 时要求 `url` 为无 query 的 `ws(s)://host[/prefix]/api/ws`，每次连接/重连向同源 `POST /api/auth/ws-ticket` 换取一次性票据；无 `cookie` 保留旧令牌直连。返回 `connected`、`canonical` 和本次连接的 `epoch`。 |
 | `disconnect` | 释放客户端连接，关闭本地历史票据进程。 |
 | `desktop.request` | `{method, params?, timeoutMs?, consumer?, display?, epoch?}`。会话创建、恢复、激活结果附带 `desktopState`；`session.detach` 释放该消费者。业务字段读取 `desktopState.state`。 |
 | `desktop.subscribe` | `{session_id, profile?, consumer?}`，获取共享 viewer 并返回当前完整快照。 |
@@ -63,7 +63,7 @@ stdin、stdout 每行一个 UTF-8 JSON 对象；诊断输出走 stderr。启动�
 - `connection.state` 的 `connected` 帧携带 UUID `epoch`。重拨时旧授权和版本失效，Node 按 stored ID 自动恢复已持有的订阅。恢复失败发 `desktop.recoveryFailed`。错误帧为 `{type:"error",id,error:{code,message,data?}}`，`STALE_CONNECTION` 要求重新取得当前连接的状态。
 - 每个 `(epoch, profile, session_id)` 的 `version` 严格递增。Node 淘汰会话缓存时保留最后发布的版本，重建时发送 `baseVersion=0` 的完整帧，版本继续递增。只有新连接才重置水位。
 - 同一作用域内忽略 `version` 小于或等于当前水位的帧。更新的完整帧直接替换状态；增量帧要求本地版本等于 `baseVersion`，否则读 `desktop.state` 补齐。`patch` 按顶层键替换；若带 `messageStart`，保留原消息列表此前的条目，余下部分整体换为 `messageTail`。流式更新通常合并 30 ms，终态与交互立即发布。
-- 历史冷恢复并发读取 REST 和 WS，比较持久行号；出现 HTTP 失败时可用 WS 存储行恢复。`state.historyTail.possiblyTruncated` 表示可读取更早页。`local` 使用 `hermes gateway tickets --serve` 签发一次性 `native-http` 票据；远端令牌模式使用 `protocols: []`、`…/api/ws?token=…`，REST 仅通过 `X-Hermes-Session-Token` 请求头发送令牌。
+- 历史冷恢复并发读取 REST 和 WS，比较持久行号；出现 HTTP 失败时可用 WS 存储行恢复。`state.historyTail.possiblyTruncated` 表示可读取更早页。`local` 使用 `hermes gateway tickets --serve` 签发一次性 `native-http` 票据；远端令牌模式使用 `protocols: []`、`…/api/ws?token=…`，REST 仅通过 `X-Hermes-Session-Token` 请求头发送令牌；远端 Cookie 模式从设置响应 `Set-Cookie` 更新会话，后续 REST/Live 与重连票据请求使用同源 `Cookie` 和 `Origin`，不跟随重定向。
 - 待确认输入与运行中的消息尾部保存在 `$HOME/.hermes-go/desktop`，以服务端、Profile、会话隔离。Android 的 `$HOME` 绑定应用私有持久目录。传输中断不会触发自动重发。
 
 ## 来源

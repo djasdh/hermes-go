@@ -65,7 +65,11 @@ export class DesktopRuntime {
   attach(client: GatewayClient, grant: DesktopHistoryOptions) {
     this.direct = grant.mode === 'direct'
     const url = new URL(grant.url)
-    const backend = JSON.stringify([grant.mode, grant.mode === 'direct' ? url.origin + url.pathname : '', grant.profileId])
+    // 同一服务器的不同账户不能共用未完成的消息和恢复日志。会话轮换不改变账户标识。
+    const backend = JSON.stringify([
+      grant.mode, grant.mode === 'direct' ? url.origin + url.pathname : '', grant.profileId,
+      ...(grant.auth || grant.cookie ? [grant.username ?? ''] : []),
+    ])
     if (this.backend && this.backend !== backend) throw new BridgeError('PROFILE_CHANGED', '恢复目标与原后端不一致')
     this.backend = backend
     const epoch = this.epoch = randomUUID()
@@ -134,7 +138,7 @@ export class DesktopRuntime {
       this.interactions?.snapshot(profile, raw)
       if (!state.peek(profile, id)?.busy) this.releaseBackground(profile, id)
     }, async params => {
-      if (grant.mode === 'direct' && !url.searchParams.has('token')) return null
+      if (grant.mode === 'direct' && !url.searchParams.has('token') && !grant.cookie && !grant.auth) return null
       if (params.omit_messages === false || state.peek(canonicalProfile(params.profile), sessionId(params))) return null
       return { ...await history.messages({ session_id: params.session_id, profile: params.profile }) }
     })

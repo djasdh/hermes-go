@@ -2,6 +2,11 @@ import { spawn } from 'node:child_process'
 
 import type { GatewayConnection } from './official.ts'
 import { BridgeError, isRecord } from './protocol.ts'
+import {
+  gatewayTicketProtocols,
+  RemoteAuthError,
+  RemoteCookieSession,
+} from './remote-auth.ts'
 
 /** Context the official GatewayClient's `connect(start, recover)` callback gives us. */
 export interface AttachContext {
@@ -23,17 +28,88 @@ export interface DirectAttachOptions {
   protocols?: string[]
   profileId?: string
   instanceId?: string
+  /** 远端 Webapp 登录后的 Cookie 请求头值；提供时每次 attach 换一次性 WS 票据。 */
+  cookie?: string
+  /** Bridge 内部共享的 Cookie 会话（与 DesktopHistory/Live REST 共用更新）。 */
+  auth?: RemoteCookieSession
+}
+
+function bridgeErrorFromRemoteAuth(error: unknown): BridgeError {
+  if (error instanceof BridgeError) return error
+  if (error instanceof RemoteAuthError) {
+    return new BridgeError(
+      error.code === 'INVALID_PARAMS'
+        ? 'INVALID_PARAMS'
+        : error.code === 'TICKET_TIMEOUT'
+          ? 'ATTACH_TIMEOUT'
+          : 'ATTACH_FAILED',
+      error.message,
+    )
+  }
+  return new BridgeError('ATTACH_FAILED', 'Could not obtain gateway WebSocket ticket')
+}
+
+function directAttachTimeoutMs(context: AttachContext | undefined): number {
+  const value = context?.timeoutMs
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 30_000
 }
 
 /**
  * Direct grant provider: used for pre-authenticated URLs and by tests. The
  * official GatewayClient treats every grant from `connect` as canonical
  * (`hermes-gateway-v1`), so the endpoint must speak the canonical protocol.
+ *
+ * 带 cookie 时保留旧 direct 的完整兼容路径：每次 attach/重连都向同源
+ * /api/auth/ws-ticket 换取新票据；不带 cookie 时行为与旧黑盒直连一致。
  */
 export class DirectAttachProvider implements GatewayAttachProvider {
-  constructor(private readonly options: DirectAttachOptions) {}
+  private readonly auth?: RemoteCookieSession
 
-  async attach(): Promise<GatewayConnection> {
+  constructor(private readonly options: DirectAttachOptions) {
+    try {
+      if (options.auth !== undefined) {
+        this.auth = options.auth
+      } else if (options.cookie !== undefined) {
+        this.auth = new RemoteCookieSession({ url: options.url, cookie: options.cookie })
+      }
+    } catch (error) {
+      throw bridgeErrorFromRemoteAuth(error)
+    }
+  }
+
+  /** 当前远端 Cookie 会话；旧 direct 无 cookie 模式为 undefined。 */
+  get cookieSession(): RemoteCookieSession | undefined {
+    return this.auth
+  }
+
+  updateCookie(cookie: string): void {
+    if (!this.auth) throw new BridgeError('INVALID_PARAMS', 'Cookie mode is not enabled')
+    try {
+      this.auth.updateCookie(cookie)
+    } catch (error) {
+      throw bridgeErrorFromRemoteAuth(error)
+    }
+  }
+
+  async attach(context?: AttachContext): Promise<GatewayConnection> {
+    if (this.auth) {
+      let protocols: string[]
+      try {
+        const ticket = await this.auth.mintWsTicket(directAttachTimeoutMs(context))
+        protocols = gatewayTicketProtocols(ticket)
+      } catch (error) {
+        throw bridgeErrorFromRemoteAuth(error)
+      }
+      return {
+        url: this.auth.target.url,
+        protocols,
+        profile_id: this.options.profileId ?? 'default',
+        instance_id: this.options.instanceId ?? 'hermes-go-bridge',
+      }
+    }
+
     // An explicit empty list means "dial without a WebSocket subprotocol".
     // Remote Webapp token gateways accept the socket without echoing
     // `hermes-gateway-v1`, and Node's `ws` fails the handshake with

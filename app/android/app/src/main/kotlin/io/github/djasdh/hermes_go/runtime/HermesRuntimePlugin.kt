@@ -108,13 +108,25 @@ class HermesRuntimePlugin :
             "getConnectionConfig" -> result.success(controller.connectionConfigMap())
             "setConnectionConfig" -> {
                 val raw = call.arguments as? Map<*, *>
-                val next = HermesConnectionConfig.fromMap(raw)
-                if (next.isRemote && next.resolvedUrl.isBlank()) {
-                    result.error("INVALID_CONFIG", "Remote mode requires a server URL", null)
+                val next = try {
+                    HermesConnectionConfig.fromMap(raw)
+                } catch (error: Exception) {
+                    result.error("INVALID_CONFIG", error.message ?: "Invalid connection configuration", null)
                     return
                 }
-                controller.saveConnectionConfig(next)
-                result.success(next.toMap())
+                controller.saveConnectionConfig(next) { outcome ->
+                    outcome.fold(
+                        onSuccess = { result.success(it) },
+                        onFailure = { error ->
+                            val code = when (error) {
+                                is HermesConnectionSaveException -> error.code
+                                is HermesConnectionConfigException -> "INVALID_CONFIG"
+                                else -> "CONFIG_SAVE_FAILED"
+                            }
+                            result.error(code, error.message ?: "Could not save connection configuration", null)
+                        },
+                    )
+                }
             }
             else -> result.notImplemented()
         }

@@ -13,6 +13,11 @@ import {
   type SessionsHostRequest,
 } from '../../third_party/hermes-desktop/src/api/sessions.ts'
 import {
+  parseRemoteCookieUrl,
+  RemoteAuthError,
+  RemoteCookieSession,
+} from './remote-auth.ts'
+import {
   clearTranscriptTail,
   pageHonorsLatestOrder,
   recordTranscriptBackfillPage,
@@ -25,6 +30,11 @@ export interface DesktopHistoryOptions {
   mode: 'local' | 'direct'
   /** 本次连接 grant.url（WebSocket URL；远端 token 从 query 提取后不进入 HTTP URL）。 */
   url: string
+  /** 远端 Webapp 登录 Cookie（direct 模式；与 url 同源使用，不进入 URL）。 */
+  cookie?: string
+  username?: string
+  /** Bridge 共享的 Cookie 会话，用于连接重连/REST 间同步 Set-Cookie 更新。 */
+  auth?: RemoteCookieSession
   profileId?: string
   instanceId?: string
   hermesBin?: string
@@ -161,8 +171,7 @@ function parseGrantUrl(raw: string, mode: 'local' | 'direct'): ParsedGrantUrl {
   return { origin, basePath, ...(token ? { token } : {}) }
 }
 
-function normalizeProfile(value: unknown): string | undefined {
-  if (value === undefined || value === null) return undefined
+function normalizeProfile(value: unknown): string | undefined {  if (value === undefined || value === null) return undefined
   if (typeof value !== 'string') {
     throw new HistoryError('INVALID_PARAMS', 'profile must be a string')
   }
@@ -186,6 +195,15 @@ function ticketProfileFor(value: string | null | undefined): string | undefined 
   return trimmed
 }
 
+function historyErrorFromRemoteAuth(error: unknown): HistoryError {
+  if (error instanceof RemoteAuthError) {
+    return error.code === 'INVALID_PARAMS'
+      ? new HistoryError('INVALID_PARAMS', error.message)
+      : new HistoryError('TICKET_FAILED', error.message)
+  }
+  return new HistoryError('INVALID_PARAMS', 'Invalid remote cookie configuration')
+}
+
 function publicTail(state: TranscriptTailState | undefined): TranscriptTailState | undefined {
   if (state && 'profile' in state && state.profile === undefined) {
     const { profile: _unused, ...rest } = state
@@ -202,6 +220,7 @@ export class DesktopHistory {
   readonly #origin: string
   readonly #basePath: string
   readonly #token?: string
+  readonly #auth?: RemoteCookieSession
   readonly #profileId?: string
   readonly #instanceId?: string
   readonly #hermesBin: string
@@ -229,11 +248,46 @@ export class DesktopHistory {
     if (options.mode !== 'local' && options.mode !== 'direct') {
       throw new HistoryError('INVALID_PARAMS', 'mode must be "local" or "direct"')
     }
-    const parsed = parseGrantUrl(options.url, options.mode)
+    if (options.mode === 'local' && (options.cookie !== undefined || options.auth !== undefined)) {
+      throw new HistoryError('INVALID_PARAMS', 'cookie is only supported in direct mode')
+    }
+
+    let parsed: ParsedGrantUrl
+    let auth: RemoteCookieSession | undefined
+    if (options.mode === 'direct' && options.auth !== undefined) {
+      if (!(options.auth instanceof RemoteCookieSession)) {
+        throw new HistoryError('INVALID_PARAMS', 'auth must be a RemoteCookieSession')
+      }
+      let strict: ReturnType<typeof parseRemoteCookieUrl>
+      try {
+        strict = parseRemoteCookieUrl(options.url)
+      } catch (error) {
+        throw historyErrorFromRemoteAuth(error)
+      }
+      if (
+        options.auth.target.origin !== strict.origin ||
+        options.auth.target.basePath !== strict.basePath
+      ) {
+        throw new HistoryError('INVALID_PARAMS', 'auth does not match the gateway URL')
+      }
+      auth = options.auth
+      parsed = { origin: auth.target.origin, basePath: auth.target.basePath }
+    } else if (options.mode === 'direct' && options.cookie !== undefined) {
+      try {
+        auth = new RemoteCookieSession({ url: options.url, cookie: options.cookie })
+      } catch (error) {
+        throw historyErrorFromRemoteAuth(error)
+      }
+      parsed = { origin: auth.target.origin, basePath: auth.target.basePath }
+    } else {
+      parsed = parseGrantUrl(options.url, options.mode)
+    }
+
     this.#mode = options.mode
     this.#origin = parsed.origin
     this.#basePath = parsed.basePath
     this.#token = parsed.token
+    this.#auth = auth
     this.#profileId = options.profileId
     this.#instanceId = options.instanceId
     this.#hermesBin = options.hermesBin || process.env.HERMES_BIN || DEFAULT_HERMES_BIN
@@ -343,6 +397,17 @@ export class DesktopHistory {
     return { messages: page.messages, pagination: page.pagination, tail: publicTail(tail) }
   }
 
+  /** 替换当前连接的 Cookie；后续 REST/重连票据请求使用新值。 */
+  updateCookie(cookie: string): void {
+    if (this.#closed) throw closedError()
+    if (!this.#auth) throw new HistoryError('INVALID_PARAMS', 'Cookie mode is not enabled')
+    try {
+      this.#auth.updateCookie(cookie)
+    } catch (error) {
+      throw historyErrorFromRemoteAuth(error)
+    }
+  }
+
   #buildUrl(path: string): URL {
     if (typeof path !== 'string' || !path.startsWith('/')) {
       throw new HistoryError('INVALID_RESPONSE', 'History request path is invalid')
@@ -399,6 +464,11 @@ export class DesktopHistory {
       if (this.#mode === 'direct' && this.#token) {
         headers['X-Hermes-Session-Token'] = this.#token
       }
+      if (this.#auth) {
+        for (const [key, value] of Object.entries(this.#auth.requestHeaders())) {
+          if (headers[key] === undefined) headers[key] = value
+        }
+      }
       if (request.passive) {
         headers['X-Hermes-Background'] = '1'
       }
@@ -419,6 +489,9 @@ export class DesktopHistory {
         if (timedOut) throw new HistoryError('TIMEOUT', request.live ? 'Live 连接超时' : 'History request timed out')
         throw new HistoryError('HTTP_ERROR', request.live ? '无法连接 Live 服务' : 'History request failed (network error)')
       }
+
+      // 仅更新来自同一目标的 Cookie；重定向不会跟随，跨主机响应不会进入会话。
+      if (this.#auth) this.#auth.applyResponse(response)
 
       if (response.status >= 300 && response.status < 400) {
         try {

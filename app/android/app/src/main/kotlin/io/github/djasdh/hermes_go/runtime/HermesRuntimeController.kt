@@ -5,10 +5,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import io.github.djasdh.hermes_go.diagnostics.LogRedactor
 import io.github.djasdh.hermes_go.hermes.HermesNotifications
 import io.github.djasdh.hermes_go.hermes.fields
 import io.github.djasdh.hermes_go.phone.HermesPhoneEndpoint
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
@@ -181,7 +181,12 @@ class HermesRuntimeController private constructor(private val app: Context) {
     )
 
     @Volatile private var status = initialStatus()
-    @Volatile private var config = HermesConnectionConfig.load(app)
+    private val connectionStore = HermesConnectionStore.from(app)
+    @Volatile private var config = try {
+        connectionStore.load()
+    } catch (_: Exception) {
+        HermesConnectionConfig()
+    }
     @Volatile private var process: HermesBridgeProcess? = null
     @Volatile private var phoneEndpoint: HermesPhoneEndpoint? = null
     internal val notifications by lazy {
@@ -253,26 +258,49 @@ class HermesRuntimeController private constructor(private val app: Context) {
 
     /**
      * Persist a new connection target and, when the Bridge is already up,
-     * move the existing Gateway socket to it (disconnect + connect).
+     * move the existing Gateway socket to it (disconnect + connect). A failed
+     * save leaves the active config and connection untouched.
      */
     fun saveConnectionConfig(next: HermesConnectionConfig) {
+        saveConnectionConfig(next) { }
+    }
+
+    fun saveConnectionConfig(next: HermesConnectionConfig, callback: (Result<Map<String, Any?>>) -> Unit) {
         worker.execute {
             val previous = config
-            config = next
-            next.save(app)
+            val saved = try {
+                connectionStore.save(next)
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+            val failure = saved.exceptionOrNull()
+            if (failure != null) {
+                val message = LogRedactor.redact(failure.message ?: "Could not save connection configuration")
+                appendLog("connection config save failed: $message", "system")
+                main.post { callback(Result.failure(failure)) }
+                return@execute
+            }
+            val effective = saved.getOrThrow()
+            config = effective
             appendLog(
-                if (next.isRemote) "connection mode: remote (${next.resolvedUrl.substringBefore('?')})"
+                if (effective.isRemote) "connection mode: remote (${safeConnectionLabel(effective)})"
                 else "connection mode: local",
                 "system",
             )
-            if (previous == next) return@execute
-            main.post {
-                notifications.clear()
-                focusSession = null
+            val unchanged = previous == effective
+            if (!unchanged) {
+                main.post {
+                    notifications.clear()
+                    focusSession = null
+                }
+                reconnectNow()
             }
-            reconnectNow()
+            main.post { callback(Result.success(effective.toMap())) }
         }
     }
+
+    private fun safeConnectionLabel(target: HermesConnectionConfig): String =
+        LogRedactor.redact(HermesConnectionTarget.sanitizeLegacyUrl(target.connectUrl))
 
     private fun reconnectNow() {
         val target = process
@@ -287,32 +315,21 @@ class HermesRuntimeController private constructor(private val app: Context) {
 
     private fun connectWithConfig() {
         val target = process ?: return
-        val params = if (config.isRemote) {
-            val url = config.resolvedUrl
-            if (url.isEmpty()) {
-                appendLog("remote gateway connect skipped: no server URL configured", "system")
-                return
-            }
-            JSONObject()
-                .put("mode", "direct")
-                .put("url", url)
-                .put("protocols", JSONArray())
-                .put("profileId", config.profileId.ifBlank { "default" })
-                .put("instanceId", "hermes-go-bridge")
-                .put("timeoutMs", 30_000)
-        } else {
-            JSONObject()
-                .put("mode", "local")
-                .put("timeoutMs", 120_000)
-                .put("startupTimeoutMs", 120_000)
-                .apply { if (config.profileId.isNotBlank()) put("profile", config.profileId) }
+        val current = config
+        val built = HermesBridgeConnectRequestBuilder.build(current)
+        val failure = built.exceptionOrNull()
+        if (failure != null) {
+            val label = if (current.isRemote) "remote" else "local"
+            val message = LogRedactor.redact(failure.message ?: "invalid connection configuration")
+            appendLog("$label gateway connect skipped: $message", "system")
+            return
         }
-        val label = if (config.isRemote) "remote" else "local"
-        target.call("connect", params) { outcome ->
+        val request = built.getOrThrow()
+        target.call("connect", request.params) { outcome ->
             outcome.fold(
                 onSuccess = {
-                    Log.i(TAG, "$label gateway connected: $it")
-                    appendLog("$label gateway connected", "system")
+                    Log.i(TAG, "${request.label} gateway connected: ${LogRedactor.redact(it.toString())}")
+                    appendLog("${request.label} gateway connected", "system")
                 },
                 onFailure = { error ->
                     val message = if (error is HermesBridgeProcess.Failure && error.data != null) {
@@ -320,8 +337,9 @@ class HermesRuntimeController private constructor(private val app: Context) {
                     } else {
                         error.message ?: "connect failed"
                     }
-                    Log.i(TAG, "$label gateway connect failed: $message")
-                    appendLog("$label gateway connect failed: $message", "system")
+                    val safeMessage = LogRedactor.redact(message)
+                    Log.i(TAG, "${request.label} gateway connect failed: $safeMessage")
+                    appendLog("${request.label} gateway connect failed: $safeMessage", "system")
                 },
             )
         }

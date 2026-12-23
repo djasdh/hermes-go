@@ -348,49 +348,49 @@ rootfs resolvers: 198.18.0.2, 114.114.114.114, 223.5.5.5
 `auth.json` 只保存凭据指纹，真正的 key 必须在 `.env` 里（例如
 `DEEPSEEK_API_KEY=...`），否则 Gateway 能启动但无法推理。
 
-## 远程服务器连接（2026-12-16）
+## 远程服务器连接
 
-对话页右上角的调节图标打开“设置”面板（「连接」/「模型」/「授权」三页）；对话页底部还有模型条与 `＋` 命令按钮。详细控制 UI 见下一节。连接页可选 **本机** 或 **服务器**：
+在聊天页打开「更多 → 设置 → 连接」，选择 **本机** 或 **服务器**：
 
 - 本机：`connect {mode:"local"}`，沿用 PRoot 内的 `hermes gateway attach`。
 - 服务器：填服务器地址（`http://host:9120`、`https://host/prefix`、
-  `wss://…` 或裸 `host:port`）和会话令牌。`resolveGatewayUrl` 会把地址规范化成
-  `ws(s)://host[:port][/prefix]/api/ws?token=<token>`，原生侧以
-  `connect {mode:"direct", url, protocols: [], profileId, instanceId}` 直拨。
+  `wss://…` 或裸 `host:port`）、用户名和密码。公网使用 HTTPS。旧版令牌配置需重新登录。
+- 「测试连接」检查密码登录、一次性票据以及 WebSocket 握手，不保存配置、不切换当前聊天。
+  成功后可直接「保存并切换」。修改地址、用户名或密码后需要重新验证。
 
-服务器端（Hermes v1.0.4，官方 “Remote machine” 方式）：
+服务器端需启用 Webapp 的密码登录提供方，例如内置 `basic`：
 
 ```bash
 # ~/.hermes/.env
-HERMES_DASHBOARD_SESSION_TOKEN=<随机长令牌>
-# 非 loopback 绑定会自动启用鉴权门，token 插件随之注册
+HERMES_DASHBOARD_BASIC_AUTH_USERNAME=<用户名>
+HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH=<密码哈希>
+HERMES_DASHBOARD_BASIC_AUTH_SECRET=<稳定的会话签名密钥>
 hermes webapp --host 0.0.0.0 --port 9120 --no-open
 ```
 
-协议要点：远程 token 网关接受 WebSocket 时不会回显 `hermes-gateway-v1`
-子协议，而 Node `ws` 在客户端提供了子协议、服务端却没选时会以
-`Server sent no subprotocol` 握手失败（表现为 1006）。因此远程模式显式传
-`protocols: []` 表示不带子协议拨号；`DirectAttachProvider` 保留显式空数组，
-只有省略 `protocols` 时才默认 `hermes-gateway-v1`。本机 attach grant 自带的
-子协议列表（含一次性 ticket）不变。
+客户端通过 `GET /api/auth/providers` 发现密码登录提供方，向 `POST /auth/password-login`
+提交用户名和密码。使用返回的会话 Cookie 调用 `POST /api/auth/ws-ticket`，再以
+`hermes-gateway-v1` 和 `hermes-gateway-ticket.<ticket>` 子协议连接 `/api/ws`。
+每次重连重新申请票据。反向代理须转发这些路径并支持 WebSocket 升级。
+
+在 `app/` 下可单独验证真实远端（不保存凭据，不发聊天消息）。通过环境变量提供
+`HERMES_TEST_REMOTE_URL`、`HERMES_TEST_REMOTE_USERNAME` 和 `HERMES_TEST_REMOTE_PASSWORD` 后运行：
+
+```bash
+flutter test --no-pub test/runtime/hermes_connection_config_test.dart --plain-name '真实远端'
+```
 
 原生侧改动：
 
-- `HermesConnectionConfig`（`hermes_connection` SharedPreferences）保存
-  mode/url/connectUrl/token/cwd/profileId；
+- `HermesConnectionConfig` 保存服务器地址、用户名、工作目录等配置，使用 Android Keystore
+  保护登录会话，不保存密码。会话失效时重新登录；
 - `HermesRuntimePlugin` 增加 `getConnectionConfig` / `setConnectionConfig`；
 - `HermesRuntimeController.connectWithConfig()` 按模式构造 `connect` 参数，
   配置变更时 `disconnect` → 重新 `connect`；
 - 远程模式 `session.create` 不传 `cwd`（除非用户显式填写），本机仍默认
   `/root/workspace`。
 
-真机验证（2026-12-16）：手机（192.168.31.100）连接 Windows 上
-`hermes webapp --host 0.0.0.0 --port 9120`（`token_auth_success`）→
-Bridge `connected=true, canonical=true` → 发送 `run hostname`，服务器
-terminal 工具返回 `LAPTOP-A083P6KS` 并流式回复；再切回本机后 `run date`
-正常。切换时输入 token 只存在应用私有配置里，日志中的连接 URL 已去掉 query。
-
-同一轮重建了 rootfs 资产以带上修复后的 `bridge.cjs`（112.0 MiB，
+历史记录（2026-12-16）：重建了 rootfs 资产以带上修复后的 `bridge.cjs`（112.0 MiB，
 archiveBytes 117,433,404，sha256
 `35f848a7335f9aa0762a96003a87d02132ea88cb096ddff58e72e6a2c65be8af`），
 并修复 `ensureInstalled`：此前已安装时直接返回、不比较 `version.json` 的
