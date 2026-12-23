@@ -187,16 +187,25 @@ Future<void> _bringIntoView(
           : rect.bottom > clip.bottom
           ? rect.bottom - clip.bottom
           : 0.0;
+      final double slack;
       final Offset direction;
       final double gap;
       if (horizontal) {
+        slack = clip.width - rect.width;
         direction = rect.left < clip.left ? -forward : forward;
         gap = horizontalGap;
       } else {
+        slack = clip.height - rect.height;
         direction = rect.top < clip.top ? -forward : forward;
         gap = verticalGap;
       }
-      final distance = gap > 0 ? (gap + 36).clamp(36.0, 220.0).toDouble() : 120.0;
+      // tester.drag 的前 kDragSlopDefault 像素用于越过手势判定，不产生滚动；
+      // 偏移量需额外加上 slop，同时不能越过目标完整落入视口后剩余的 slack。
+      final margin = slack > 0 ? (slack * 0.25).clamp(0.0, 4.0).toDouble() : 0.0;
+      final shift = gap <= 0 ? 0.0 : gap + margin;
+      final distance = gap > 0
+          ? (kDragSlopDefault + shift).clamp(kDragSlopDefault, 220.0).toDouble()
+          : 120.0;
       await tester.drag(scrollable, _along(direction, distance));
     } else {
       await tester.drag(scrollable, forward);
