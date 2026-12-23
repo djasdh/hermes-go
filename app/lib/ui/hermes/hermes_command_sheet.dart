@@ -128,7 +128,12 @@ class _CommandSheetState extends State<_CommandSheet> {
     super.initState();
     _search = TextEditingController(text: widget.initialQuery ?? '');
     _query = _search.text.trim();
-    unawaited(widget.controller.loadCommands());
+    // 弹层首帧构建期间控制器同步通知 loading 会触发 markNeedsBuild；
+    // 延后到首帧结束再读取命令列表。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(widget.controller.loadCommands());
+    });
   }
 
   @override
