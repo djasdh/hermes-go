@@ -1,224 +1,16 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hermes_go/pet/mini_pet_avatar.dart';
 import 'package:hermes_go/pet/pet_theme.dart';
 import 'package:hermes_go/pet/pet_view.dart';
 import 'package:hermes_go/runtime/hermes_chat_controller.dart';
 import 'package:hermes_go/runtime/hermes_runtime_client.dart';
-import 'package:hermes_go/ui/assistant/live_binding.dart';
 import 'package:hermes_go/ui/hermes/hermes_chat_page.dart';
 import 'package:hermes_go/ui/hermes/hermes_chat_pet_state.dart';
 import 'package:hermes_go/ui/hermes/hermes_thinking_panel.dart';
 import 'package:hermes_go/ui/hermes/hermes_tool_card.dart';
-import 'package:hermes_go/ui/theme/theme.dart';
 
-const _connectedStatus = HermesRuntimeStatus(
-  phase: HermesRuntimePhase.running,
-  connection: 'connected',
-  canonical: true,
-  profileId: 'default',
-);
-
-Map<String, Object?> _sessionSnapshot() => {
-  'session_id': 's1',
-  'stored_session_id': 's1',
-  'revision': 1,
-  'execution_generation': 1,
-  'info': {'model': 'm0', 'provider': 'auto', 'approval_mode': 'smart', 'yolo': false},
-  'desktopState': {
-    'epoch': 'epoch-1',
-    'profile': 'default',
-    'session_id': 's1',
-    'stored_session_id': 's1',
-    'version': 1,
-    'state': {
-      'messages': <Object?>[],
-      'busy': false,
-      'model': 'm0',
-      'provider': 'auto',
-      'revision': 1,
-      'executionGeneration': 1,
-      'title': '',
-      'prompts': <Object?>[],
-      'queue': <Object?>[],
-    },
-  },
-};
-
-class _FakeRuntime extends HermesRuntimeClient {
-  final _events = StreamController<Map<Object?, Object?>>.broadcast(sync: true);
-  final requests = <({String method, Map<String, Object?> params})>[];
-  HermesRuntimeStatus statusValue = _connectedStatus;
-  Future<Map<Object?, Object?>> Function(String method, Map<String, Object?> params)? onRequest;
-
-  @override
-  Stream<Map<Object?, Object?>> get events => _events.stream;
-
-  @override
-  Future<HermesRuntimeStatus> status() async => statusValue;
-
-  @override
-  Future<Map<String, Object?>> connectionConfig() async => const {'mode': 'local'};
-
-  @override
-  Future<void> saveConnectionConfig(Map<String, Object?> config) async {}
-
-  @override
-  Future<Object?> bridgeCall(String method, [Map<String, Object?>? params]) async {
-    final safe = params ?? const <String, Object?>{};
-    if (method == 'desktop.request') {
-      final rpc = safe['method'] as String? ?? '';
-      final raw = safe['params'];
-      final inner = raw is Map ? raw.cast<String, Object?>() : const <String, Object?>{};
-      requests.add((method: rpc, params: inner));
-      final handler = onRequest;
-      if (handler != null) return handler(rpc, inner);
-      return _defaultRequest(rpc);
-    }
-    if (method == 'desktop.answer') return true;
-    return null;
-  }
-
-  void emit(Map<Object?, Object?> event) => _events.add(event);
-
-  Future<void> close() => _events.close();
-}
-
-Future<Map<Object?, Object?>> _defaultRequest(String method) async {
-  return switch (method) {
-    'model.options' => {'providers': <Object?>[], 'model': 'm0', 'provider': 'auto'},
-    'commands.catalog' => {'pairs': <Object?>[], 'categories': <Object?>[]},
-    'config.get' => {'value': 'smart'},
-    'approval.pending' => {'approvals': <Object?>[]},
-    'session.list' => {'sessions': <Object?>[], 'scope': 'stored', 'next_cursor': null},
-    'session.most_recent' => {'session_id': null},
-    'session.create' => _sessionSnapshot(),
-    'prompt.submit' => {'status': 'started'},
-    'session.interrupt' => {'status': 'resolved'},
-    _ => <Object?, Object?>{},
-  };
-}
-
-class _TestController extends HermesChatController {
-  _TestController({required super.client});
-
-  @override
-  bool hasActiveSubagents = false;
-
-  bool? stopRequestedOverride;
-  HermesPendingPrompt? pendingPromptOverride;
-
-  @override
-  bool get stopRequested => stopRequestedOverride ?? super.stopRequested;
-
-  @override
-  HermesPendingPrompt? get pendingPrompt => pendingPromptOverride ?? super.pendingPrompt;
-
-  void emit() => notifyListeners();
-}
-
-class _ChatHarness {
-  _ChatHarness(this.runtime, this.controller, this.live, this.events);
-
-  final _FakeRuntime runtime;
-  final _TestController controller;
-  final LiveBinding live;
-  final _DesktopEvents events;
-}
-
-class _DesktopEvents {
-  _DesktopEvents(this.runtime);
-  final _FakeRuntime runtime;
-  int version = 1;
-
-  void changed({Map<String, Object?> patch = const {}, List<Object?>? messages, int messageStart = 0}) {
-    runtime.emit({
-      'type': 'bridge',
-      'event': 'desktop.changed',
-      'data': {
-        'epoch': 'epoch-1',
-        'profile': 'default',
-        'session_id': 's1',
-        'stored_session_id': 's1',
-        'baseVersion': version,
-        'version': version + 1,
-        'patch': patch,
-        'messageStart': ?(messages == null ? null : messageStart),
-        'messageTail': ?messages,
-      },
-    });
-    version++;
-  }
-}
-
-Map<Object?, Object?> _userMessage(String id, String text) => {
-  'id': id,
-  'role': 'user',
-  'parts': [
-    {'type': 'text', 'text': text},
-  ],
-};
-
-Map<Object?, Object?> _assistantMessage(
-  String id, {
-  String? text,
-  String? reasoning,
-  String? error,
-  bool interrupted = false,
-}) => {
-  'id': id,
-  'role': 'assistant',
-  'error': ?error,
-  if (interrupted) 'interrupted': true,
-  'parts': [
-    if (reasoning != null) {'type': 'reasoning', 'text': reasoning},
-    if (text != null) {'type': 'text', 'text': text},
-  ],
-};
-
-Future<_ChatHarness> _mountChat(WidgetTester tester, {Future<void> Function(_TestController controller)? seed}) async {
-  tester.view.physicalSize = const Size(1170, 2532);
-  tester.view.devicePixelRatio = 3.0;
-  addTearDown(tester.view.reset);
-
-  final runtime = _FakeRuntime();
-  final controller = _TestController(client: runtime);
-  final live = LiveBinding(controller, client: runtime);
-  final events = _DesktopEvents(runtime);
-  addTearDown(() async {
-    live.dispose();
-    controller.dispose();
-    await runtime.close();
-  });
-  await controller.initialize();
-  await seed?.call(controller);
-  await tester.pumpWidget(
-    ProviderScope(
-      child: MaterialApp(
-        theme: buildLightTheme(accent: AppAccent.rhine),
-        home: HermesChatPage(live: live),
-      ),
-    ),
-  );
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 80));
-  return _ChatHarness(runtime, controller, live, events);
-}
-
-Future<void> _pumpFrames(WidgetTester tester, double seconds) async {
-  final frames = (seconds * 60).round();
-  for (var i = 0; i < frames; i++) {
-    await tester.pump(const Duration(milliseconds: 16));
-  }
-}
-
-Future<void> _settleTurn(WidgetTester tester, {int milliseconds = 2500}) async {
-  await tester.pump(Duration(milliseconds: milliseconds));
-  await tester.pump(const Duration(milliseconds: 40));
-}
+import '../support/ui/chat_harness.dart';
 
 void main() {
   test('model provider logos resolve from provider or model identifiers', () {
@@ -243,8 +35,8 @@ void main() {
   });
 
   test('chatPetState maps states, tool seeds, subagent priority and celebration rules', () async {
-    final runtime = _FakeRuntime();
-    final controller = _TestController(client: runtime);
+    final runtime = FakeRuntime();
+    final controller = TestController(client: runtime);
     addTearDown(() async {
       controller.dispose();
       await runtime.close();
@@ -365,11 +157,11 @@ void main() {
     expect(chatPetState(controller, editing: false).mood, PetMood.spin);
     controller.status = const HermesRuntimeStatus(phase: HermesRuntimePhase.running, connection: 'reconnecting');
     expect(chatPetState(controller, editing: false).mood, PetMood.spin);
-    controller.status = _connectedStatus;
+    controller.status = connectedStatus;
   });
 
   testWidgets('message list follows near-bottom updates without yanking a reader who scrolled up', (tester) async {
-    final harness = await _mountChat(tester);
+    final harness = await mountChat(tester);
     final controller = harness.controller;
 
     for (var i = 0; i < 24; i++) {
@@ -401,7 +193,7 @@ void main() {
   });
 
   testWidgets('top-bar mini pet follows thinking, tools and completion', (tester) async {
-    final harness = await _mountChat(tester);
+    final harness = await mountChat(tester);
     final controller = harness.controller;
     expect(find.byType(MiniPetAvatar), findsNothing);
     expect(find.byType(PetView), findsOneWidget);
@@ -462,7 +254,7 @@ void main() {
   });
 
   testWidgets('real tap, typing and send keeps focus; finish stays idle until user types again', (tester) async {
-    final harness = await _mountChat(tester);
+    final harness = await mountChat(tester);
     final runtime = harness.runtime;
     final events = harness.events;
 
@@ -493,8 +285,8 @@ void main() {
     events.changed(
       patch: {'busy': true, 'executionGeneration': 4},
       messages: [
-        _userMessage('u1', '第一条消息'),
-        _assistantMessage('a1', text: ''),
+        userMessage('u1', '第一条消息'),
+        assistantMessage('a1', text: ''),
       ],
     );
     await tester.pump();
@@ -509,8 +301,8 @@ void main() {
     events.changed(
       patch: {'busy': false},
       messages: [
-        _userMessage('u1', '第一条消息'),
-        _assistantMessage('a1', text: '已经完成'),
+        userMessage('u1', '第一条消息'),
+        assistantMessage('a1', text: '已经完成'),
       ],
     );
     await tester.pump();
@@ -520,7 +312,7 @@ void main() {
     expect(find.byKey(const ValueKey('hermes-mini-pet-completed')), findsOneWidget);
     expect(find.byKey(const ValueKey('hermes-turn-pet-completed')), findsOneWidget);
     final completedY = tester.getCenter(find.byType(TurnPetAvatar)).dy;
-    await _settleTurn(tester);
+    await settleTurn(tester);
     expect(find.byKey(const ValueKey('hermes-mini-pet-idle')), findsOneWidget);
     expect(find.byKey(const ValueKey('hermes-turn-pet-idle')), findsOneWidget);
     expect(find.byType(TurnPetAvatar), findsOneWidget);
@@ -549,7 +341,7 @@ void main() {
   });
 
   testWidgets('only the latest turn keeps a turn pet below user and before process summary', (tester) async {
-    final harness = await _mountChat(
+    final harness = await mountChat(
       tester,
       seed: (controller) async {
         controller.messages.addAll([
@@ -587,7 +379,7 @@ void main() {
       toolId: 'call-1',
       running: true,
     );
-    final harness = await _mountChat(
+    final harness = await mountChat(
       tester,
       seed: (controller) async {
         controller.messages.addAll([HermesChatMessage(id: 1, role: HermesChatRole.user, text: '查一下'), tool]);
@@ -629,7 +421,7 @@ void main() {
     await tester.pump();
     expect(tester.widget<MiniPetAvatar>(find.byType(MiniPetAvatar)).mood, PetMood.agents);
     expect(tester.widget<TurnPetAvatar>(find.byType(TurnPetAvatar)).mood, PetMood.agents);
-    await _pumpFrames(tester, 1.2);
+    await pumpFrames(tester, 1.2);
     expect(find.byKey(const ValueKey('hermes-mini-pet-agents')), findsOneWidget);
     expect(find.byKey(const ValueKey('hermes-turn-pet-agents')), findsOneWidget);
 
@@ -641,10 +433,10 @@ void main() {
     controller.emit();
     await tester.pump();
     expect(find.byKey(const ValueKey('hermes-mini-pet-agents')), findsOneWidget);
-    await _pumpFrames(tester, 0.75);
+    await pumpFrames(tester, 0.75);
     expect(find.byKey(const ValueKey('hermes-mini-pet-completed')), findsOneWidget);
     expect(find.byKey(const ValueKey('hermes-turn-pet-completed')), findsOneWidget);
-    await _pumpFrames(tester, 1.0);
+    await pumpFrames(tester, 1.0);
     expect(find.byKey(const ValueKey('hermes-mini-pet-idle')), findsOneWidget);
     expect(find.byKey(const ValueKey('hermes-turn-pet-idle')), findsOneWidget);
   });
@@ -652,7 +444,7 @@ void main() {
   testWidgets('connecting, reconnecting and installing show in-place spin in empty and conversation states', (
     tester,
   ) async {
-    final harness = await _mountChat(tester);
+    final harness = await mountChat(tester);
     final controller = harness.controller;
     expect(tester.widget<PetView>(find.byType(PetView)).controller.mood, PetMood.idle);
 
@@ -666,7 +458,7 @@ void main() {
     await tester.pump();
     final spinController = tester.widget<PetView>(find.byType(PetView)).controller;
     expect(spinController.mood, PetMood.spin);
-    await _pumpFrames(tester, 0.3);
+    await pumpFrames(tester, 0.3);
     final spinPose = spinController.visualPose().actors.single;
     expect(spinPose.center, const Offset(160, 160));
     expect(spinPose.width, 260);
@@ -684,7 +476,7 @@ void main() {
 
     controller.status = const HermesRuntimeStatus(phase: HermesRuntimePhase.running, connection: 'connected');
     controller.emit();
-    await _pumpFrames(tester, 1.0);
+    await pumpFrames(tester, 1.0);
     expect(tester.widget<PetView>(find.byType(PetView)).controller.mood, PetMood.idle);
 
     // 会话已存在时顶栏和轮次头像同样显示 spin。
@@ -726,14 +518,14 @@ void main() {
       expect(actor.eyes[1].center.dy, 156.5);
     }
 
-    controller.status = _connectedStatus;
+    controller.status = connectedStatus;
     controller.emit();
     await tester.pump();
     expect(tester.widget<MiniPetAvatar>(find.byType(MiniPetAvatar)).mood, PetMood.idle);
   });
 
   testWidgets('tool calls and thoughts collapse into one summary row that expands and minimizes', (tester) async {
-    final harness = await _mountChat(tester);
+    final harness = await mountChat(tester);
     final controller = harness.controller;
 
     controller.messages.addAll([
@@ -771,7 +563,7 @@ void main() {
   });
 
   testWidgets('running thought joins the summary row and can be expanded live', (tester) async {
-    final harness = await _mountChat(tester);
+    final harness = await mountChat(tester);
     final controller = harness.controller;
 
     controller.messages.addAll([
@@ -797,7 +589,7 @@ void main() {
   });
 
   testWidgets('assistant message with both reasoning and final text keeps text when grouped', (tester) async {
-    final harness = await _mountChat(tester);
+    final harness = await mountChat(tester);
     final controller = harness.controller;
 
     controller.messages.addAll([
@@ -814,7 +606,7 @@ void main() {
   });
 
   testWidgets('user messages render attached image previews inside the bubble', (tester) async {
-    final harness = await _mountChat(tester);
+    final harness = await mountChat(tester);
     final controller = harness.controller;
 
     const pixel =
@@ -835,7 +627,7 @@ void main() {
   testWidgets('60dp/63dp mascots and enlarged empty mascot are actually visible at 1.5x without clipping', (
     tester,
   ) async {
-    final harness = await _mountChat(tester);
+    final harness = await mountChat(tester);
     final controller = harness.controller;
 
     // 空会话中央吉祥物相对旧版 148–184dp 放大 50%（222–276dp）。
@@ -851,7 +643,7 @@ void main() {
     ]);
     controller.emit();
     await tester.pump();
-    await _pumpFrames(tester, 1.0);
+    await pumpFrames(tester, 1.0);
     final miniSize = tester.getSize(find.byType(MiniPetAvatar));
     final turnSize = tester.getSize(find.byType(TurnPetAvatar));
     expect(miniSize, const Size(63, 63));
@@ -867,7 +659,7 @@ void main() {
   });
 
   testWidgets('narrow 320dp screen fits enlarged top-bar/turn avatars and enlarged empty mascot', (tester) async {
-    final harness = await _mountChat(tester);
+    final harness = await mountChat(tester);
     tester.view.physicalSize = const Size(960, 1704); // 320×568 @3x
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 80));
@@ -884,7 +676,7 @@ void main() {
     ]);
     harness.controller.emit();
     await tester.pump();
-    await _pumpFrames(tester, 1.0);
+    await pumpFrames(tester, 1.0);
     expect(tester.getSize(find.byType(MiniPetAvatar)), const Size(63, 63));
     expect(tester.getSize(find.byType(TurnPetAvatar)), const Size(60, 60));
     expect(tester.takeException(), isNull, reason: '320dp 窄屏顶栏/消息行不能溢出');
