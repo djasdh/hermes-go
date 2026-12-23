@@ -3066,8 +3066,7 @@ class _PromptCardState extends State<HermesPromptCard> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
+                child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 4),
                   child: SelectableText(
                     prompt.command!,
