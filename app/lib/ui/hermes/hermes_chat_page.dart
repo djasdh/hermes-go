@@ -2866,6 +2866,44 @@ class _QuestionsState extends State<_Questions> {
   }
 }
 
+class _DenyReasonDialog extends StatefulWidget {
+  const _DenyReasonDialog();
+
+  @override
+  State<_DenyReasonDialog> createState() => _DenyReasonDialogState();
+}
+
+class _DenyReasonDialogState extends State<_DenyReasonDialog> {
+  final _reason = TextEditingController();
+
+  @override
+  void dispose() {
+    _reason.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('拒绝授权'),
+      content: TextField(
+        controller: _reason,
+        autofocus: true,
+        maxLines: 3,
+        minLines: 1,
+        decoration: const InputDecoration(labelText: '拒绝原因（可选）', border: OutlineInputBorder()),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('取消')),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_reason.text),
+          child: const Text('确认拒绝'),
+        ),
+      ],
+    );
+  }
+}
+
 class HermesPromptCard extends StatefulWidget {
   const HermesPromptCard({super.key, required this.controller, required this.prompt});
 
@@ -2928,28 +2966,12 @@ class _PromptCardState extends State<HermesPromptCard> {
 
   Future<void> _choose(String choice) async {
     if (_prompt.kind == HermesPromptKind.approval && choice == 'deny') {
-      final reason = TextEditingController();
-      final confirmed = await showDialog<bool>(
+      final reason = await showDialog<String>(
         context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: const Text('拒绝授权'),
-          content: TextField(
-            controller: reason,
-            autofocus: true,
-            maxLines: 3,
-            minLines: 1,
-            decoration: const InputDecoration(labelText: '拒绝原因（可选）', border: OutlineInputBorder()),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('取消')),
-            FilledButton(onPressed: () => Navigator.of(dialogContext).pop(true), child: const Text('确认拒绝')),
-          ],
-        ),
+        builder: (_) => const _DenyReasonDialog(),
       );
-      final text = reason.text.trim();
-      reason.dispose();
-      if (confirmed == true && mounted) {
-        await _controller.respondToPrompt(_prompt, 'deny', reason: text);
+      if (reason != null && mounted) {
+        await _controller.respondToPrompt(_prompt, 'deny', reason: reason.trim());
       }
       return;
     }
