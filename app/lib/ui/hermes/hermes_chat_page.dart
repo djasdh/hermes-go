@@ -906,14 +906,41 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
                     ),
                   ),
                   Expanded(
-                    child: ListenableBuilder(
-                      listenable: Listenable.merge([_chatRevision, _activity]),
-                      builder: (context, _) => _buildChatBody(context, uiSettings),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) => Column(
+                        children: [
+                          Expanded(
+                            child: ListenableBuilder(
+                              listenable: Listenable.merge([_chatRevision, _activity]),
+                              builder: (context, _) => _buildChatBody(context, uiSettings),
+                            ),
+                          ),
+                          ConstrainedBox(
+                            constraints: BoxConstraints(maxHeight: constraints.maxHeight),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ListenableBuilder(
+                                  listenable: _controller,
+                                  builder: (context, _) => _buildErrorBanner(context),
+                                ),
+                                Flexible(
+                                  child: ListenableBuilder(
+                                    listenable: _controller,
+                                    builder: (context, _) => _buildPendingPrompts(context),
+                                  ),
+                                ),
+                                ListenableBuilder(
+                                  listenable: _controller,
+                                  builder: (context, _) => _buildQueueAndImages(context),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                  ListenableBuilder(listenable: _controller, builder: (context, _) => _buildErrorBanner(context)),
-                  ListenableBuilder(listenable: _controller, builder: (context, _) => _buildPendingPrompts(context)),
-                  ListenableBuilder(listenable: _controller, builder: (context, _) => _buildQueueAndImages(context)),
                   ListenableBuilder(
                     listenable: Listenable.merge([_controller, _composer, _composerFocus]),
                     builder: (context, _) {
@@ -1070,16 +1097,30 @@ class _HermesChatPageState extends ConsumerState<HermesChatPage> with WidgetsBin
   Widget _buildPendingPrompts(BuildContext context) {
     final prompts = _controller.pendingPrompts;
     if (prompts.isEmpty) return const SizedBox.shrink();
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxHeight: 300),
-      child: SingleChildScrollView(
-        child: Column(
-          children: [
-            for (final prompt in prompts)
-              HermesPromptCard(key: ValueKey('prompt-${prompt.key}'), controller: _controller, prompt: prompt),
-          ],
-        ),
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxHeight = constraints.hasBoundedHeight
+            ? constraints.maxHeight.clamp(0.0, 300.0).toDouble()
+            : 300.0;
+        final cards = <Widget>[
+          for (final prompt in prompts)
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxHeight),
+              child: HermesPromptCard(
+                key: ValueKey('prompt-${prompt.key}'),
+                controller: _controller,
+                prompt: prompt,
+              ),
+            ),
+        ];
+        if (cards.length == 1) return cards.single;
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          child: SingleChildScrollView(
+            child: Column(children: cards),
+          ),
+        );
+      },
     );
   }
 
@@ -2929,6 +2970,38 @@ class _PromptCardState extends State<HermesPromptCard> {
     unawaited(_controller.respondToPrompt(_prompt, answer));
   }
 
+  Widget _approvalActions({required bool compact}) {
+    final buttons = <Widget>[
+      for (final choice in _orderedApprovalChoices())
+        switch (choice) {
+          'deny' => OutlinedButton(
+            onPressed: () => unawaited(_choose(choice)),
+            child: Text(_choiceLabel(choice)),
+          ),
+          'once' => FilledButton(
+            onPressed: () => unawaited(_choose(choice)),
+            child: Text(_choiceLabel(choice)),
+          ),
+          _ => FilledButton.tonal(
+            onPressed: () => unawaited(_choose(choice)),
+            child: Text(_choiceLabel(choice)),
+          ),
+        },
+    ];
+    if (!compact) return Wrap(spacing: 8, runSpacing: 8, children: buttons);
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (var i = 0; i < buttons.length; i++) ...[
+            if (i > 0) const SizedBox(width: 8),
+            buttons[i],
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final prompt = _prompt;
@@ -2938,127 +3011,107 @@ class _PromptCardState extends State<HermesPromptCard> {
     final promptError = _controller.promptError(prompt);
     final onSurface = scheme.onSecondaryContainer;
 
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(color: scheme.secondaryContainer, borderRadius: BorderRadius.circular(16)),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    final header = Row(
+      children: [
+        Icon(approval ? Icons.shield_outlined : Icons.help_outline, size: 20, color: onSurface),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            approval ? _approvalTitle() : '需要补充信息',
+            style: TextStyle(fontWeight: FontWeight.w700, color: onSurface),
+          ),
+        ),
+        if (prompt.risk != null || prompt.smartDenied)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(color: scheme.errorContainer, borderRadius: BorderRadius.circular(8)),
+            child: Text(
+              prompt.risk != null ? '风险 ${prompt.risk}' : '需人工确认',
+              style: TextStyle(fontSize: 11, color: scheme.onErrorContainer),
+            ),
+          ),
+      ],
+    );
+
+    final details = <Widget>[
+      if (prompt.command != null) ...[
+        const SizedBox(height: 10),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(10, 6, 2, 6),
+          decoration: BoxDecoration(color: scheme.surface, borderRadius: BorderRadius.circular(10)),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(approval ? Icons.shield_outlined : Icons.help_outline, size: 20, color: onSurface),
-              const SizedBox(width: 8),
               Expanded(
-                child: Text(
-                  approval ? _approvalTitle() : '需要补充信息',
-                  style: TextStyle(fontWeight: FontWeight.w700, color: onSurface),
-                ),
-              ),
-              if (prompt.risk != null || prompt.smartDenied)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                  decoration: BoxDecoration(color: scheme.errorContainer, borderRadius: BorderRadius.circular(8)),
-                  child: Text(
-                    prompt.risk != null ? '风险 ${prompt.risk}' : '需人工确认',
-                    style: TextStyle(fontSize: 11, color: scheme.onErrorContainer),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: SelectableText(
+                    prompt.command!,
+                    style: const TextStyle(fontFamily: 'JetBrainsMono', fontSize: 12),
                   ),
                 ),
+              ),
+              IconButton(
+                tooltip: '复制命令',
+                visualDensity: VisualDensity.compact,
+                iconSize: 17,
+                onPressed: () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  await Clipboard.setData(ClipboardData(text: prompt.command!));
+                  if (!mounted) return;
+                  messenger.showSnackBar(const SnackBar(content: Text('已复制命令'), duration: Duration(seconds: 1)));
+                },
+                icon: const Icon(Icons.copy_outlined),
+              ),
             ],
           ),
-          if (prompt.command != null) ...[
-            const SizedBox(height: 10),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(10, 6, 2, 6),
-              decoration: BoxDecoration(color: scheme.surface, borderRadius: BorderRadius.circular(10)),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: SelectableText(
-                        prompt.command!,
-                        style: const TextStyle(fontFamily: 'JetBrainsMono', fontSize: 12),
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: '复制命令',
-                    visualDensity: VisualDensity.compact,
-                    iconSize: 17,
-                    onPressed: () async {
-                      final messenger = ScaffoldMessenger.of(context);
-                      await Clipboard.setData(ClipboardData(text: prompt.command!));
-                      if (!mounted) return;
-                      messenger.showSnackBar(const SnackBar(content: Text('已复制命令'), duration: Duration(seconds: 1)));
-                    },
-                    icon: const Icon(Icons.copy_outlined),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          if (prompt.path != null) ...[
-            const SizedBox(height: 8),
-            _metaRow(
-              context,
-              icon: Icons.folder_outlined,
-              label: '路径',
-              value: prompt.access != null ? '${prompt.path} · ${_accessLabel(prompt.access!)}' : prompt.path!,
-            ),
-          ],
-          if (prompt.host != null) ...[
-            const SizedBox(height: 6),
-            _metaRow(context, icon: Icons.language, label: '主机', value: prompt.host!),
-          ],
-          if (prompt.toolName != null) ...[
-            const SizedBox(height: 6),
-            _metaRow(context, icon: Icons.build_outlined, label: '工具', value: prompt.toolName!),
-          ],
-          if (prompt.description != null || (prompt.questions.isEmpty && prompt.question != null)) ...[
-            const SizedBox(height: 8),
-            Text(
-              prompt.description ?? prompt.question ?? '',
-              style: TextStyle(fontSize: 13, color: onSurface, height: 1.4),
-            ),
-          ],
-          const SizedBox(height: 10),
-          if (responding) ...[
+        ),
+      ],
+      if (prompt.path != null) ...[
+        const SizedBox(height: 8),
+        _metaRow(
+          context,
+          icon: Icons.folder_outlined,
+          label: '路径',
+          value: prompt.access != null ? '${prompt.path} · ${_accessLabel(prompt.access!)}' : prompt.path!,
+        ),
+      ],
+      if (prompt.host != null) ...[
+        const SizedBox(height: 6),
+        _metaRow(context, icon: Icons.language, label: '主机', value: prompt.host!),
+      ],
+      if (prompt.toolName != null) ...[
+        const SizedBox(height: 6),
+        _metaRow(context, icon: Icons.build_outlined, label: '工具', value: prompt.toolName!),
+      ],
+      if (prompt.description != null || (prompt.questions.isEmpty && prompt.question != null)) ...[
+        const SizedBox(height: 8),
+        Text(
+          prompt.description ?? prompt.question ?? '',
+          style: TextStyle(fontSize: 13, color: onSurface, height: 1.4),
+        ),
+      ],
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final compact = constraints.hasBoundedHeight && constraints.maxHeight < 220;
+        final actions = <Widget>[
+          if (responding)
             Row(
               children: [
                 SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: onSurface)),
                 const SizedBox(width: 8),
                 Text('正在提交…', style: TextStyle(fontSize: 12, color: onSurface)),
               ],
-            ),
-          ] else if (approval) ...[
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final choice in _orderedApprovalChoices())
-                  switch (choice) {
-                    'deny' => OutlinedButton(
-                      onPressed: () => unawaited(_choose(choice)),
-                      child: Text(_choiceLabel(choice)),
-                    ),
-                    'once' => FilledButton(
-                      onPressed: () => unawaited(_choose(choice)),
-                      child: Text(_choiceLabel(choice)),
-                    ),
-                    _ => FilledButton.tonal(
-                      onPressed: () => unawaited(_choose(choice)),
-                      child: Text(_choiceLabel(choice)),
-                    ),
-                  },
-              ],
-            ),
-          ] else if (prompt.questions.isNotEmpty) ...[
-            _Questions(prompt: prompt, controller: _controller),
-          ] else if (prompt.choices.isNotEmpty) ...[
+            )
+          else if (approval)
+            _approvalActions(compact: compact)
+          else if (prompt.questions.isNotEmpty)
+            _Questions(prompt: prompt, controller: _controller)
+          else if (prompt.choices.isNotEmpty) ...[
             if (prompt.multiSelect) ...[
               Wrap(
                 spacing: 8,
@@ -3106,8 +3159,39 @@ class _PromptCardState extends State<HermesPromptCard> {
             const SizedBox(height: 8),
             Text(promptError, style: TextStyle(fontSize: 12, color: scheme.error)),
           ],
-        ],
-      ),
+        ];
+
+        return Container(
+          margin: compact ? const EdgeInsets.fromLTRB(16, 0, 16, 4) : const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          padding: compact ? const EdgeInsets.fromLTRB(14, 6, 14, 6) : const EdgeInsets.all(14),
+          decoration: BoxDecoration(color: scheme.secondaryContainer, borderRadius: BorderRadius.circular(16)),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              header,
+              if (details.isNotEmpty)
+                if (constraints.hasBoundedHeight)
+                  Flexible(
+                    fit: FlexFit.loose,
+                    child: SingleChildScrollView(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: details,
+                      ),
+                    ),
+                  )
+                else
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: details,
+                  ),
+              SizedBox(height: compact ? 4 : 10),
+              ...actions,
+            ],
+          ),
+        );
+      },
     );
   }
 
