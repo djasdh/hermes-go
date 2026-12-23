@@ -1,11 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:hermes_go/runtime/hermes_chat_controller.dart';
 import 'package:hermes_go/runtime/hermes_runtime_client.dart';
 import 'package:hermes_go/ui/hermes/hermes_chat_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -32,9 +30,9 @@ class _Scenario {
 
   String value(String name) => values[name]!;
 
-  String get signature => dimensions.map((d) => '${d.name}=${values[d.name]}').join('|');
+  String get signature => _dimensions.map((d) => '${d.name}=${values[d.name]}').join('|');
 
-  String get label => dimensions.map((d) => '${d.name}=${values[d.name]}').join(' · ');
+  String get label => _dimensions.map((d) => '${d.name}=${values[d.name]}').join(' · ');
 
   String get tag => '[底部矩阵 #$id] $label';
 }
@@ -53,7 +51,7 @@ const Map<String, _Env> _environments = {
   '430x720-k0': _Env(430, 720, 0),
 };
 
-const List<_Dimension> dimensions = [
+const List<_Dimension> _dimensions = [
   _Dimension('promptState', ['none', 'approval1', 'approval2', 'clarify', 'mixed']),
   _Dimension('extras', ['none', 'images', 'queue', 'error', 'all']),
   _Dimension('draftLines', ['3', '4', '5']),
@@ -71,11 +69,11 @@ List<_Scenario> _buildMatrix() {
   final covered = <String>{};
 
   Iterable<String> pairsOf(List<String> row, {int? onlyWithIndex}) sync* {
-    for (var i = 0; i < dimensions.length; i++) {
+    for (var i = 0; i < _dimensions.length; i++) {
       if (i == onlyWithIndex) continue;
-      for (var j = i + 1; j < dimensions.length; j++) {
+      for (var j = i + 1; j < _dimensions.length; j++) {
         if (j == onlyWithIndex) continue;
-        yield _pairKey(dimensions[i].name, row[i], dimensions[j].name, row[j]);
+        yield _pairKey(_dimensions[i].name, row[i], _dimensions[j].name, row[j]);
       }
     }
   }
@@ -85,23 +83,23 @@ List<_Scenario> _buildMatrix() {
     covered.addAll(pairsOf(row));
   }
 
-  final first = dimensions[0];
-  final second = dimensions[1];
+  final first = _dimensions[0];
+  final second = _dimensions[1];
   for (final a in first.values) {
     for (final b in second.values) {
-      final row = List<String>.filled(dimensions.length, '');
+      final row = List<String>.filled(_dimensions.length, '');
       row[0] = a;
       row[1] = b;
-      for (var k = 2; k < dimensions.length; k++) {
-        var bestValue = dimensions[k].values.first;
+      for (var k = 2; k < _dimensions.length; k++) {
+        var bestValue = _dimensions[k].values.first;
         var bestGain = -1;
-        for (final candidate in dimensions[k].values) {
+        for (final candidate in _dimensions[k].values) {
           row[k] = candidate;
           var gain = 0;
           for (var j = 0; j < k; j++) {
             final pair = j == 0
-                ? _pairKey(dimensions[0].name, row[0], dimensions[k].name, candidate)
-                : _pairKey(dimensions[j].name, row[j], dimensions[k].name, candidate);
+                ? _pairKey(_dimensions[0].name, row[0], _dimensions[k].name, candidate)
+                : _pairKey(_dimensions[j].name, row[j], _dimensions[k].name, candidate);
             if (!covered.contains(pair)) gain++;
           }
           if (gain > bestGain) {
@@ -116,11 +114,11 @@ List<_Scenario> _buildMatrix() {
   }
 
   final allPairs = <String>[];
-  for (var i = 0; i < dimensions.length; i++) {
-    for (var j = i + 1; j < dimensions.length; j++) {
-      for (final a in dimensions[i].values) {
-        for (final b in dimensions[j].values) {
-          allPairs.add(_pairKey(dimensions[i].name, a, dimensions[j].name, b));
+  for (var i = 0; i < _dimensions.length; i++) {
+    for (var j = i + 1; j < _dimensions.length; j++) {
+      for (final a in _dimensions[i].values) {
+        for (final b in _dimensions[j].values) {
+          allPairs.add(_pairKey(_dimensions[i].name, a, _dimensions[j].name, b));
         }
       }
     }
@@ -132,20 +130,20 @@ List<_Scenario> _buildMatrix() {
     final parts = missing.split('|');
     final left = parts[0].split('=');
     final right = parts[1].split('=');
-    final i = dimensions.indexWhere((d) => d.name == left[0]);
-    final j = dimensions.indexWhere((d) => d.name == right[0]);
-    final row = List<String>.filled(dimensions.length, '');
+    final i = _dimensions.indexWhere((d) => d.name == left[0]);
+    final j = _dimensions.indexWhere((d) => d.name == right[0]);
+    final row = List<String>.filled(_dimensions.length, '');
     row[i] = left[1];
     row[j] = right[1];
     final assigned = <int>{i, j};
-    for (var k = 0; k < dimensions.length; k++) {
+    for (var k = 0; k < _dimensions.length; k++) {
       if (assigned.contains(k)) continue;
-      var bestValue = dimensions[k].values.first;
+      var bestValue = _dimensions[k].values.first;
       var bestGain = -1;
-      for (final candidate in dimensions[k].values) {
+      for (final candidate in _dimensions[k].values) {
         var gain = 0;
         for (final idx in assigned) {
-          final pair = _pairKey(dimensions[idx].name, row[idx], dimensions[k].name, candidate);
+          final pair = _pairKey(_dimensions[idx].name, row[idx], _dimensions[k].name, candidate);
           if (!covered.contains(pair)) gain++;
         }
         if (gain > bestGain) {
@@ -179,7 +177,7 @@ List<_Scenario> _buildMatrix() {
 
   return [
     for (var i = 0; i < rows.length; i++)
-      _Scenario(i + 1, {for (var d = 0; d < dimensions.length; d++) dimensions[d].name: rows[i][d]}),
+      _Scenario(i + 1, {for (var d = 0; d < _dimensions.length; d++) _dimensions[d].name: rows[i][d]}),
   ];
 }
 
@@ -610,31 +608,31 @@ void main() {
     expect(matrix.map((scenario) => scenario.signature).toSet(), hasLength(matrix.length));
     final seen = <String>{};
     for (final scenario in matrix) {
-      for (var i = 0; i < dimensions.length; i++) {
-        for (var j = i + 1; j < dimensions.length; j++) {
+      for (var i = 0; i < _dimensions.length; i++) {
+        for (var j = i + 1; j < _dimensions.length; j++) {
           seen.add(
             _pairKey(
-              dimensions[i].name,
-              scenario.value(dimensions[i].name),
-              dimensions[j].name,
-              scenario.value(dimensions[j].name),
+              _dimensions[i].name,
+              scenario.value(_dimensions[i].name),
+              _dimensions[j].name,
+              scenario.value(_dimensions[j].name),
             ),
           );
         }
       }
     }
     var expectedPairs = 0;
-    for (var i = 0; i < dimensions.length; i++) {
-      for (var j = i + 1; j < dimensions.length; j++) {
-        expectedPairs += dimensions[i].values.length * dimensions[j].values.length;
+    for (var i = 0; i < _dimensions.length; i++) {
+      for (var j = i + 1; j < _dimensions.length; j++) {
+        expectedPairs += _dimensions[i].values.length * _dimensions[j].values.length;
       }
     }
     expect(seen, hasLength(expectedPairs), reason: '矩阵应覆盖全部因子对');
-    debugPrint('底部矩阵：${dimensions.length} 个因子 ${expectedPairs} 对组合 -> ${matrix.length} 个确定性场景');
+    debugPrint('底部矩阵：${_dimensions.length} 个因子 $expectedPairs 对组合 -> ${matrix.length} 个确定性场景');
   });
 
   for (final scenario in matrix) {
-    testWidgets('${scenario.tag}', (tester) async {
+    testWidgets(scenario.tag, (tester) async {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       final tag = scenario.tag;
       final promptState = scenario.value('promptState');
