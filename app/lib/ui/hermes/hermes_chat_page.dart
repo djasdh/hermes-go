@@ -3183,33 +3183,24 @@ class _PromptCardState extends State<HermesPromptCard> {
         ];
 
         return Container(
-          margin: compact ? const EdgeInsets.fromLTRB(16, 0, 16, 4) : const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          padding: compact ? const EdgeInsets.fromLTRB(14, 6, 14, 6) : const EdgeInsets.all(14),
+          margin: compact ? const EdgeInsets.fromLTRB(16, 0, 16, 2) : const EdgeInsets.fromLTRB(16, 0, 16, 8),
           decoration: BoxDecoration(color: scheme.secondaryContainer, borderRadius: BorderRadius.circular(16)),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              header,
-              if (details.isNotEmpty)
-                if (constraints.hasBoundedHeight)
-                  Flexible(
-                    fit: FlexFit.loose,
-                    child: SingleChildScrollView(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: details,
-                      ),
-                    ),
-                  )
-                else
+          child: SingleChildScrollView(
+            padding: compact ? const EdgeInsets.fromLTRB(14, 6, 14, 6) : const EdgeInsets.all(14),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                header,
+                if (details.isNotEmpty)
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: details,
                   ),
-              SizedBox(height: compact ? 4 : 10),
-              ...actions,
-            ],
+                SizedBox(height: compact ? 4 : 10),
+                ...actions,
+              ],
+            ),
           ),
         );
       },
