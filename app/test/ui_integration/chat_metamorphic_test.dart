@@ -444,9 +444,11 @@ void main() {
       Future<bool> passes(double availableHeight) async {
         final keyboard = (568 - availableHeight).clamp(0.0, 568.0).toDouble();
         setKeyboardInset(tester, keyboard);
-        await settleAndCollectErrors(tester);
         final step = '字体 $scale x、可用高度 ${availableHeight.toStringAsFixed(1)} dp';
-        final issues = composerShellIssues(tester, step);
+        final issues = <String>[
+          ...await settleAndCollectErrors(tester),
+          ...composerShellIssues(tester, step),
+        ];
         if (tester.widget<TextField>(find.byType(TextField)).controller!.text != draft) {
           issues.add('$step：草稿被修改或清空');
         }
@@ -467,6 +469,13 @@ void main() {
         tolerance: 0.5,
       );
       minima[scale] = minHeight;
+      if (scale >= 1.6) {
+        expect(
+          await passes(308),
+          isTrue,
+          reason: '字体 $scale x 5 行草稿在 320x568 加 260dp 键盘时应保持输入与操作可达',
+        );
+      }
       debugPrint(
         '字体 $scale x + 5 行草稿：最小可用高度 ≈ ${minHeight.toStringAsFixed(2)} dp'
         '（320x568 加 260dp 键盘仅剩 308dp）',
