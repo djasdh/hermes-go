@@ -133,6 +133,7 @@ void main() {
     ]..sort();
 
     final emptyChecks = <double>[];
+    final emptyActions = <double, Set<String>>{};
     final historyFailing = <double>[];
     final historyPassing = <double>[];
     Set<String>? wideEmpty;
@@ -145,6 +146,7 @@ void main() {
       if (width == 480) wideEmpty = sample.actions;
       if (sample.issues.isEmpty) {
         emptyChecks.add(width);
+        emptyActions[width] = sample.actions;
         if (width < 430) compactEmpty = sample.actions;
       }
       if (width >= 320) {
@@ -155,6 +157,13 @@ void main() {
     expect(wideEmpty, isNotNull);
     expect(compactEmpty, isNotNull);
     final emptyCommon = wideEmpty!.difference({'Hermes 已连接', chat.controller.currentModelLabel});
+    for (final entry in emptyActions.entries) {
+      expect(
+        entry.value,
+        unorderedEquals(entry.key >= 430 ? wideEmpty : emptyCommon),
+        reason: '空会话宽度 ${entry.key} dp 入口集合变化',
+      );
+    }
 
     // 再扫已有会话：小宽度会触发顶栏溢出，粗扫后只在异常区间附近细化。
     chat.controller.messages.addAll([
